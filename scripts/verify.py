@@ -4,7 +4,8 @@
 分两层：
 - 默认（离线）：pytest、六项能力端到端自检、数据集重建与确定性、题面地基体检
   （C01 判据自检 / C04 可判率与重复率 / C03 spec_leak / K13 case lint /
-  C14′ fixture 预检）、台账责任入账体检（M1），以及入库件本机身份扫描（T19）。
+  C14′ fixture 预检）、台账责任入账体检（M1）、入库件本机身份扫描（T19）、
+  README 中英事实一致性扫描（T48）。
   全程 0 成本，不读 API Key，可以反复跑。
 - --live：真机跑 smoke 前几条，体检产物与报告章节；再加 --repeat 验证 pass^k。
 
@@ -37,6 +38,23 @@ COUNT_CLAIM_ANCHORS = {
     "README.md": "全仓唯一一处单测条数声明",
     "README.en.md": "only unit-test count declared",
 }
+# T48：已登记的双语事实是当前对外契约，必须两侧同时存在。
+# 单侧缺失说明漂移；双侧同时缺失说明词表腐烂——两种都不能假绿。
+# 事实合法下线时同批删词对，不能靠两边一起删来绕过检查。
+BILINGUAL_FACT_PAIRS = (
+    ("轨迹冗余检测", "Trajectory redundancy detection"),
+    ("数据分级路由", "Data-sensitivity routing"),
+    ("抽象能力判别", "Abstraction grading"),
+    ("种子变异造数据", "Seed mutation"),
+    ("通用能力扩展集", "General-capability expansion"),
+    ("HITL 与遗漏动作", "HITL and missed actions"),
+    ("聚合墙钟熔断", "Wall-clock circuit breaker"),
+    ("判据指纹", "Judgment fingerprint"),
+    ("跨窗口评测协议", "Cross-window evaluation protocol"),
+    ("噪声带实测标定", "Measured noise-band calibration"),
+    ("Holm–Bonferroni 逐步降阶校正", "Holm–Bonferroni step-down"),
+    ("效应量", "effect size"),
+)
 REQUIRED_CAPABILITY_TAGS = ("feature:state", "feature:provenance", "feature:correction", "feature:abstraction")
 REQUIRED_SECTIONS = (
     "### ISACA 控制覆盖",
@@ -256,6 +274,56 @@ def step_test_count_claim() -> Step:
             f"要么把声明改成 {collected}（只改 README 两处，别处不得新增条数），要么本次改动不该增加用例",
         )
     return Step("声明条数自检", True, f"README 声明 {claimed} == collect {collected} | 中英一致")
+
+
+def find_bilingual_fact_drift(cn_text: str, en_text: str, pairs=BILINGUAL_FACT_PAIRS) -> list:
+    """T48：检查已登记事实是否在中英 README 同时存在。
+
+    这里刻意不接受“两边都没有”：词表登记过的事实就是当前契约，
+    两边一起删会让门禁退化成永远通过。合法下线必须同批移除词对。
+    """
+    issues = []
+    for cn, en in pairs:
+        cn_present = cn in cn_text
+        en_present = en in en_text
+        if cn_present and en_present:
+            continue
+        issues.append(
+            {
+                "cn": cn,
+                "en": en,
+                "cn_present": cn_present,
+                "en_present": en_present,
+                "kind": "one_sided" if cn_present != en_present else "missing_both",
+            }
+        )
+    return issues
+
+
+def step_bilingual_fact_parity() -> Step:
+    """把 T48 的双语事实清单接进离线 verify；缺文件或读取失败都失败关闭。"""
+    name = "双语事实一致性"
+    texts = {}
+    for filename in ("README.md", "README.en.md"):
+        path = ROOT / filename
+        if not path.is_file():
+            return Step(name, False, f"缺少 {filename}")
+        try:
+            texts[filename] = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            return Step(name, False, f"读取 {filename} 失败：{exc}")
+
+    issues = find_bilingual_fact_drift(texts["README.md"], texts["README.en.md"])
+    if issues:
+        details = []
+        for issue in issues:
+            if issue["kind"] == "one_sided":
+                missing = "EN" if issue["cn_present"] else "CN"
+                details.append(f"{missing} 单侧缺失：{issue['cn']} ↔ {issue['en']}")
+            else:
+                details.append(f"双侧缺失：{issue['cn']} ↔ {issue['en']}")
+        return Step(name, False, f"{len(issues)} 组漂移；" + "；".join(details))
+    return Step(name, True, f"{len(BILINGUAL_FACT_PAIRS)} 组已登记事实中英齐备")
 
 
 def step_local_identity_hygiene() -> Step:
@@ -910,6 +978,7 @@ def main() -> int:
         step_environment(),
         step_pytest(),
         step_test_count_claim(),
+        step_bilingual_fact_parity(),
         step_local_identity_hygiene(),
         step_capabilities(),
         step_dataset(),
