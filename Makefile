@@ -39,7 +39,7 @@ verify-live:
 	$(PY) scripts/verify.py --live --repeat 2
 
 build-suite:
-	$(PY) scripts/build_suite.py
+	$(PY) scripts/build_suite.py --enrich-t43
 
 oracle-selfcheck:
 	$(PY) scripts/selfcheck_oracles.py

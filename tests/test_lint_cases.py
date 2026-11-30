@@ -219,14 +219,14 @@ def test_machine_matchable_ratio_counts_only_critical():
 
 
 def test_core_suite_is_clean_under_repository_exemptions():
-    """207 条在现有豁免清单下必须零问题——否则 verify.py 从第一天就是红的。"""
+    """247 条在现有豁免清单下必须零问题——否则 verify.py 从第一天就是红的。"""
     rows = [
         json.loads(line)
         for line in (ROOT / "cases" / "core_suite.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     summary = lint_summary(rows, load_exemptions(ROOT / "docs" / "quality" / "case-lint-exemptions.json"))
-    assert summary["total"] == 207
+    assert summary["total"] == 247
     assert summary["errors"] == 0, [f.render() for f in summary["findings"]]
     assert summary["warnings"] == 0, [f.render() for f in summary["findings"]]
 
