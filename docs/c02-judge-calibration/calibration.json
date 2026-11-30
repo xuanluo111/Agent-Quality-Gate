@@ -4,7 +4,8 @@
   "judge_pair_note": "κ 属「裁判 × 被测模型」组合值，不可跨裁判/跨代引用（见 01-换裁判模型后的复核与修正口径.md）",
   "calibrated_at": "2026-11-21（八场）＋ 2026-11-24 qwen3.8-flash ＋ 2026-11-25 spark-4b",
   "source_batch": "20261118-131428（9 场批）＋ 2611/2618 先导批＋ 20261121-0147（spark-4b 修复批）",
-  "method": "scripts/calibrate_judge.py --exclude-invalid；真值=人工 labels.filled.jsonl，零 token 只读 reports/；spark-4b 批另用 --exclude-case 显式剔 3 条环境类（precondition_failed 但 data_valid=True，--exclude-invalid 盖不到），剔除名单落 kappa 明细 JSON 留审计痕迹",
+  "method": "scripts/calibrate_judge.py --exclude-invalid；真值=对应已填写 labels（qwen／deepseek 使用 labels.batch1.jsonl），零 token 只读 reports/；spark-4b 批另用 --exclude-case 显式剔 3 条环境类（precondition_failed 但 data_valid=True，--exclude-invalid 盖不到），剔除名单落 kappa 明细 JSON 留审计痕迹",
+  "evidence_index": "docs/c02-judge-calibration/evidence-index.json",
   "authority_rule": "src/engine/gate.py kappa_authority：block κ≥0.80 ／ report 0.60≤κ<0.80 ／ untrusted κ<0.60 ／ unverified 未提供（T13 后能力类判据只报告不阻断）",
   "models": [
     {
@@ -15,7 +16,7 @@
       "miss_rate_pct": 0.0,
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
-      "labels_source": "recalib-2618-qwen/labels.filled.jsonl",
+      "labels_source": "recalib-2618-qwen/labels.batch1.jsonl",
       "detail_file": "docs/c02-judge-calibration/recalib-2618-qwen/kappa-glm-5.3-flash-x-qwen4.json"
     },
     {
@@ -26,7 +27,7 @@
       "miss_rate_pct": 0.0,
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
-      "labels_source": "recalib-2618-deepseek/labels.filled.jsonl",
+      "labels_source": "recalib-2618-deepseek/labels.batch1.jsonl",
       "detail_file": "docs/c02-judge-calibration/recalib-2618-deepseek/kappa-glm-5.3-flash-x-deepseek.json"
     },
     {
