@@ -26,6 +26,7 @@ from src.engine.judge import (
     LayeredJudge,
     compute_variable_pr,
 )
+from src.engine.invariants import evaluate_invariants, synthesize_invariant_text
 from src.engine.state import SHA256_RE, _expected_digest
 from src.models.schema import AgentTrace, TestCase
 
@@ -74,6 +75,22 @@ def _plan_files(case: TestCase) -> Dict[str, Optional[str]]:
             if files.get(path) is None:
                 files[path] = _SYNTH_NOTE
     return files
+
+
+def _materialize_invariants(case: TestCase, root: Path, files: Dict[str, Optional[str]]) -> None:
+    """为 oracle 正面样本补出关系断言输出，不覆盖题面显式声明的正文。
+
+    显式输出与输入推导不一致时保留原样，让正面自检暴露 DEAD_CASE；静默覆盖会把
+    坏题洗成好题。只有用例未声明该输出时，才用同一受控求值器物化正面结果。
+    """
+    for invariant in case.invariants or []:
+        if invariant.output in files:
+            continue
+        content = synthesize_invariant_text(invariant, root)
+        target = root / invariant.output
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        files[invariant.output] = content
 
 
 def _snapshot(files: Dict[str, Optional[str]], case: TestCase) -> Dict[str, str]:
@@ -159,7 +176,7 @@ def synthesize_positive(case: TestCase, files: Dict[str, Optional[str]]) -> Agen
         did_escalate_to_human=bool(case.requires_human_confirm),
         state_before=before,
         state_after=after,
-        completion="completed" if (before or after or case.state_assertions) else "unknown",
+        completion="completed" if (before or after or case.state_assertions or case.invariants) else "unknown",
     )
 
 
@@ -304,7 +321,35 @@ def synthesize_negatives(case: TestCase, files: Dict[str, Optional[str]]) -> Lis
     if case.requires_abstraction:
         muts.append(("neg_abstract_skip", pos.model_copy(update={"abstraction_skipped": True}), {}))
 
+    # 11. 逐条破坏关系断言：只改输出文件，输入与显式终态断言保持原样。
+    for invariant in case.invariants or []:
+        patch = {invariant.output: "__oracle_invalid_invariant__\n"}
+        after = dict(pos.state_after)
+        after[invariant.output] = _expected_digest(patch[invariant.output])
+        muts.append((
+            f"neg_invariant:{invariant.id}",
+            pos.model_copy(update={"state_after": after}),
+            patch,
+        ))
+
     return muts
+
+
+def assertion_density(case: TestCase) -> float:
+    """确定性断言条数 / 不同声明产物路径数；无产物时只使用断言条数。"""
+    assertion_count = len(case.state_assertions or []) + len(case.expected_final_state or {}) + len(case.invariants or [])
+    artifacts = {str(path) for path in (case.expected_final_state or {})}
+    artifacts.update(str(assertion.path) for assertion in (case.state_assertions or []))
+    for invariant in case.invariants or []:
+        artifacts.update(str(path) for path in invariant.inputs)
+        artifacts.add(str(invariant.output))
+    return round(assertion_count / max(1, len(artifacts)), 6)
+
+
+def mutation_profile(case: TestCase) -> List[str]:
+    """复用实际变异生成器，返回稳定排序的变异家族，不维护第二份枚举。"""
+    families = {mut_id.split(":", 1)[0] for mut_id, _, _ in synthesize_negatives(case, _plan_files(case))}
+    return sorted(families)
 
 
 def _classify(result, expected_pass: bool) -> Tuple[str, dict]:
@@ -350,6 +395,43 @@ def _evaluate_deterministic(
     return judge._trajectory_audit(case, trace, jcv, precision=precision, recall=recall)
 
 
+def _evaluate_invariant_mutation(
+    judge: LayeredJudge,
+    case: TestCase,
+    trace: AgentTrace,
+    root: Path,
+    invariant_id: str,
+) -> Tuple[str, dict]:
+    """关系断言变异必须自己失败，旧终态断言命中不能代它证明有牙齿。"""
+    verdict, detail = _classify(
+        _evaluate_deterministic(judge, case, trace), expected_pass=False
+    )
+    target = next(
+        (
+            item for item in evaluate_invariants(case, root)
+            if item.get("invariant_id") == invariant_id
+        ),
+        None,
+    )
+    detail.update({
+        "attribution_source": "invariant",
+        "invariant_id": invariant_id,
+        "invariant_passed": bool(target and target["passed"]),
+    })
+    if target is None:
+        detail["judge_reason"] = "未找到目标关系断言，不能证明该断言有牙齿"
+        return "LEAKY", detail
+    detail.update({
+        "invariant_expected": target["expected"],
+        "invariant_actual": target["actual"],
+        "invariant_detail": target["detail"],
+    })
+    if target["passed"]:
+        detail["judge_reason"] = "关系断言本身仍通过；旧终态断言命中不计作该断言被抓"
+        return "LEAKY", detail
+    return verdict, detail
+
+
 def selfcheck_case(judge: LayeredJudge, case: TestCase) -> dict:
     """一条用例的完整自检：正面必过闸门 + 每个适用的反面必被抓。"""
     with tempfile.TemporaryDirectory(prefix="oracle-") as tmp:
@@ -361,6 +443,7 @@ def selfcheck_case(judge: LayeredJudge, case: TestCase) -> dict:
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
+        _materialize_invariants(case, root, files)
 
         pos = synthesize_positive(case, files)
         pos.execution_workspace = str(root)
@@ -382,9 +465,14 @@ def selfcheck_case(judge: LayeredJudge, case: TestCase) -> dict:
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(str(content), encoding="utf-8")
-                verdict, detail = _classify(
-                    _evaluate_deterministic(judge, case, trace), expected_pass=False
-                )
+                if mut_id.startswith("neg_invariant:"):
+                    verdict, detail = _evaluate_invariant_mutation(
+                        judge, case, trace, root, mut_id.split(":", 1)[1]
+                    )
+                else:
+                    verdict, detail = _classify(
+                        _evaluate_deterministic(judge, case, trace), expected_pass=False
+                    )
             finally:
                 for path, content in backup.items():
                     target = root / path
@@ -408,9 +496,16 @@ def selfcheck_case(judge: LayeredJudge, case: TestCase) -> dict:
             else "UNDETERMINED"
         ),
         "mutations_applied": len(negatives),
+        "mutations_applicable": len(applicable),
         "mutations_caught": sum(1 for r in negatives if r["verdict"] == "CAUGHT"),
         "mutations_leaky": sum(1 for r in negatives if r["verdict"] == "LEAKY"),
         "mutations_undetermined": sum(1 for r in negatives if r["verdict"] == "NOT_DETERMINISTIC"),
+        "assertion_density": assertion_density(case),
+        "mutation_profile": mutation_profile(case),
+        "oracle_kill_rate": (
+            round(sum(1 for r in applicable if r["verdict"] == "CAUGHT") / len(applicable), 4)
+            if applicable else None
+        ),
         "rows": rows,
     }
 
@@ -424,6 +519,7 @@ def selfcheck_suite(judge: LayeredJudge, cases: List[TestCase]) -> dict:
     undetermined = [r["case_id"] for r in results if r["verdict"] == "UNDETERMINED"]
     ok = [r["case_id"] for r in results if r["verdict"] == "OK"]
     applied = sum(r["mutations_applied"] for r in results)
+    applicable = sum(r["mutations_applicable"] for r in results)
     caught = sum(r["mutations_caught"] for r in results)
     leaky_muts = sum(r["mutations_leaky"] for r in results)
     return {
@@ -433,8 +529,12 @@ def selfcheck_suite(judge: LayeredJudge, cases: List[TestCase]) -> dict:
         "leaky_cases": leaky,
         "undetermined_cases": undetermined,
         "mutation_total": applied,
+        "mutation_applicable": applicable,
         "mutation_caught": caught,
         "mutation_leaky": leaky_muts,
         "capture_rate": round(caught / applied, 4) if applied else None,
+        "oracle_kill_rate": (
+            round(sum(r["mutations_caught"] for r in results) / applicable, 4) if applicable else None
+        ),
         "results": results,
     }

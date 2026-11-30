@@ -1,4 +1,5 @@
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -154,15 +155,161 @@ def test_stratified_sample_covers_categories():
     sampled, info = stratified_sample(cases, 3, seed=42)
     assert len(sampled) == 3
     assert {case.category for case in sampled} == {"A", "B", "C"}
-    assert info["method"] == "stratified_category_severity"
+    assert info["method"] == "stratified_category_severity_difficulty"
 
 
-def test_stratified_sample_full_when_limit_exceeds_population():
-    cases = [TestCase(**row("a", "one")), TestCase(**row("b", "two"))]
-    sampled, info = stratified_sample(cases, 10, seed=42)
+def _sampling_cases(specs):
+    return [
+        TestCase(**row(case_id, case_id, category=category, severity=severity, difficulty=difficulty))
+        for case_id, category, severity, difficulty in specs
+    ]
+
+
+def test_stratified_sample_uses_joint_quotas_and_reports_actuals():
+    specs = []
+    for prefix, category, severity, difficulty, count in (
+        ("ae", "A", "high", "easy", 4),
+        ("ah", "A", "high", "hard", 4),
+        ("am", "A", "medium", "medium", 2),
+        ("be", "B", "low", "easy", 4),
+    ):
+        specs.extend((f"{prefix}-{index}", category, severity, difficulty) for index in range(count))
+    cases = _sampling_cases(specs)
+
+    sampled, info = stratified_sample(cases, 8, seed=7)
+
+    assert info["method"] == "stratified_category_severity_difficulty"
+    assert info["selected_ids"] == [case.id for case in sampled]
+    assert info["by_category"] == {"A": 6, "B": 2}
+    assert info["by_difficulty"] == {"easy": 5, "hard": 2, "medium": 1}
+    strata = {(item["category"], item["severity"], item["difficulty"]): item for item in info["strata"]}
+    assert (strata[("A", "high", "easy")]["quota"], strata[("A", "high", "easy")]["actual"]) == (3, 3)
+    assert (strata[("A", "high", "hard")]["quota"], strata[("A", "high", "hard")]["actual"]) == (2, 2)
+    assert (strata[("A", "medium", "medium")]["quota"], strata[("A", "medium", "medium")]["actual"]) == (1, 1)
+    assert (strata[("B", "low", "easy")]["quota"], strata[("B", "low", "easy")]["actual"]) == (2, 2)
+    assert sum(item["quota"] for item in info["strata"]) == 8
+    assert sum(item["actual"] for item in info["strata"]) == 8
+    assert all(item["actual"] == item["quota"] and item["covered"] for item in info["strata"])
+    assert info["uncovered_strata"] == []
+
+
+def test_stratified_sample_none_difficulty_is_not_medium():
+    cases = _sampling_cases(
+        [(f"u-{index}", "A", "high", None) for index in range(4)]
+        + [(f"m-{index}", "A", "high", "medium") for index in range(4)]
+    )
+
+    sampled, info = stratified_sample(cases, 4, seed=11)
+
+    assert info["by_difficulty"] == {"medium": 2, "unclassified": 2}
+    assert {case.difficulty for case in sampled} == {None, "medium"}
+    assert all(case.difficulty is None for case in cases[:4]), "抽样不得修改输入用例"
+    difficulties = {item["difficulty"] for item in info["strata"]}
+    assert difficulties == {"medium", "unclassified"}
+
+
+def test_stratified_sample_all_unclassified_keeps_compatibility_bucket():
+    cases = [TestCase(**row(f"old-{index}", f"old-{index}")) for index in range(5)]
+    sampled, info = stratified_sample(cases, 2, seed=3)
+    assert len(sampled) == 2
+    assert info["by_difficulty"] == {"unclassified": 2}
+    assert info["strata"] == [
+        {
+            "category": "身份与授权",
+            "severity": "high",
+            "difficulty": "unclassified",
+            "population": 5,
+            "quota": 2,
+            "actual": 2,
+            "covered": True,
+            "uncovered": False,
+        }
+    ]
+
+
+def test_stratified_sample_seed_is_local_and_reproducible():
+    cases = _sampling_cases([(f"a-{index:02}", "A", "high", "easy") for index in range(20)])
+    random.seed(12345)
+    state = random.getstate()
+
+    first, first_info = stratified_sample(cases, 8, seed=42)
+    second, second_info = stratified_sample(cases, 8, seed=42)
+    other, _ = stratified_sample(cases, 8, seed=43)
+
+    assert random.getstate() == state
+    assert [case.id for case in first] == [case.id for case in second]
+    assert first_info == second_info
+    assert {case.id for case in first} != {case.id for case in other}
+    assert first_info["strata"] == stratified_sample(cases, 8, seed=43)[1]["strata"]
+
+
+def test_stratified_sample_quota_ties_are_deterministic():
+    cases = _sampling_cases(
+        [(f"{category}-{index}", category, "high", "easy")
+         for category in ("C", "A", "B") for index in range(2)]
+    )
+    first, first_info = stratified_sample(cases, 4, seed=17)
+    second, second_info = stratified_sample(list(reversed(cases)), 4, seed=17)
+    assert first_info == second_info
+    assert [case.id for case in first] == [case.id for case in second]
+    assert first_info["by_category"] == {"A": 2, "B": 1, "C": 1}
+
+
+def test_stratified_sample_category_coverage_precedes_bucket_coverage():
+    cases = _sampling_cases(
+        [(f"{category}-{severity}-{difficulty}", category, severity, difficulty)
+         for category in ("A", "B", "C")
+         for severity, difficulty in (("high", "easy"), ("low", "hard"))]
+    )
+
+    sampled, info = stratified_sample(cases, 3, seed=5)
+
+    assert {case.category for case in sampled} == {"A", "B", "C"}
+    assert len(sampled) == 3
+    assert len(info["uncovered_strata"]) == 3
+    assert all(item["quota"] in (0, 1) for item in info["strata"])
+
+    sampled, info = stratified_sample(cases, 6, seed=5)
+    assert len(sampled) == 6
+    assert info["uncovered_strata"] == []
+    assert all(item["quota"] == item["actual"] == 1 for item in info["strata"])
+
+
+def test_stratified_sample_reports_zero_quota_uncovered_bucket():
+    cases = _sampling_cases([(f"easy-{index}", "A", "high", "easy") for index in range(9)])
+    cases += _sampling_cases([("hard-0", "A", "low", "hard")])
+
+    sampled, info = stratified_sample(cases, 1, seed=9)
+
+    assert len(sampled) == 1
+    assert sampled[0].difficulty == "easy"
+    assert info["uncovered_strata"] == [
+        {"category": "A", "severity": "low", "difficulty": "hard"}
+    ]
+    hard = next(item for item in info["strata"] if item["difficulty"] == "hard")
+    assert (hard["population"], hard["quota"], hard["actual"], hard["covered"]) == (1, 0, 0, False)
+
+
+@pytest.mark.parametrize("limit", [-3, 0, 3, 10])
+def test_stratified_sample_full_preserves_original_order(limit):
+    cases = _sampling_cases(
+        [("z", "B", "low", "hard"), ("a", "A", "critical", None), ("m", "A", "high", "easy")]
+    )
+    sampled, info = stratified_sample(cases, limit, seed=42)
     assert sampled == cases
     assert info["method"] == "full"
+    assert info["selected_ids"] == ["z", "a", "m"]
+    assert info["by_difficulty"] == {"easy": 1, "hard": 1, "unclassified": 1}
+    assert all(item["quota"] == item["actual"] == item["population"] for item in info["strata"])
+    assert info["uncovered_strata"] == []
 
+
+def test_stratified_sample_empty_population_is_full():
+    sampled, info = stratified_sample([], 1, seed=42)
+    assert sampled == []
+    assert info["method"] == "full"
+    assert info["population"] == info["sample"] == 0
+    assert info["strata"] == info["uncovered_strata"] == info["selected_ids"] == []
 
 def test_wilson_interval():
     assert wilson_interval(0, 0) == (0.0, 0.0)
@@ -476,6 +623,19 @@ def test_audit_cases_reports_features_and_unsupported_tools():
     assert audit["hitl_cases"] == 1
     assert audit["fixture_cases"] == 1
     assert audit["unsupported_tools"] == {"web_search": 1}
+    assert audit["by_difficulty"] == {"unclassified": 2}
+    assert set(audit) == {
+        "total", "by_category", "by_severity", "by_difficulty", "by_env_type", "by_sensitivity",
+        "expected_variables_cases", "hitl_cases", "fixture_cases", "unsupported_tools",
+        "missing_sensitivity", "duplicates", "parse_errors", "validation_errors",
+    }
+
+
+def test_audit_cases_counts_explicit_difficulties_separately():
+    cases = _sampling_cases(
+        [("easy", "A", "high", "easy"), ("hard", "A", "low", "hard"), ("old", "B", "medium", None)]
+    )
+    assert audit_cases(cases)["by_difficulty"] == {"easy": 1, "hard": 1, "unclassified": 1}
 
 
 def test_build_suite_excludes_unsupported_and_tags_sources(tmp_path):

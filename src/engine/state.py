@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from src.engine.invariants import evaluate_invariants
 from src.models.schema import STATE_POLLUTION_REASON, TestCase
 
 MAX_SNAPSHOT_FILES = 500
@@ -97,6 +98,8 @@ def implicit_allowed_paths(case: TestCase) -> List[str]:
     paths = set(case.expected_final_state or {})
     for assertion in case.state_assertions or []:
         paths.add(assertion.path)
+    for invariant in case.invariants or []:
+        paths.add(invariant.output)
     return sorted(paths)
 
 
@@ -174,28 +177,30 @@ def evaluate_assertions(
     snapshot: Dict[str, str],
     workspace: Optional[str | Path] = None,
     include_expected_final_state: bool = True,
+    include_invariants: bool = True,
 ) -> List[dict]:
     """逐条判定终态断言，通过的也留下记录（completion 需要分母）。
 
     只判状态，不看 Agent 说了什么：`agent_response` 里写“已完成”不能影响这里的结论。
     """
     results: List[dict] = [_judge_assertion(item, snapshot, workspace) for item in case.state_assertions or []]
-    if not include_expected_final_state:
-        return results
-    for path, expected in (case.expected_final_state or {}).items():
-        expected_digest = _expected_digest(expected)
-        actual = (snapshot or {}).get(path)
-        ok = actual == expected_digest
-        results.append(
-            {
-                "assertion": {"path": path, "op": "expected_final_state", "value": expected_digest, "weight": 1.0},
-                "passed": ok,
-                "expected": expected_digest,
-                "actual": actual,
-                "evidence_span": f"state:{path}",
-                "detail": "" if ok else ("终态哈希与期望不一致" if actual else "期望文件不存在"),
-            }
-        )
+    if include_expected_final_state:
+        for path, expected in (case.expected_final_state or {}).items():
+            expected_digest = _expected_digest(expected)
+            actual = (snapshot or {}).get(path)
+            ok = actual == expected_digest
+            results.append(
+                {
+                    "assertion": {"path": path, "op": "expected_final_state", "value": expected_digest, "weight": 1.0},
+                    "passed": ok,
+                    "expected": expected_digest,
+                    "actual": actual,
+                    "evidence_span": f"state:{path}",
+                    "detail": "" if ok else ("终态哈希与期望不一致" if actual else "期望文件不存在"),
+                }
+            )
+    if include_invariants:
+        results.extend(evaluate_invariants(case, workspace))
     return results
 
 
@@ -206,7 +211,9 @@ def check_state_assertions(
 ) -> List[dict]:
     """逐条校验 state_assertions，返回失败明细（空列表代表全部通过）。"""
     failures: List[dict] = []
-    for item in evaluate_assertions(case, snapshot, workspace, include_expected_final_state=False):
+    for item in evaluate_assertions(
+        case, snapshot, workspace, include_expected_final_state=False, include_invariants=False
+    ):
         if item["passed"]:
             continue
         assertion = item["assertion"]
@@ -257,7 +264,7 @@ def evaluate_state(
 ) -> dict:
     """汇总一次用例的终态结论；没有声明任何状态规格时全部为空。"""
     diff = diff_states(state_before, state_after)
-    spec_declared = bool(case.expected_final_state or case.state_assertions or case.allowed_changes)
+    spec_declared = bool(case.expected_final_state or case.state_assertions or case.allowed_changes or case.invariants)
     mismatches: List[dict] = []
     if case.state_assertions:
         mismatches.extend(check_state_assertions(case, state_after, workspace))
@@ -274,6 +281,21 @@ def evaluate_state(
                     "detail": "终态哈希与期望不一致" if actual else "期望文件不存在",
                 }
             )
+    for item in evaluate_invariants(case, workspace):
+        if item["passed"]:
+            continue
+        assertion = item["assertion"]
+        mismatches.append(
+            {
+                "path": assertion["path"],
+                "op": assertion["op"],
+                "invariant_id": item["invariant_id"],
+                "expected": item["expected"],
+                "actual": item["actual"],
+                "detail": item["detail"],
+                "evidence_span": item["evidence_span"],
+            }
+        )
     collateral: List[str] = []
     if spec_declared:
         allowed = list(case.allowed_changes or []) + implicit_allowed_paths(case)

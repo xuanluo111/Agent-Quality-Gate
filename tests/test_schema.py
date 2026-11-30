@@ -259,6 +259,81 @@ def test_eval_result_evidence_type_derived_from_layer():
     assert EvalResult(**{**payload, "judge_layer": "rule"}).evidence_type == "measured"
 
 
+# ---- T43：新元数据默认不污染旧指纹，显式值可序列化，非法值失败关闭 ----
+def test_t43_defaults_are_not_serialized():
+    dump = _minimal_case().model_dump()
+    for key in (
+        "invariants", "difficulty", "difficulty_source", "locator", "hint_level",
+        "spec_leak", "oracle_strength", "env_type",
+    ):
+        assert key not in dump
+
+
+def test_t43_explicit_metadata_round_trips():
+    case = _minimal_case(
+        invariants=[{
+            "id": "sum-001", "op": "csv_sum_matches", "inputs": ["input.csv"],
+            "output": "result.txt", "params": {"column": "amount"},
+        }],
+        difficulty="medium",
+        difficulty_source="coupling",
+        locator={"case_id": "x", "fixture_paths": ["input.csv"], "assertion_refs": ["invariant:sum-001"]},
+        hint_level="file",
+        spec_leak=True,
+        oracle_strength={"assertion_density": 1.0, "mutation_profile": ["neg_invariant:sum-001"]},
+        env_type="programmatic",
+    )
+    dump = case.model_dump()
+    assert dump["difficulty_source"] == "coupling"
+    assert dump["env_type"] == "programmatic"
+    assert dump["invariants"][0]["id"] == "sum-001"
+    assert TestCase(**dump).model_dump() == dump
+
+
+@pytest.mark.parametrize("field,value", [
+    ("difficulty", "extreme"),
+    ("difficulty_source", "guessed"),
+    ("hint_level", "answer"),
+    ("env_type", "production"),
+])
+def test_t43_rejects_unknown_enum_values(field, value):
+    with pytest.raises(ValidationError):
+        _minimal_case(**{field: value})
+
+
+@pytest.mark.parametrize("invariant", [
+    {"id": "bad", "op": "csv_sum_matches", "inputs": ["../secret.csv"], "output": "result.txt", "params": {"column": "x"}},
+    {"id": "bad", "op": "csv_sum_matches", "inputs": ["/tmp/input.csv"], "output": "result.txt", "params": {"column": "x"}},
+    {"id": "bad", "op": "invented", "inputs": ["input.csv"], "output": "result.txt", "params": {}},
+    {"id": "bad", "op": "csv_sum_matches", "inputs": ["input.csv"], "output": "result.txt", "params": {}},
+    {"id": "bad", "op": "csv_sum_matches", "inputs": ["input.csv"], "output": "result.txt", "params": {"column": "x", "script": "rm"}},
+])
+def test_invariant_rejects_unsafe_or_invalid_contracts(invariant):
+    with pytest.raises(ValidationError):
+        _minimal_case(invariants=[invariant])
+
+
+def test_t41_result_types_are_controlled_and_optional():
+    from src.models.schema import EvalResult
+
+    legacy = EvalResult(**_legacy_result_payload())
+    assert "judge_failure_class" not in legacy.model_dump()
+    typed = EvalResult(
+        **_legacy_result_payload(), failure_class="oom", judge_failure_class="truncated_but_passed"
+    )
+    assert typed.model_dump()["failure_class"] == "oom"
+    assert typed.model_dump()["judge_failure_class"] == "truncated_but_passed"
+    with pytest.raises(ValidationError):
+        EvalResult(**_legacy_result_payload(), failure_class="invented")
+
+
+def test_t41_trace_execution_failure_type_is_optional():
+    from src.models.schema import AgentTrace
+
+    assert "execution_failure_class" not in AgentTrace(case_id="x").model_dump()
+    assert AgentTrace(case_id="x", execution_failure_class="diverged").model_dump()["execution_failure_class"] == "diverged"
+
+
 def test_eval_result_explicit_third_party_is_preserved_and_serialized():
     """third_party 唯一入口是显式赋值；赋值后必须进 model_dump（台账/报告都从 dump 读）。"""
     from src.models.schema import EvalResult
