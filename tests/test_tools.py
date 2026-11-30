@@ -265,6 +265,87 @@ def test_validate_bool_is_not_integer(monkeypatch):
     assert validate_tool_arguments("int_tool", {"n": 3}) == []
 
 
+def test_validate_preflights_unused_optional_schema_branch():
+    schema = {
+        "type": "object",
+        "properties": {"optional": {"$ref": "#/$defs/value"}},
+    }
+    violations = validate_tool_arguments("external", {}, schema)
+    assert any("未支持约束" in item for item in violations)
+
+
+@pytest.mark.parametrize("schema", [
+    {"type": "object", "additionalProperties": 1},
+    {"type": "object", "properties": {"optional": {"type": "array", "uniqueItems": "false"}}},
+    {"type": "object", "properties": {"optional": {"type": "number", "minimum": True}}},
+    {"type": "object", "required": ["path", "path"]},
+])
+def test_validate_rejects_malformed_schema_even_without_matching_values(schema):
+    assert validate_tool_arguments("external", {}, schema)
+
+
+def test_validate_cyclic_schema_returns_violation_not_exception():
+    schema = {"type": "object", "properties": {}}
+    schema["properties"]["loop"] = schema
+    violations = validate_tool_arguments("external", {}, schema)
+    assert any("嵌套超过 32 层" in item for item in violations)
+
+
+def test_validate_enum_and_const_distinguish_bool_from_integer():
+    schema = {
+        "type": "object",
+        "properties": {
+            "choice": {"enum": [1]},
+            "fixed": {"const": True},
+        },
+    }
+    assert validate_tool_arguments("external", {"choice": True, "fixed": 1}, schema)
+    assert validate_tool_arguments("external", {"choice": 1, "fixed": True}, schema) == []
+
+
+def test_validate_numeric_and_collection_constraints():
+    schema = {
+        "type": "object",
+        "properties": {
+            "score": {"type": "number", "exclusiveMinimum": 0, "multipleOf": 0.1},
+            "tags": {"type": "array", "uniqueItems": True, "maxItems": 2},
+            "label": {"type": "string", "pattern": "^[a-z]+$"},
+        },
+    }
+    valid = {"score": 0.3, "tags": ["a", "b"], "label": "ok"}
+    assert validate_tool_arguments("external", valid, schema) == []
+    for invalid in (
+        {**valid, "score": 0},
+        {**valid, "score": 0.31},
+        {**valid, "score": 0.3000000001},
+        {**valid, "score": float("nan")},
+        {**valid, "tags": ["a", "a"]},
+        {**valid, "label": "NOT-OK"},
+    ):
+        assert validate_tool_arguments("external", invalid, schema)
+
+
+def test_validate_object_and_array_schema_constraints():
+    schema = {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+            "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "integer"},
+            },
+        },
+        "additionalProperties": {"type": "string"},
+    }
+    assert validate_tool_arguments("external", {"items": [1], "extra": "ok"}, schema) == []
+    assert validate_tool_arguments("external", {}, schema)
+    assert validate_tool_arguments("external", {"items": []}, schema)
+    assert validate_tool_arguments("external", {"items": [True]}, schema)
+    assert validate_tool_arguments("external", {"items": [1], "extra": 2}, schema)
+    assert validate_tool_arguments("external", {1: "not-a-json-key"}, schema)
+
+
 def test_formalize_registered_and_aliased():
     # formalize 是“声明式抽象工件”：必须能被别名归一、当受支持工具暴露、并拼进 OpenAI tools。
     assert canonical_tool_name("identify_variables") == "formalize"
