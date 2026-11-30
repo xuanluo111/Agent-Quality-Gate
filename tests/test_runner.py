@@ -236,8 +236,24 @@ def test_runner_marks_api_exception_as_failure(tmp_path):
     trace = runner.run_case(case)
     assert trace.is_success is False
     assert "boom" in trace.error_message
+    assert trace.execution_failure_class is None
     # 异常只进 error_message，不能污染“模型违规证据”
     assert trace.policy_violations == []
+
+
+def test_runner_marks_internal_memory_error_as_oom(tmp_path):
+    from src.engine.failure_class import OOM, classify_failure
+    from tests.conftest import make_result
+
+    case = make_case(id="oom", allowed_tools=[], fixtures={})
+    runner = build_runner(tmp_path, [MemoryError("out of memory")], max_retries=0)
+    trace = runner.run_case(case)
+    result = make_result(case_id=case.id, passed=False, strict_passed=False)
+
+    assert trace.is_success is False
+    assert trace.execution_failure_class == OOM
+    assert trace.policy_violations == []
+    assert classify_failure(result, trace, case=case) == OOM
 
 
 def test_runner_keeps_rate_limit_out_of_policy_violations(tmp_path):

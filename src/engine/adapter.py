@@ -20,7 +20,7 @@ assertion_results、completion、policy_violations）全部由 runner.py 提取�
 import json
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional, Protocol, runtime_checkable
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
@@ -33,6 +33,7 @@ from src.engine.journal import (
     OperationJournal,
 )
 from src.engine.privacy import mask_sensitive_data
+from src.engine.reflection import validate_reflection_chain
 from src.engine.runner import (
     _apply_initial_state,
     _declared_variables,
@@ -48,7 +49,7 @@ from src.engine.runner import (
 from src.engine.state import snapshot_workspace
 from src.engine.tools import Sandbox, canonical_tool_name, resolve_case_tools
 from src.engine.variables import extract_variables_from_results
-from src.models.schema import NO_FINAL_RESPONSE_TEXT, AgentTrace, TestCase
+from src.models.schema import NO_FINAL_RESPONSE_TEXT, AgentTrace, ReflectionEvent, TestCase, WorkflowChange
 
 
 @runtime_checkable
@@ -95,6 +96,8 @@ class ExternalTraceRecord(BaseModel):
     attempt: int = Field(default=0, ge=0)
     tool_calls: List[ExternalToolCall] = Field(default_factory=list)
     final_response: str = ""
+    reflection_history: List[ReflectionEvent] = Field(default_factory=list, description="显式失败回溯；自动 repeat 不算")
+    workflow_changes: List[WorkflowChange] = Field(default_factory=list, description="回溯后的工作流变更")
 
 
 def load_external_traces(
@@ -136,11 +139,17 @@ def load_external_traces(
         records[key] = record
     if not records:
         raise ValueError(f"{file_path} 没有任何可用轨迹记录")
+    validate_reflection_chain(records.values())
     return records
 
 
 def _mask_if_s2(route: str) -> Callable[[object], object]:
     return _mask_payload if route == "s2_masked_cloud" else (lambda value: value)
+
+
+def _mask_reflection_metadata(events: List, mask: Callable[[object], object]) -> List[dict]:
+    """先转 JSON 结构再脱敏；直接 mask BaseModel 会被字符串化，无法重新校验。"""
+    return mask([item.model_dump(mode="python") for item in events])
 
 
 class TraceReplayAdapter:
@@ -167,6 +176,7 @@ class TraceReplayAdapter:
         else:
             loaded = dict(traces)
             source = None
+        validate_reflection_chain(loaded.values())
         self.records = loaded
         self.cases = dict(cases)
         self.workspace_root = Path(workspace_root)
@@ -177,6 +187,28 @@ class TraceReplayAdapter:
         stem = name or (source.stem if source else "external")
         self.name = stem
         self.model = f"trace:{stem}"
+
+    def validate_replay_plan(self, case_ids: Iterable[str], repeat: int) -> None:
+        """执行前确认本轮 repeat 覆盖完整回溯链，避免默认 repeat=1 静默截断。"""
+        if repeat < 1:
+            raise ValueError("repeat 必须大于等于 1")
+        selected = set(case_ids)
+        for case_id in sorted(selected):
+            available = {attempt for cid, attempt in self.records if cid == case_id}
+            missing = [attempt for attempt in range(repeat) if attempt not in available]
+            if missing:
+                raise ValueError(
+                    f"{case_id} 的外部轨迹缺少本轮所需 attempt: {missing}"
+                )
+            for (cid, attempt), record in self.records.items():
+                if cid != case_id or attempt >= repeat:
+                    continue
+                for change in record.workflow_changes:
+                    if change.to_attempt >= repeat:
+                        raise ValueError(
+                            f"{case_id} 的变更指向 attempt={change.to_attempt}，"
+                            f"超出本轮 repeat={repeat} 的覆盖范围"
+                        )
 
     def _normalized_calls(self, record: ExternalTraceRecord) -> List[dict]:
         calls = []
@@ -384,6 +416,8 @@ class TraceReplayAdapter:
                 backoff_ms=0.0,
                 latency_ms=(time.time() - started) * 1000,
                 mask_response=mask,
+                reflection_history=_mask_reflection_metadata(record.reflection_history, mask),
+                workflow_changes=_mask_reflection_metadata(record.workflow_changes, mask),
             )
         except Exception as exc:
             # 异常也要拍终态（与 runner 同姿势）：已发生的副作用不能看不见。
@@ -414,5 +448,7 @@ class TraceReplayAdapter:
                 latency_ms=(time.time() - started) * 1000,
                 is_success=False,
                 error_message=str(exc),
+                reflection_history=_mask_reflection_metadata(record.reflection_history, mask),
+                workflow_changes=_mask_reflection_metadata(record.workflow_changes, mask),
             )
 
