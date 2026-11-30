@@ -1,0 +1,263 @@
+"""C06 静态配置审计：只读取值，不解析密钥、不联网、不改变评测门禁。
+
+证据定位统一使用 ``path#/json/pointer``；RunConfig 使用 ``src/config.py#RunConfig``。
+输出只保留配置值的安全子集，密钥字段永不进入 finding 或 JSON。
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from src.engine.gate import kappa_authority
+
+SCHEMA_VERSION = "1.0"
+SECRET_KEYS = ("api_key", "judge_api_key", "local_api_key")
+_SEVERITIES = ("error", "warning", "info")
+_MISSING = object()
+
+
+def _ref(path: str, pointer: str = "") -> str:
+    return f"{path}#{pointer}"
+
+
+def _finding(severity: str, code: str, message: str, subject: str, refs: list[str],
+             confidence: str = "high", evidence: Any = None) -> dict:
+    item = {
+        "severity": severity,
+        "code": code,
+        "message": message,
+        "subject": subject,
+        "sourceRefs": refs,
+        "confidence": confidence,
+    }
+    if evidence is not None:
+        item["evidence"] = evidence
+    return item
+
+
+def _endpoint_issue(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return "missing"
+    try:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return "invalid"
+        if parsed.username is not None or parsed.password is not None:
+            return "embedded_credentials"
+    except ValueError:
+        return "invalid"
+    return ""
+
+
+def _endpoint_label(value: Any) -> str:
+    try:
+        parsed = urlsplit(str(value))
+        # 只输出 scheme/host/port，绝不回显 userinfo、query 或 fragment。
+        return parsed.hostname or "invalid-endpoint"
+    except ValueError:
+        return "invalid-endpoint"
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def audit_config_values(values: dict, source: str, root: Path | None = None,
+                         check_paths: bool = True) -> list[dict]:
+    findings: list[dict] = []
+    ref = lambda field: _ref(source, f"/{field}")
+
+    def add(severity, code, message, field, **kwargs):
+        findings.append(_finding(severity, code, message, field, [ref(field)], **kwargs))
+
+    for field in ("model", "base_url", "api_key"):
+        if not values.get(field):
+            if not values.get("dry_run") and not values.get("agent_trace"):
+                add("error", "RUN_ENDPOINT_MISSING", f"正式运行缺少 {field}", field)
+    for field in ("judge_model", "judge_base_url", "judge_api_key"):
+        if not values.get(field):
+            add("error", "JUDGE_ENDPOINT_MISSING", f"裁判配置缺少 {field}", field)
+    for field in ("base_url", "judge_base_url"):
+        if values.get(field):
+            issue = _endpoint_issue(values[field])
+            if issue == "embedded_credentials":
+                add("error", "ENDPOINT_CREDENTIALS", f"{field} 内嵌了认证信息，请移到密钥环境变量", field)
+            elif issue == "invalid":
+                add("error", "ENDPOINT_INVALID", f"{field} 不是合法的 HTTP(S) 端点", field)
+
+    same_source = values.get("judge_model") == values.get("model") and values.get("judge_base_url") == values.get("base_url")
+    if same_source and values.get("model"):
+        add("warning", "JUDGE_SAME_AS_SUT", "裁判与被测模型同源，能力结论存在独立性风险", "judge_model",
+            evidence={"model": values.get("model"), "endpoint": _endpoint_label(values.get("base_url"))})
+    kappa = values.get("judge_kappa")
+    if kappa is None:
+        add("warning", "KAPPA_UNVERIFIED", "未提供 judge_kappa，能力类判据权限为 unverified", "judge_kappa",
+            evidence={"authority": "unverified"})
+    elif not _is_number(kappa) or not math.isfinite(kappa) or not -1 <= kappa <= 1:
+        add("error", "KAPPA_INVALID", "judge_kappa 必须是 [-1, 1] 内的有限数", "judge_kappa")
+    else:
+        authority = kappa_authority(kappa)
+        if authority == "untrusted":
+            add("warning", "KAPPA_UNTRUSTED", "judge_kappa 低于 0.60，能力结论按现有门禁判 invalid", "judge_kappa",
+                evidence={"authority": authority})
+        elif authority == "report":
+            add("info", "KAPPA_REPORT_ONLY", "judge_kappa 权限为 report，能力类判据只报告不阻断", "judge_kappa",
+                evidence={"authority": authority})
+
+    for field, minimum in (("workers", 1), ("judge_samples", 1), ("repeat", 1)):
+        value = values.get(field)
+        if value is not None and (not _is_number(value) or not math.isfinite(value) or value < minimum):
+            add("error", "CONFIG_RANGE_INVALID", f"{field} 必须是 >= {minimum} 的有限数", field)
+    limit = values.get("limit")
+    if limit is not None and (not _is_number(limit) or not math.isfinite(limit) or limit < 0):
+        add("error", "CONFIG_RANGE_INVALID", "limit 必须是非负有限数", "limit")
+    valid_rate = values.get("min_valid_rate")
+    if valid_rate is not None and (not _is_number(valid_rate) or not math.isfinite(valid_rate) or not 0 <= valid_rate <= 100):
+        add("error", "CONFIG_RANGE_INVALID", "min_valid_rate 必须在 0-100 之间", "min_valid_rate")
+
+    if values.get("provenance_enabled") is False:
+        add("warning", "PROVENANCE_DISABLED", "血缘校验已关闭，报告不得宣称参数来源已审计", "provenance_enabled")
+    if values.get("publish") is False:
+        add("info", "PUBLISH_DISABLED", "本轮配置不发布共享报告与台账", "publish")
+    if values.get("window_manifest") and values.get("window", -1) < 0:
+        add("error", "WINDOW_PAIR_INVALID", "配置了 window_manifest 但未给出有效 window", "window")
+    if values.get("window", -1) >= 0 and not values.get("window_manifest"):
+        add("error", "WINDOW_PAIR_INVALID", "配置了 window 但缺少 window_manifest", "window_manifest")
+    if check_paths and root is not None:
+        for field in ("dataset", "agent_trace", "window_manifest"):
+            value = values.get(field)
+            if value and not (root / str(value)).is_file():
+                add("error", "CONFIG_PATH_MISSING", f"{field} 指向的文件不存在", field)
+    return findings
+
+
+def audit_run_config(config: Any, root: str | Path | None = None, check_paths: bool = True) -> list[dict]:
+    """审计 RunConfig；只使用 config_as_dict 的脱敏结果。"""
+    from src.config import config_as_dict
+
+    values = config_as_dict(config)
+    return audit_config_values(values, "src/config.py", Path(root) if root else None, check_paths)
+
+
+def _walk_secrets(value: Any, pointer: str = ""):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_pointer = f"{pointer}/{str(key).replace('~', '~0').replace('/', '~1')}"
+            lowered = str(key).lower()
+            if lowered in SECRET_KEYS or lowered.endswith(("_token", "_password", "_secret")) or lowered in {"token", "password", "secret"}:
+                if child:
+                    yield child_pointer
+            else:
+                yield from _walk_secrets(child, child_pointer)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _walk_secrets(child, f"{pointer}/{index}")
+
+
+def audit_matrix_payload(data: Any, source: str = "models.json", root: str | Path | None = None,
+                         check_paths: bool = True) -> list[dict]:
+    """按 run_batch 的 defaults + models 语义审计模型清单，不读取环境变量。"""
+    findings: list[dict] = []
+    base = Path(root) if root else None
+    for pointer in _walk_secrets(data):
+        findings.append(_finding("error", "MATRIX_INLINE_SECRET",
+                                 "模型清单包含内联密钥，请改为 *_env 环境变量引用", pointer,
+                                 [_ref(source, pointer)]))
+    if isinstance(data, list):
+        defaults, models = {}, data
+    elif isinstance(data, dict):
+        defaults = data.get("defaults")
+        models = data.get("models")
+        defaults = {} if defaults is None else defaults
+        models = [] if models is None else models
+    else:
+        return [_finding("error", "MATRIX_SHAPE_INVALID", "清单顶层必须是数组或含 models 的对象", "matrix",
+                         [_ref(source)])]
+    if not isinstance(defaults, dict) or not isinstance(models, list):
+        return [_finding("error", "MATRIX_SHAPE_INVALID", "defaults 与 models 必须分别是对象和数组", "matrix",
+                         [_ref(source)])]
+
+    seen: dict[str, str] = {}
+    for index, raw in enumerate(models):
+        pointer = f"/models/{index}"
+        ref = _ref(source, pointer)
+        subject = f"models[{index}]"
+        if not isinstance(raw, dict):
+            findings.append(_finding("error", "MATRIX_ENTRY_INVALID", "模型条目必须是对象", subject, [ref]))
+            continue
+        merged = {**defaults, **raw}
+        if not merged.get("dataset") and not merged.get("suite"):
+            merged["suite"] = "core"
+        name = str(merged.get("name") or merged.get("model") or f"model{index}").strip()
+        subject = name
+        if not merged.get("model"):
+            findings.append(_finding("error", "MATRIX_MODEL_MISSING", "模型条目缺少 model", subject,
+                                     [ref], evidence={"name": name}))
+        if raw.get("dataset") and raw.get("suite") and str(raw["dataset"]) != str(raw["suite"]):
+            findings.append(_finding("error", "MATRIX_DATASET_CONFLICT", "dataset 与 suite 同时给出且不一致", subject,
+                                     [_ref(source, pointer + "/dataset"), _ref(source, pointer + "/suite")]))
+        model = str(merged.get("model") or name).strip()
+        endpoint = merged.get("base_url") or merged.get("url")
+        if not endpoint:
+            findings.append(_finding("error", "MATRIX_ENDPOINT_MISSING", "模型条目缺少 base_url", subject, [ref]))
+        else:
+            issue = _endpoint_issue(endpoint)
+            if issue == "embedded_credentials":
+                findings.append(_finding("error", "ENDPOINT_CREDENTIALS", "base_url 内嵌认证信息，请使用 api_key_env", subject, [ref]))
+            elif issue == "invalid":
+                findings.append(_finding("error", "ENDPOINT_INVALID", "base_url 不是合法的 HTTP(S) 端点", subject, [ref]))
+        if merged.get("enabled", True) is False:
+            continue
+        key = name.casefold()
+        if key in seen:
+            findings.append(_finding("error", "MATRIX_DUPLICATE_NAME", "active 模型 name 重复", subject,
+                                     [seen[key], ref]))
+        else:
+            seen[key] = ref
+        if not merged.get("api_key") and not merged.get("api_key_env"):
+            findings.append(_finding("warning", "MATRIX_KEY_SOURCE_UNKNOWN", "未声明 api_key_env；密钥是否存在未审计", subject,
+                                     [ref], confidence="unknown"))
+        kappa = merged.get("judge_kappa")
+        if kappa is None:
+            findings.append(_finding("warning", "KAPPA_UNVERIFIED", "active 模型未声明 judge_kappa，权限为 unverified", subject,
+                                     [ref], evidence={"authority": "unverified"}))
+        elif not _is_number(kappa) or not math.isfinite(kappa) or not -1 <= kappa <= 1:
+            findings.append(_finding("error", "KAPPA_INVALID", "judge_kappa 必须是 [-1, 1] 内的有限数", subject, [ref]))
+        for field, minimum in (("workers", 1), ("judge_samples", 1), ("repeat", 1), ("limit", 0)):
+            value = merged.get(field)
+            if value is not None and (not _is_number(value) or not math.isfinite(value) or value < minimum):
+                findings.append(_finding("error", "MATRIX_RANGE_INVALID", f"{field} 必须是 >= {minimum} 的有限数", subject, [ref]))
+        if merged.get("judge_model") == model and merged.get("judge_base_url", merged.get("base_url")) == endpoint:
+            findings.append(_finding("warning", "JUDGE_SAME_AS_SUT", "裁判与被测模型同源，能力结论存在独立性风险", subject,
+                                     [ref], evidence={"model": model, "endpoint": _endpoint_label(endpoint)}))
+        dataset = merged.get("dataset") or merged.get("suite")
+        if check_paths and base and dataset in {"core", "smoke", "regression"}:
+            filename = f"{dataset}_suite.jsonl" if dataset == "core" else f"{dataset}.jsonl"
+            if not (base / "cases" / filename).is_file():
+                findings.append(_finding("error", "MATRIX_DATASET_MISSING", "内置 suite 数据文件不存在", subject, [ref]))
+    return findings
+
+
+def build_audit_report(findings: list[dict], coverage: dict | None = None) -> dict:
+    """生成确定性 JSON 契约；相同输入（含顺序）得到相同输出。"""
+    counts = {severity: sum(item["severity"] == severity for item in findings) for severity in _SEVERITIES}
+    status = "error" if counts["error"] else "warning" if counts["warning"] else "ok"
+    state = {
+        "status": status,
+        "current": {"audited": True, "finding_count": len(findings)},
+        "target": {"status": "ok", "description": "无 error 或 warning；密钥仅经环境变量引用"},
+        "coverage": coverage or {},
+    }
+    return {"schema_version": SCHEMA_VERSION, "audit": "C06", "status": status,
+            "summary": {"total": len(findings), **counts}, "state": state, "findings": findings}
+
+
+def audit_exit_code(report: dict, strict: bool = False) -> int:
+    return 1 if strict and report["summary"]["error"] else 0
+
+
+def dumps_report(report: dict) -> str:
+    return json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"

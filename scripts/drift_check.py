@@ -6,7 +6,8 @@
 2. 被测/裁判的供应商身份变没变？model_version 或 judge_model 变了就是 ISACA
    说的 Provider_Change：换了上游，分数波动得归因到供应商，而不是模型能力。
 3. Strict / Standard 通过率的差异是不是统计显著？复用 dataset 里的两比例 z 检验，
-   只有 p<显著性水平才叫“漂移”，避免把 1~2 条用例的抖动读成趋势。
+   对两项指标做 Holm–Bonferroni 多重比较校正，并同时披露效应量、Wilson 噪声带与
+   A/B/C 证据强度。只有校正后显著才触发漂移信号；原始显著被校正吃掉时明确标注。
 
 本脚本完全离线：只读两份 JSON 摘要、做算术，不调模型、不联网，因此可单测。
 
@@ -24,7 +25,14 @@ from typing import Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.engine.dataset import two_proportion_z_test, wilson_interval
+from src.engine.dataset import (
+    holm_adjust,
+    noise_band_pp,
+    significance_grade,
+    two_proportion_effect_size,
+    two_proportion_z_test,
+    wilson_interval,
+)
 
 # 判定“供应商身份”的字段：这些变了，分数差异要先归因到上游变更，而非模型能力。
 PROVIDER_FIELDS = ("model", "model_version", "judge_model")
@@ -61,37 +69,70 @@ def compare(baseline: dict, current: dict, alpha: float = 0.05) -> dict:
             signals.append(f"供应商变更：{field} {base_val} → {cur_val}（分数波动须先归因上游）")
 
     # 3) 比率显著漂移。换代时仍算，但在报告里标注“仅供参考、跨代不可直接采信”。
-    metrics = {}
-    strict_regression = False
+    tests = {}
     for metric, (_succ_key, total_key) in RATE_METRICS.items():
         s_b, n_b = _rate_field(baseline, metric, total_key)
         s_c, n_c = _rate_field(current, metric, total_key)
-        rate_b = round(100 * s_b / n_b, 2) if n_b else 0.0
-        rate_c = round(100 * s_c / n_c, 2) if n_c else 0.0
-        z, p = two_proportion_z_test(s_b, n_b, s_c, n_c)
-        ci_b = wilson_interval(s_b, n_b)
-        ci_c = wilson_interval(s_c, n_c)
-        significant = p < alpha and comparable
+        z, p_raw = two_proportion_z_test(s_b, n_b, s_c, n_c)
+        tests[metric] = {
+            "s_b": s_b,
+            "n_b": n_b,
+            "s_c": s_c,
+            "n_c": n_c,
+            "rate_b": round(100 * s_b / n_b, 2) if n_b else 0.0,
+            "rate_c": round(100 * s_c / n_c, 2) if n_c else 0.0,
+            "ci_b": wilson_interval(s_b, n_b),
+            "ci_c": wilson_interval(s_c, n_c),
+            "z": z,
+            "p_raw": p_raw,
+        }
+
+    # 校正必须在未舍入的 p 上算；p 保留为原始 p 的兼容字段，判定只消费 p_holm。
+    adjusted_ps = holm_adjust([test["p_raw"] for test in tests.values()])
+    metrics = {}
+    strict_regression = False
+    for (metric, test), p_holm in zip(tests.items(), adjusted_ps):
+        s_b, n_b, s_c, n_c = test["s_b"], test["n_b"], test["s_c"], test["n_c"]
+        rate_b, rate_c, p_raw = test["rate_b"], test["rate_c"], test["p_raw"]
+        significant = p_holm < alpha and comparable
         direction = "down" if rate_c < rate_b else "up" if rate_c > rate_b else "flat"
+        effect_pp, cohen_h = two_proportion_effect_size(s_b, n_b, s_c, n_c)
+        band = noise_band_pp(s_b, n_b, s_c, n_c)
+        grade = significance_grade(p_raw, p_holm, effect_pp, band, alpha=alpha)
+        correction_flipped = p_raw < alpha <= p_holm
         metrics[metric] = {
             "baseline_rate": rate_b,
             "current_rate": rate_c,
             "delta": round(rate_c - rate_b, 2),
-            "baseline_ci": [round(ci_b[0], 2), round(ci_b[1], 2)],
-            "current_ci": [round(ci_c[0], 2), round(ci_c[1], 2)],
-            "z": round(z, 3),
-            "p": round(p, 4),
+            "baseline_ci": [round(test["ci_b"][0], 2), round(test["ci_b"][1], 2)],
+            "current_ci": [round(test["ci_c"][0], 2), round(test["ci_c"][1], 2)],
+            "z": round(test["z"], 3),
+            "p": round(p_raw, 4),
+            "p_raw": round(p_raw, 4),
+            "p_holm": round(p_holm, 4),
+            "effect_size_pp": round(effect_pp, 4),
+            "cohen_h": round(cohen_h, 4),
+            "noise_band_pp": round(band, 4),
+            "grade": grade,
+            "correction_flipped": correction_flipped,
             "significant": significant,
             "direction": direction,
         }
         if significant and direction == "down":
             strict_regression = True
             signals.append(
-                f"{metric} 显著劣化：{rate_b}% → {rate_c}%（Δ{rate_c - rate_b:.2f}pp，p={p:.4f}）"
+                f"{metric} 显著劣化：{rate_b}% → {rate_c}%"
+                f"（Δ{rate_c - rate_b:.2f}pp，p_holm={p_holm:.4f}，强度 {grade}）"
             )
         elif significant and direction == "up":
             signals.append(
-                f"{metric} 显著改善：{rate_b}% → {rate_c}%（Δ{rate_c - rate_b:+.2f}pp，p={p:.4f}）"
+                f"{metric} 显著改善：{rate_b}% → {rate_c}%"
+                f"（Δ{rate_c - rate_b:+.2f}pp，p_holm={p_holm:.4f}，强度 {grade}）"
+            )
+        elif correction_flipped:
+            signals.append(
+                f"{metric} 原始 p 显著但 Holm 校正后未证实："
+                f"p_raw={p_raw:.4f}，p_holm={p_holm:.4f}；仅作线索，不触发漂移处置"
             )
 
     verdict = _verdict(comparable, generation_breakpoint, provider_changes, strict_regression, metrics)
@@ -101,6 +142,8 @@ def compare(baseline: dict, current: dict, alpha: float = 0.05) -> dict:
         "provider_changes": provider_changes,
         "metrics": metrics,
         "alpha": alpha,
+        "correction_method": "holm_bonferroni",
+        "comparison_count": len(metrics),
         "verdict": verdict,
         "signals": signals,
         "action_required": (
@@ -149,8 +192,10 @@ def main(argv: Optional[list] = None) -> int:
         for metric, data in report["metrics"].items():
             print(
                 f"  [{metric}] {data['baseline_rate']}% → {data['current_rate']}% "
-                f"Δ{data['delta']:+.2f}pp z={data['z']} p={data['p']} "
-                f"{'显著' if data['significant'] else '不显著'}"
+                f"Δ{data['delta']:+.2f}pp z={data['z']} "
+                f"p_raw={data['p_raw']} p_holm={data['p_holm']} "
+                f"效应={data['effect_size_pp']:+.2f}pp 噪声带={data['noise_band_pp']:.2f}pp "
+                f"强度={data['grade']} {'显著' if data['significant'] else '不显著'}"
             )
         for line in report["signals"]:
             print(f"  ! {line}")
