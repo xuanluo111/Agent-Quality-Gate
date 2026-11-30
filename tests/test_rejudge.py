@@ -6,6 +6,7 @@ import rejudge
 from rejudge import build_judge, rebuild_ledger
 
 from src.engine.failure_class import UNKNOWN
+from src.models.schema import ReflectionEvent, WorkflowChange
 from tests.conftest import make_case, make_result, make_trace
 
 
@@ -106,8 +107,13 @@ def test_rebuild_ledger_keeps_other_runs_of_the_same_model(tmp_path, monkeypatch
 def test_rebuild_ledger_trims_the_replayed_run_only(tmp_path, monkeypatch):
     """条目同时被历史 run 和本次 run 命中时，只扣掉本次那一次，历史计数要留住。"""
     ledger = tmp_path / "risk_ledger.json"
+    entry = _entry("shared", ["h1", "v1"], occurrences=2)
+    entry["failure_observations"] = [
+        {"case_id": "shared", "run_id": "h1", "failure_signature": "old", "model": "glm"},
+        {"case_id": "shared", "run_id": "v1", "failure_signature": "stale", "model": "glm"},
+    ]
     ledger.write_text(
-        json.dumps({"entries": {"glm::shared": _entry("shared", ["h1", "v1"], occurrences=2)}}),
+        json.dumps({"entries": {"glm::shared": entry}}),
         encoding="utf-8",
     )
     monkeypatch.setattr(rejudge, "LEDGER", ledger)
@@ -118,6 +124,15 @@ def test_rebuild_ledger_trims_the_replayed_run_only(tmp_path, monkeypatch):
     entry = json.loads(ledger.read_text(encoding="utf-8"))["entries"]["glm::shared"]
     assert entry["occurrences"] == 1
     assert entry["runs"] == ["h1"]
+    assert [item["run_id"] for item in entry["failure_observations"]] == ["h1"]
+
+
+def test_build_run_meta_carries_explicit_batch_id():
+    state = {
+        "config": {"model": "glm", "run_id": "batch-custom-model-name", "batch_id": "batch-custom"},
+        "old_summary": {"generated_at": "2026-11-30 10:00:00"},
+    }
+    assert rejudge.build_run_meta(state)["batch_id"] == "batch-custom"
 
 
 def test_rebuild_ledger_returns_empty_when_nothing_to_replay(tmp_path, monkeypatch):
@@ -421,6 +436,79 @@ def test_dump_results_keeps_prompt_version(tmp_path):
     rejudge.dump_results(state)
 
     assert _read_results(run_dir)[0]["judge_prompt_version"] == "sha256:1234567890ab"
+
+
+def _reflection(sequence=1, attempt=0):
+    return ReflectionEvent(
+        sequence=sequence,
+        attempt=attempt,
+        trigger="validation_failed",
+        summary=f"第 {attempt} 次验证失败",
+        evidence_refs=[f"attempt:{attempt}"],
+        decision="change_workflow" if attempt == 0 else "retry",
+    )
+
+
+def _workflow_change():
+    return WorkflowChange(
+        sequence=1,
+        from_attempt=0,
+        to_attempt=1,
+        reflection_sequence=1,
+        kind="tool_sequence",
+        before={"steps": ["read_missing"]},
+        after={"steps": ["read_users"]},
+        reason="改用真实文件后重新验证",
+    )
+
+
+def test_rejudge_preserves_repeat_attempts_and_full_reflection_chain(tmp_path, monkeypatch):
+    from src.engine.judge import LayeredJudge
+    from tests.conftest import FakeClient, judge_response
+
+    old = make_result(
+        judge_layer="llm",
+        passed=False,
+        strict_passed=False,
+        risk_level="high",
+        fail_reason="Policy_Violation",
+        attempts=[
+            {"attempt": 1, "strict_passed": False},
+            {"attempt": 2, "strict_passed": True},
+        ],
+        reflection_history=[_reflection(), _reflection(sequence=2, attempt=1)],
+        workflow_changes=[_workflow_change()],
+    )
+    run_dir = _write_run(tmp_path, [old])
+    state = rejudge.prepare_run(run_dir)
+    monkeypatch.setattr(
+        rejudge,
+        "build_judge",
+        lambda *args, **kwargs: LayeredJudge(
+            client=FakeClient([judge_response(True, True)]), model="judge", samples=1
+        ),
+    )
+
+    stats = rejudge.rejudge_run(state, "key", 1, 0, 0, True)
+
+    saved = _read_results(run_dir)[0]
+    assert stats["targets"] == 1
+    assert saved["strict_passed"] is True
+    assert [item["attempt"] for item in saved["attempts"]] == [1, 2]
+    assert [item["strict_passed"] for item in saved["attempts"]] == [False, True]
+    assert [item["sequence"] for item in saved["reflection_history"]] == [1, 2]
+    assert saved["workflow_changes"][0]["to_attempt"] == 1
+
+
+def test_prepare_run_rejects_broken_repeat_reflection_chain(tmp_path):
+    broken = make_result(
+        judge_layer="llm",
+        reflection_history=[_reflection()],
+        workflow_changes=[_workflow_change()],
+    )
+    run_dir = _write_run(tmp_path, [broken])
+    with pytest.raises(ValueError, match="目标 attempt"):
+        rejudge.prepare_run(run_dir)
 
 
 def test_rejudge_run_stamps_current_fingerprint_instead_of_blank(tmp_path, monkeypatch):

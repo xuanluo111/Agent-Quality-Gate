@@ -141,6 +141,14 @@ def test_build_command_passes_judge_kappa(tmp_path):
     assert "--judge-kappa" not in default
 
 
+def test_build_command_passes_cost_thresholds(tmp_path):
+    spec = {"name": "m", "model": "m", "base_url": "u", "limit": 0,
+            "max_tokens_per_success": 1000, "max_latency_p95_ms": 2000}
+    command = run_batch.build_command(spec, "run-1", tmp_path, False, False)
+    assert command[command.index("--max-tokens-per-success") + 1] == "1000"
+    assert command[command.index("--max-latency-p95-ms") + 1] == "2000"
+
+
 def test_summary_marks_invalid_rows_as_uncomparable(tmp_path):
     rows = [
         {
@@ -169,6 +177,23 @@ def test_summary_marks_invalid_rows_as_uncomparable(tmp_path):
     assert "Strict(仅可信)" in text
     assert "不能与其他模型横向对比" in text
     assert "仅 1/120 条样本可信" in text
+
+
+def test_summary_includes_batch_gate_health_without_counting_skips():
+    rows = [
+        {"name": "broken", "status": "invalid", "suite": "core", "limit": 0, "metrics": {
+            "gate": {"status": "invalid", "metrics": {"judge_same_as_sut": True, "critical_failures": 1}},
+        }},
+        {"name": "skipped", "status": "skipped", "suite": "core", "limit": 0, "metrics": {}},
+    ]
+    text = run_batch.render_summary(
+        "batch-health", {"on_error": "continue", "on_gate": "continue", "update_regression": False}, rows,
+    )
+    assert "门禁健康度（批次）" in text
+    assert "有门禁结论的场次：1；无结论/跳过：1" in text
+    assert "invalid：1 场（100.00%）" in text
+    assert "同源裁判：1 场（100.00%）" in text
+    assert "触发红线：2 项" in text
 
 
 def test_summary_states_same_source_judge_is_a_red_line():

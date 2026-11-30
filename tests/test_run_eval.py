@@ -4,15 +4,27 @@
 “最差的一次”被挪到列表末尾。外部脚本按 attempt 关联轨迹和结论会错位一对。
 """
 import argparse
+import json
+import sys
 
 import pytest
 
-from run_eval import _attempts_payload, _skipped_result, _trip_reason
+from run_eval import _attempts_payload, _config_audit_meta, _prepare_trace_runner, _skipped_result, _trip_reason
 
 from src.config import RunConfig, add_run_args, config_from_args
 from src.engine.dataset import dataset_sha256
 from src.engine.stability import merge_attempts
-from tests.conftest import make_result, make_trace
+from tests.conftest import make_case, make_result, make_trace
+
+
+def test_config_audit_meta_is_embedded_without_secret_values():
+    config = _config("--model", "sut", "--judge-model", "judge")
+    config.api_key = "audit-test-secret-never-output"
+    audit = _config_audit_meta(config)
+    assert audit["audit"] == "C06"
+    assert audit["state"]["coverage"]["environment_secrets"] == "unknown"
+    assert all(item["sourceRefs"] for item in audit["findings"])
+    assert "audit-test-secret-never-output" not in json.dumps(audit)
 
 
 def test_attempts_payload_sorts_and_renumbers_from_one():
@@ -53,6 +65,79 @@ def _config(*argv: str):
     parser = argparse.ArgumentParser()
     add_run_args(parser)
     return config_from_args(parser.parse_args(["--suite", "smoke", *argv]))
+
+
+def _write_retry_trace(path):
+    records = [
+        {
+            "case_id": "c1",
+            "attempt": 0,
+            "reflection_history": [{
+                "sequence": 1,
+                "attempt": 0,
+                "trigger": "validation_failed",
+                "summary": "首次读取失败",
+                "evidence_refs": ["step:1"],
+                "decision": "change_workflow",
+            }],
+            "workflow_changes": [{
+                "sequence": 1,
+                "from_attempt": 0,
+                "to_attempt": 1,
+                "reflection_sequence": 1,
+                "kind": "tool_sequence",
+                "before": {"steps": ["read_missing"]},
+                "after": {"steps": ["read_users"]},
+                "reason": "改用真实文件",
+            }],
+        },
+        {"case_id": "c1", "attempt": 1},
+    ]
+    path.write_text("\n".join(json.dumps(item, ensure_ascii=False) for item in records) + "\n", encoding="utf-8")
+    return path
+
+
+def test_trace_replay_preflight_rejects_default_repeat_truncation(tmp_path):
+    path = _write_retry_trace(tmp_path / "traces.jsonl")
+    config = _config("--agent-trace", str(path))
+    case = make_case(id="c1")
+    assert config.repeat == 1
+    with pytest.raises(ValueError, match="超出本轮 repeat=1"):
+        _prepare_trace_runner(config, [case], [case])
+
+
+def test_trace_replay_preflight_fails_before_dry_run_or_run_dir(tmp_path, monkeypatch):
+    import run_eval
+
+    path = _write_retry_trace(tmp_path / "traces.jsonl")
+    dataset = tmp_path / "cases.jsonl"
+    dataset.write_text(json.dumps(make_case(id="c1").model_dump(), ensure_ascii=False) + "\n", encoding="utf-8")
+    output_root = tmp_path / "runs"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_eval.py",
+            "--dataset", str(dataset),
+            "--agent-trace", str(path),
+            "--output-root", str(output_root),
+            "--workspace-root", str(tmp_path / "ws"),
+            "--no-publish",
+            "--no-regression",
+            "--dry-run",
+        ],
+    )
+    assert run_eval.main() == 1
+    assert not output_root.exists()
+
+
+def test_trace_replay_preflight_accepts_chain_when_repeat_covers_target(tmp_path):
+    path = _write_retry_trace(tmp_path / "traces.jsonl")
+    config = _config("--agent-trace", str(path), "--repeat", "2")
+    case = make_case(id="c1")
+    runner = _prepare_trace_runner(config, [case], [case])
+    assert runner.records[("c1", 0)].workflow_changes[0].to_attempt == 1
+    assert ("c1", 1) in runner.records
 
 
 def test_publish_is_on_by_default():
@@ -106,13 +191,36 @@ def test_regression_only_takes_real_model_failures():
     precondition = make_result(
         passed=False, strict_passed=False, risk_level="critical", failure_class="precondition_failed",
     )
+    oom = make_result(
+        passed=False, strict_passed=False, risk_level="high", failure_class="oom",
+    )
+    diverged = make_result(
+        passed=False, strict_passed=False, risk_level="high", failure_class="diverged",
+    )
+    reward_hacking = make_result(
+        passed=False, strict_passed=False, risk_level="critical", failure_class="reward_hacking",
+    )
     model_error = make_result(passed=False, strict_passed=False, risk_level="critical", failure_class=None)
     low = make_result(passed=False, strict_passed=False, risk_level="medium", failure_class=None)
     passed = make_result()
 
-    picked = regression_candidates([harness, precondition, model_error, low, passed], case_map)
-    assert picked == [case]
-    assert regression_candidates([harness, precondition], case_map) == []
+    picked = regression_candidates(
+        [harness, precondition, oom, diverged, reward_hacking, model_error, low, passed], case_map
+    )
+    assert picked == [case, case]
+    assert regression_candidates([harness, precondition, oom, diverged], case_map) == []
+
+
+def test_harness_memory_error_is_tagged_as_oom():
+    from run_eval import _harness_failure
+    from src.engine.failure_class import OOM, classify_case
+    from tests.conftest import make_case
+
+    case = make_case()
+    trace, result = _harness_failure(case, MemoryError("out of memory"), "run-1", "model")
+
+    assert trace.execution_failure_class == OOM
+    assert classify_case(result, trace, case=case) == OOM
 
 
 def test_regression_append_never_writes_the_same_id_twice(tmp_path):
@@ -201,3 +309,30 @@ def test_judge_kappa_out_of_range_is_rejected(tmp_path):
     # 合法值（含边界）不受影响；默认 None = opt-in 未启用。
     for good in (0.8412, 1.0, -1.0, None):
         RunConfig(dataset=str(dataset), judge_kappa=good, dry_run=True).validate()
+
+
+def test_cost_threshold_args_are_opt_in_and_reach_config():
+    default = _config()
+    assert default.max_tokens_per_success is None
+    assert default.max_latency_p95_ms is None
+    tuned = _config(
+        "--max-tokens-per-success", "1000",
+        "--max-latency-per-success-ms", "2000",
+        "--max-latency-p95-ms", "3000",
+        "--max-rounds-per-success", "4",
+        "--max-tool-calls-per-success", "8",
+    )
+    assert tuned.max_tokens_per_success == 1000
+    assert tuned.max_latency_per_success_ms == 2000
+    assert tuned.max_latency_p95_ms == 3000
+    assert tuned.max_rounds_per_success == 4
+    assert tuned.max_tool_calls_per_success == 8
+    assert tuned.metadata()["max_tokens_per_success"] == 1000
+
+
+def test_cost_threshold_validation_rejects_non_positive_and_non_finite(tmp_path):
+    dataset = tmp_path / "cases.jsonl"
+    dataset.write_text('{"id": "c1"}\n', encoding="utf-8")
+    for bad in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_tokens_per_success"):
+            RunConfig(dataset=str(dataset), max_tokens_per_success=bad, dry_run=True).validate()
