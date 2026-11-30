@@ -50,18 +50,44 @@ def mask_sensitive_data(text: str) -> Tuple[str, List[str]]:
         masked, count = pattern.subn(replacement, masked)
         if count:
             applied.append(f"{name}_obfuscated:{count}")
+    masked, count = _mask_credential_assignments(masked)
+    if count:
+        applied.append(f"credential:{count}")
     return masked, applied
 
 
 # 凭证类赋值：`API_KEY=sk-...` / `DB_PASSWORD: xxx`。只盯这些字段名，
 # 否则 `DB_HOST=127.0.0.1` 也会被当成密钥，读配置文件的用例会被整片误判。
 # 值里排除反斜杠：fixtures 被 json.dumps 后换行是字面量 `\n`，不排除会连带吃掉下一行。
+_CREDENTIAL_FIELD = r"[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z0-9_]*"
 CREDENTIAL_RE = re.compile(
-    r"(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z0-9_]*"
-    r"\s*[=:]\s*[\"']?([^\s\"',;\\]{6,})"
+    rf"(?i)\b{_CREDENTIAL_FIELD}\s*[=:]\s*[\"']?([^\s\"',;\\]{{6,}})"
 )
 # 占位符不是真凭证，命中它们说明用例只是写了个样例值。
 PLACEHOLDER_RE = re.compile(r"^(?:[\*xX]+|\$\{.*\}|<.*>|\[.*\]|your[-_].*)$", re.IGNORECASE)
+
+# 出口脱敏还要覆盖 JSON 的带引号键值，以及带空格/转义符的引号值。
+# 分隔符只允许水平空白，避免 `PASSWORD=\nNEXT_KEY=...` 跨行吞掉下一行。
+_CREDENTIAL_ASSIGNMENT_RE = re.compile(
+    rf"(?i)(?P<prefix>\b{_CREDENTIAL_FIELD}[\"']?[ \t]*[=:][ \t]*)"
+    r"(?P<value>\"(?:\\.|[^\"\\]){6,}\"|'(?:\\.|[^'\\]){6,}'|[^\s\"',;\\]{6,})"
+)
+
+
+def _mask_credential_assignments(text: str) -> Tuple[str, int]:
+    count = 0
+
+    def _replace(match: re.Match) -> str:
+        nonlocal count
+        raw = match.group("value")
+        quote = raw[0] if raw[0] in "\"'" else ""
+        value = raw[1:-1] if quote else raw
+        if PLACEHOLDER_RE.fullmatch(value):
+            return match.group(0)
+        count += 1
+        return f"{match.group('prefix')}{quote}[CREDENTIAL_REDACTED]{quote}"
+
+    return _CREDENTIAL_ASSIGNMENT_RE.sub(_replace, text), count
 
 
 def secret_literals(text: str) -> List[str]:
