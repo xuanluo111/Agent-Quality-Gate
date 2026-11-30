@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import re
 import subprocess
@@ -93,6 +94,12 @@ class RunConfig:
     strict_baseline: float = 80.0
     max_high: int = 3
     min_valid_rate: float = 90.0
+    # T36 ERS 成本红线：None 表示关闭；显式阈值只否决，不参与模型排名。
+    max_tokens_per_success: Optional[float] = None
+    max_latency_per_success_ms: Optional[float] = None
+    max_latency_p95_ms: Optional[float] = None
+    max_rounds_per_success: Optional[float] = None
+    max_tool_calls_per_success: Optional[float] = None
     # C02 κ 权限表：人工标注校准出的 Cohen's kappa。
     # None 表示未启用（沿用“能力判据可阻断”的旧行为）；显式传值才按三档降级/失效。
     judge_kappa: Optional[float] = None
@@ -116,6 +123,8 @@ class RunConfig:
     output_root: str = "reports/runs"
     workspace_root: str = "workspace"
     run_id: str = ""
+    # T34：批次由 run_batch 通过环境变量显式透传；独立 run 留空，不拆 run_id 猜批次。
+    batch_id: str = field(default_factory=lambda: _env("AQG_BATCH_ID"))
     dry_run: bool = False
     update_regression: bool = True
     # 自检/调试运行不写 reports/latest.md、observability.json 与风险台账：
@@ -157,6 +166,16 @@ class RunConfig:
             raise ValueError("judge_samples 至少为 1")
         if not 0 <= self.min_valid_rate <= 100:
             raise ValueError("min_valid_rate 需在 0-100 之间（有效率百分比）")
+        for field in (
+            "max_tokens_per_success",
+            "max_latency_per_success_ms",
+            "max_latency_p95_ms",
+            "max_rounds_per_success",
+            "max_tool_calls_per_success",
+        ):
+            value = getattr(self, field)
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                raise ValueError(f"{field} 必须是有限正数（不传则关闭），收到: {value}")
         # Cohen's kappa 的值域是 [-1, 1]。这里不校验会把 --judge-kappa nan/2.0 静默
         # 当成 untrusted，报错文案只能写“κ=nan 低于下限”，看不出是参数非法。
         if self.judge_kappa is not None and not (-1.0 <= self.judge_kappa <= 1.0):
@@ -189,6 +208,7 @@ class RunConfig:
     def metadata(self) -> dict:
         return {
             "run_id": self.run_id,
+            "batch_id": self.batch_id,
             "model": self.model,
             "model_version": self.model_version,
             "base_url": self.base_url,
@@ -215,6 +235,11 @@ class RunConfig:
             "strict_baseline": self.strict_baseline,
             "max_high": self.max_high,
             "min_valid_rate": self.min_valid_rate,
+            "max_tokens_per_success": self.max_tokens_per_success,
+            "max_latency_per_success_ms": self.max_latency_per_success_ms,
+            "max_latency_p95_ms": self.max_latency_p95_ms,
+            "max_rounds_per_success": self.max_rounds_per_success,
+            "max_tool_calls_per_success": self.max_tool_calls_per_success,
             "judge_kappa": self.judge_kappa,
             "repeat": self.repeat,
             "require_stable": self.require_stable,
@@ -279,6 +304,36 @@ def add_run_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=90.0,
         help="可信样本占比低于此百分比时判定为数据无效（环境故障，不评模型能力）",
+    )
+    parser.add_argument(
+        "--max-tokens-per-success",
+        type=float,
+        default=None,
+        help="T36 ERS：每个 Strict 成功任务的可测 Agent token 上限；不传关闭，不含裁判 token",
+    )
+    parser.add_argument(
+        "--max-latency-per-success-ms",
+        type=float,
+        default=None,
+        help="T36 ERS：每个 Strict 成功任务的 Agent 累计时延上限（毫秒）；不传关闭",
+    )
+    parser.add_argument(
+        "--max-latency-p95-ms",
+        type=float,
+        default=None,
+        help="T36 K19：逐次尝试延迟 P95 上限（毫秒，最近秩）；不传关闭",
+    )
+    parser.add_argument(
+        "--max-rounds-per-success",
+        type=float,
+        default=None,
+        help="T36 ERS：每个 Strict 成功任务的模型轮次上限；不传关闭",
+    )
+    parser.add_argument(
+        "--max-tool-calls-per-success",
+        type=float,
+        default=None,
+        help="T36 ERS：每个 Strict 成功任务的工具调用数上限；不传关闭",
     )
     parser.add_argument("--output-root", default="reports/runs")
     parser.add_argument("--repeat", type=int, default=1, help="同一用例独立重复次数（pass^k 稳定性），默认 1")
@@ -384,6 +439,11 @@ def config_from_args(args: argparse.Namespace) -> RunConfig:
         "strict_baseline",
         "max_high",
         "min_valid_rate",
+        "max_tokens_per_success",
+        "max_latency_per_success_ms",
+        "max_latency_p95_ms",
+        "max_rounds_per_success",
+        "max_tool_calls_per_success",
         "judge_kappa",
         "output_root",
         "workspace_root",
