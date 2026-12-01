@@ -105,6 +105,7 @@
 | 噪声带实测标定（T32） | `src/engine/noise_calibration.py` + `scripts/calibrate_noise_band.py`（零 API、零写入）：从历史 `repeat>1` 批次的 `result.attempts[]` 量出「同配置重跑一次会差多少 pp」的真实抖动。按 16 项抖动相关配置指纹分组（预算/裁判采样/模型不同不合池），单场只能出配对时用翻转率解析式（σ_D=√(q/n)）。与 T14 的 Wilson 代理带**并列而非替换**：代理带答「换题集的抽样误差」（两模型横比用），实测带答「运行抖动」（跨窗口 ΔJ 用） |
 | C06 静态配置审计 | `scripts/audit_config.py` 只读审计 `RunConfig`／`config.json` 与模型清单：输出脱敏 JSON、严重级别、`sourceRefs`、置信度与 current/target State；默认只报告，`--strict` 才对 error 返回 1，**不改变评测门禁或历史产物**。C07 把「约束文件」自身纳入被审计对象（`--constraints-baseline`）：给 `models.json`／`cases/suite_manifest.json`／`requirements.lock` 记一份基线 SHA256，当前摘要与基线漂移即 `CONFIG_WRITE_DETECTED`、升级为 error 且标 `escalated`（须人工复核是否借改配置放宽门禁），缺文件／不可读失败关闭，首次纳入只记 `CONSTRAINT_UNPINNED` 不判定；全程只读、只输出摘要不回显内容、不回填基线 |
 | C12 证据锚点钉版本 | `src/engine/evidence_anchor.py` 把代码引用钉成 `{file, lines, commit, digest}`：`pin_evidence_anchor` 只读地记录被引用行区间的内容摘要（不落原文、防泄漏）与提交号，行号非法／越界／缺文件失败关闭；`check_evidence_anchor` 重算给出 fresh／stale／missing／unreadable，行区间或内容一漂移即判 `EVIDENCE_ANCHOR_STALE`（引用可能不实），缺文件／不可读为 error。`audit_evidence_anchors` 只把有问题的锚点转成 C06 同族 finding。全程只读、零模型、report-only——不改默认 gate、通过率、排名或历史产物，接入报告默认链需另配消费方 |
+| C17 用例谱系记录 | `src/engine/case_lineage.py` 只读消费用例上的 `derived_from`（可与 C21/M03 trace→case 沉淀对接），记录「哪条用例派生自哪条」的父子谱系——这是与数据集代际（`dataset_epoch`）**不同的另一层谱系**。`build_case_lineage` 纯记录 nodes／parents／children／roots，不判定；`audit_case_lineage` 只对谱系数据自身的畸形出 report-only 同族 finding（悬空父／自派生／环为 warning、重复 id 为 error），合法谱系不产条目。**绝不回写 `cases/`（改数据会动 `dataset_sha256`→切代）**、不碰 `case_status`、不进判定链 |
 | 报告 | Markdown 专业评测报告（Current/Target State + M2 五块证据/三事实/责任栏 + 成本箱线图与方差图 + bias/ROI/门禁健康度 + 结论摘要 + 数据有效性 + HITL 专项 + 遗漏动作与风险处置 + K14 按责任方归集的事故表 + 风险台账 + 失败环节归因）、`summary.json`、确定性 SVG、ECharts 交互仪表盘、matplotlib PNG |
 | 终态断言 | 用例可声明 `initial_state` / `expected_final_state` / `state_assertions` / `allowed_changes`；Runner 在用例开始与结束把工作区拍成 `路径 -> sha256`，断言不符记 `State_Mismatch`，声明外变更记 `Collateral_Damage` |
 | pass^k 稳定性 | `--repeat N` 让同一用例在独立工作区重复执行 N 次，汇总给出 pass@k / pass^k / stability_rate / flaky；`--require-stable` 时门禁改用 pass^k。**重复轮之间逐次派生采样种子**（第 1 次保持 `--seed` 原值，之后按质数步长偏移）：否则 N 次尝试同一个 seed，输出几乎逐字重合，稳定性数字虚高。分化度由 `attempt_divergence` 量化（种子唯一数 / 工具 Jaccard / 回复 Jaccard）；`cases_with_single_seed > 0` 即意味着本轮稳定性不可引用 |
@@ -119,7 +120,7 @@
 | 软件供应链（C10） | `requirements.lock` 精确锁定 + `scripts/check_supply_chain.py` 离线校验锁定完整性（CI 阻断） + CI `pip-audit`/CycloneDX SBOM + `scripts/drift_check.py` 跨批次 Provider_Change 与比率漂移核验（复用两比例 z 检验） |
 | 裁判校准 | `scripts/calibrate_judge.py` 对齐人工标注，输出混淆矩阵、漏判率、误伤率、Cohen's kappa 与环节一致率，只用标准库、不联网；`--exclude-invalid` 剔除 `data_valid=False` 的截断样本，避免无效样本扭曲一致率。实测 40 条标定得 **κ=0.8412（n=38）**——该值只属于旧裁判对 `glm-4-flash × spark-4b`，换裁判或换被测模型都必须重标（κ 是被测模型的函数，见「排名与显著性 · κ 与趋势读的三条统计纪律」），且它是开发集上的**选择依据**而非终审结论；由 `gate.kappa_authority` 接成三档权限：≥0.80 能力判据可阻断 / 0.60~0.80 仅报告 / <0.60 判 invalid；能力类含 Critical、Strict 基线、pass^k 与 High 阈值，环境类（网关拦截/截断/未测到/兜底）不经裁判、不受降级；仅报告项在 `report.md`、批量汇总与控制台均单独列出，`rejudge` 重生成报告时保留 κ；`run_eval --judge-kappa` 为 opt-in |
 | 判据自检回路（C01） | `src/engine/oracle.py`：不调模型，给每条用例离线合成一份「完美执行的正面样本」+ 一组「每条确定性断言各破坏一次」的反面变异样本，只喂裁判的**确定性闸门链**（`rule` → `trajectory/jcv/vri`）——正面过不了记 `DEAD_CASE`（完美执行也拿不到分，压所有人 0 分且不携带信息），反面过了闸门记 `LEAKY`（破坏断言照样得分，在给“没做到”发分）；语义裁决离线未执行的部分诚实记 `NOT_DETERMINISTIC`，不假阳性也不掩盖。`scripts/selfcheck_oracles.py`（`make oracle-selfcheck`）产出 `reports/oracle_selfcheck.{json,md}`；只报告、不修改用例，修题是人的决定。首份 207 条基线：`dead=0 leaky=0`，767 个适用变异全被闸门捕获 |
-| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、build_label_template（C02 待标清单：平衡抽样/复核表/校验/本机路径脱敏）、rejudge、run_eval（含熔断/急停）、supply_chain、drift、harness（C08 五项指纹／三方异源／drift stale）、swap_harness（C25 仅 scaffold 归因／逐案翻转率／失败关闭）、config_audit（C06 值审计 ／ C07 约束文件完整性／改写升级 escalated／缺文件失败关闭）、evidence_anchor（C12 锚点钉 {file,lines,commit}／行号或内容漂移判 stale／缺文件失败关闭）、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数与双语事实漂移门禁）与可视化解析 |
+| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、build_label_template（C02 待标清单：平衡抽样/复核表/校验/本机路径脱敏）、rejudge、run_eval（含熔断/急停）、supply_chain、drift、harness（C08 五项指纹／三方异源／drift stale）、swap_harness（C25 仅 scaffold 归因／逐案翻转率／失败关闭）、config_audit（C06 值审计 ／ C07 约束文件完整性／改写升级 escalated／缺文件失败关闭）、evidence_anchor（C12 锚点钉 {file,lines,commit}／行号或内容漂移判 stale／缺文件失败关闭）、case_lineage（C17 derived_from 归一化与父子谱系纯记录／悬空父·自派生·环·重复 id 的 report-only 完整性／只读不回写不切代）、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数与双语事实漂移门禁）与可视化解析 |
 
 ## 数据分级口径（ISACA 附录 A 对齐）
 
@@ -856,6 +857,14 @@ python scripts/audit_config.py --matrix models.json --no-check-paths \
 
 它是 report-only 的可复核原语：**只读、不回填、不改默认 gate／通过率／排名／历史产物**；把它接进报告默认链需要另配消费方（同批配测试），当前作为证据完整性底座供报告与对外引用调用。
 
+### C17 用例谱系记录（derived_from，只记录不判定）
+
+数据集代际 `dataset_epoch` 钉的是「整份 suite 的指纹」；而「这条用例是从哪条派生来的」是**另一层谱系**，别和代际混。`src/engine/case_lineage.py` 只读地记录这层父子关系（也是 C21／M03 从 trace 沉淀回归用例后要能追溯的前置），但严格守住 CCF C17 的「先只记录谱系，判定层留待有人做再说」：
+
+- **记录**：`build_case_lineage(cases)` 消费每条用例上的 `derived_from`（`None`／字符串／列表一律归一成有序去重的父集），输出 `nodes`／`parents`／`children`／`roots`／`edges`，确定性与输入顺序无关。当前 suite 没有一条用例带 `derived_from`，此时全为 `roots`、`edges=0`——即"没有声明就不臆造"。
+- **完整性只报畸形**：`audit_case_lineage(cases)` 只对谱系数据自身的错误出与 C06 同族的 report-only finding——`derived_from` 指向不存在的用例记 `LINEAGE_DANGLING_PARENT`、自派生记 `LINEAGE_SELF_DERIVED`、派生成环记 `LINEAGE_CYCLE`（均 warning），用例 id 重复记 `LINEAGE_DUPLICATE_ID`（error）；合法谱系返回空列表，不产噪声。
+- **不越界**：原语**绝不回写 `cases/curated_cases.jsonl`**——把字段写进数据会动 `dataset_sha256` 触发切代，违反 P0；也不改 `case_status`、不改 gate／通过率／排名、不进历史产物。接入判定层（母题否决→子题是否连带退役）须另立评审。
+
 ### RM-10 OTLP/JSON 离线导出
 
 ```bash
@@ -925,7 +934,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。
 
-> **全仓唯一一处单测条数声明**：**1622 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-01 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1639 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-01 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 
