@@ -14,6 +14,12 @@ def _summary(**over):
         "total_cases": 120,
         "standard_pass": 109,
         "strict_pass": 95,
+        # C08：只有确认同一运行期 harness 的两批才可作统计比较。
+        "harness_fingerprint": {
+            "schema_version": 1,
+            **{field: {"digest": "sha256:" + ("1" if field != "prompt" else "2") * 64}
+               for field in ("scaffold", "prompt", "tools", "retry_policy", "model_version")},
+        },
     }
     base.update(over)
     return base

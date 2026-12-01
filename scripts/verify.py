@@ -51,6 +51,7 @@ BILINGUAL_FACT_PAIRS = (
     ("HITL 与遗漏动作", "HITL and missed actions"),
     ("聚合墙钟熔断", "Wall-clock circuit breaker"),
     ("判据指纹", "Judgment fingerprint"),
+    ("C08 运行期 Harness 指纹", "C08 runtime Harness fingerprint"),
     ("跨窗口评测协议", "Cross-window evaluation protocol"),
     ("噪声带实测标定", "Measured noise-band calibration"),
     ("Holm–Bonferroni 逐步降阶校正", "Holm–Bonferroni step-down"),

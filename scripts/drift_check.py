@@ -33,6 +33,7 @@ from src.engine.dataset import (
     two_proportion_z_test,
     wilson_interval,
 )
+from src.engine.harness import FINGERPRINT_VERSION, HARNESS_FIELDS
 
 # 判定“供应商身份”的字段：这些变了，分数差异要先归因到上游变更，而非模型能力。
 PROVIDER_FIELDS = ("model", "model_version", "judge_model")
@@ -44,6 +45,22 @@ def _rate_field(summary: dict, metric: str, total_key: str) -> Tuple[int, int]:
     successes = int(summary.get(RATE_METRICS[metric][0], 0) or 0)
     total = int(summary.get(total_key, 0) or 0)
     return successes, total
+
+
+def _fingerprint_digests(summary: dict) -> dict:
+    fingerprint = summary.get("harness_fingerprint")
+    if not isinstance(fingerprint, dict) or fingerprint.get("schema_version") != FINGERPRINT_VERSION:
+        return {}
+    digests = {}
+    for field in HARNESS_FIELDS:
+        item = fingerprint.get(field)
+        digest = item.get("digest") if isinstance(item, dict) else ""
+        if not isinstance(digest, str) or len(digest) != 71 or not digest.startswith("sha256:"):
+            return {}
+        if any(char not in "0123456789abcdef" for char in digest[7:]):
+            return {}
+        digests[field] = digest
+    return digests
 
 
 def compare(baseline: dict, current: dict, alpha: float = 0.05) -> dict:
@@ -60,7 +77,23 @@ def compare(baseline: dict, current: dict, alpha: float = 0.05) -> dict:
             "通过率不可直接比较，请先按换代流程判读"
         )
 
-    # 2) 供应商身份变化（Provider_Change）。
+    # 2) C08 harness 指纹：任一侧缺失、损坏或版本不支持都不能冒充同口径。
+    base_fp, cur_fp = _fingerprint_digests(baseline), _fingerprint_digests(current)
+    fingerprint_changes = [
+        {"field": field, "baseline": base_fp.get(field), "current": cur_fp.get(field)}
+        for field in HARNESS_FIELDS
+        if base_fp.get(field) != cur_fp.get(field)
+    ]
+    fingerprint_stale = not base_fp or not cur_fp or bool(fingerprint_changes)
+    if fingerprint_stale:
+        comparable = False
+        if not base_fp or not cur_fp:
+            signals.append("Harness 指纹缺失或损坏：无法确认两批使用同一运行期 harness，标为 stale")
+        else:
+            fields = "、".join(item["field"] for item in fingerprint_changes)
+            signals.append(f"Harness 指纹不一致（{fields}）：两批不是同一运行口径，标为 stale")
+
+    # 3) 供应商身份变化（Provider_Change）。
     provider_changes = []
     for field in PROVIDER_FIELDS:
         base_val, cur_val = baseline.get(field, ""), current.get(field, "")
@@ -135,9 +168,11 @@ def compare(baseline: dict, current: dict, alpha: float = 0.05) -> dict:
                 f"p_raw={p_raw:.4f}，p_holm={p_holm:.4f}；仅作线索，不触发漂移处置"
             )
 
-    verdict = _verdict(comparable, generation_breakpoint, provider_changes, strict_regression, metrics)
+    verdict = _verdict(comparable, generation_breakpoint, provider_changes, strict_regression, metrics, fingerprint_stale)
     return {
         "comparable": comparable,
+        "fingerprint_stale": fingerprint_stale,
+        "fingerprint_changes": fingerprint_changes,
         "generation_breakpoint": generation_breakpoint,
         "provider_changes": provider_changes,
         "metrics": metrics,
@@ -147,14 +182,18 @@ def compare(baseline: dict, current: dict, alpha: float = 0.05) -> dict:
         "verdict": verdict,
         "signals": signals,
         "action_required": (
-            strict_regression or bool(provider_changes) or generation_breakpoint
+            strict_regression or bool(provider_changes) or generation_breakpoint or fingerprint_stale
         ),
     }
 
 
-def _verdict(comparable, breakpoint_, provider_changes, regression, metrics) -> str:
+def _verdict(comparable, breakpoint_, provider_changes, regression, metrics, fingerprint_stale) -> str:
     if not comparable:
-        return "跨代不可比" if breakpoint_ else "缺少 dataset_hash，无法确认可比性"
+        if breakpoint_:
+            return "跨代不可比"
+        if fingerprint_stale:
+            return "Harness 指纹缺失或不一致（stale）"
+        return "缺少 dataset_hash，无法确认可比性"
     if regression:
         return "显著劣化"
     if provider_changes:

@@ -643,6 +643,7 @@ def summarize(
         "dataset_epoch_source": "computed",
         "seed": run_meta.get("seed"),
         "git_sha": run_meta.get("git_sha", ""),
+        "harness_fingerprint": run_meta.get("harness_fingerprint"),
         "started_at": run_meta.get("started_at", ""),
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "total_cases": total,
@@ -838,6 +839,31 @@ def _render_generation_block(summary: dict) -> str:
     return (
         f"> ⚠️ **数据集换代**：本轮指纹 `{epoch}` 与台账上一代 `{prev}` 不同，属一次代际切换。"
         f"跨代通过率不可直接比较；台账已把上一代 resolved、本轮再次失败的用例重新记为 open（新一轮基线），不判作模型劣化。\n"
+    )
+
+
+def _render_harness_fingerprint(summary: dict) -> str:
+    """C08：把本轮实际 harness 固定到报告；旧 run 明确未知，不冒充当前指纹。"""
+    fingerprint = summary.get("harness_fingerprint")
+    if not isinstance(fingerprint, dict):
+        return "> **Harness 指纹**：未记录（历史产物或未提供运行期指纹，不可据此做 swap-harness 比较）\n"
+    labels = {
+        "scaffold": "Scaffold",
+        "prompt": "系统 prompt",
+        "tools": "工具集",
+        "retry_policy": "重试策略",
+        "model_version": "模型版本",
+    }
+    rows = []
+    for key, label in labels.items():
+        item = fingerprint.get(key)
+        digest = item.get("digest") if isinstance(item, dict) else None
+        if not isinstance(digest, str) or not digest.startswith("sha256:"):
+            return "> **Harness 指纹**：记录不完整，本轮 harness 不可追溯\n"
+        rows.append(f"| {label} | `{digest}` |")
+    return (
+        "> **Harness 指纹（C08，运行期）**：完整结构见 `summary.json`；以下为 SHA256 全值。\n\n"
+        "| 维度 | 指纹 |\n|---|---|\n" + "\n".join(rows) + "\n"
     )
 
 
@@ -1624,6 +1650,7 @@ def generate_markdown(
     coverage_block = _render_coverage_block(summary)
     process_incident_block = _render_process_incident_block(summary)
     generation_block = _render_generation_block(summary)
+    harness_fingerprint_block = _render_harness_fingerprint(summary)
     # 旧 run 的 model_version 可能是环境变量泄漏值；没有独立版本时不再重复显示一次模型名。
     model_label = f"`{summary['model']}`"
     if summary["model_version"] and summary["model_version"] != summary["model"]:
@@ -1654,7 +1681,7 @@ def generate_markdown(
 > **裁判模型**：`{summary['judge_model']}` | **判据授权**：{kappa_label}{same_source_label}
 > **运行模式**：`{mode}` | **采样 seed**：`{summary['seed']}`
 > **数据集**：`{summary['dataset']}` | **SHA256**：`{summary['dataset_hash'][:16] or '-'}` | **代际**：`{summary['dataset_epoch'] or '-'}`
-{generation_block}> **Git**：`{summary['git_sha'] or '-'}`
+{generation_block}{harness_fingerprint_block}> **Git**：`{summary['git_sha'] or '-'}`
 
 ---
 

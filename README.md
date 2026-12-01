@@ -98,6 +98,7 @@
 | 可复现运行 | `reports/runs/<run_id>/` 保存配置、数据集审计、采样用例、逐条结果、报告与 summary |
 | 风险台账（K12/K14） | `reports/risk_ledger.json` 跨运行维护 `open/resolved/regressed`；`bypassed_occurrences` 累计实际观察到的 HITL 绕过，`disposition` 区分 `waived` / `resolved` / `open`。`occurrences` 供 K14 消费：`open` 且累计至少 3 次、无当前代有效豁免的条目按 `owner` 报警，**不改变门禁状态、退出码或通过率**；处置纪律见 [`docs/quality/02-台账消费与SDD迭代纪律.md`](docs/quality/02-台账消费与SDD迭代纪律.md) |
 | 数据集代际指纹 | 数据集文件 SHA256 前 16 位即 `dataset_epoch`；台账只在**同一 epoch 内**判定 `resolved→open` 为劣化（regressed），跨代重新基线为 open 并记 `rebaselined_from_epoch`——不拿数据集变更冒充模型退化；代际切换在报告与台账顶层显式标注 |
+| C08 运行期 Harness 指纹 | `summary.json` 与 `report.md` 固定 scaffold、系统 prompt、工具集、重试策略、模型版本五项内容级 SHA256；不含密钥／URL／canary／时间，不写入构建期 `suite_manifest.json`，不改变数据集代际。调用方显式提供红／蓝／裁判三方时，任一同源或缺失即 `invalid`（shadow 仍只观测）；`drift_check.py` 遇指纹缺失、损坏或不一致即标 `stale`、不做同口径统计比较 |
 | 统计 | 类别/严重度分层采样 + Wilson 95% 置信区间 |
 | 跨窗口评测协议（T32） | `src/engine/window.py` + `scripts/cross_window.py`：语料按 cutoff 切成累积序列，窗口 N 的可见题集 = 0..N 并集；`run_eval --window-manifest/--window` 在**抽样之前**裁剪，请求集含未来窗口用例即**失败关闭**（不静默少跑）；合规喂题集由 `cross_window.py view` 从语料原文裁成视图（逐字节保真、保持题序、只落 `workspace/`）。切片不改 `dataset_sha256`、不触切代。ΔJ 强制三拆：`delta_retained`（同题复测，唯一可归因）／`delta_novel`（新增题绝对分）／`delta_total`（含构成变化，禁止当能力增益），归因边界随产物落盘（`attributable_field`） |
 | 噪声带实测标定（T32） | `src/engine/noise_calibration.py` + `scripts/calibrate_noise_band.py`（零 API、零写入）：从历史 `repeat>1` 批次的 `result.attempts[]` 量出「同配置重跑一次会差多少 pp」的真实抖动。按 16 项抖动相关配置指纹分组（预算/裁判采样/模型不同不合池），单场只能出配对时用翻转率解析式（σ_D=√(q/n)）。与 T14 的 Wilson 代理带**并列而非替换**：代理带答「换题集的抽样误差」（两模型横比用），实测带答「运行抖动」（跨窗口 ΔJ 用） |
@@ -393,6 +394,18 @@ python scripts/build_suite.py \
 裁判返回的 JSON 字段名是硬契约（`judge.py:JUDGE_SYSTEM_PROMPT`）：`passed` / `strict_passed` / `risk_level` / `fail_reason` / `judge_reason` / `phenomenon` / `evidence` / `impact` / `suggestion`。实测不同厂商模型会自作主张包一层 `{"answer": {...}}` 或改大小写，因此解析器会先做键名归一化与嵌套解包再取值；仍认不出判定字段时按上面的 `Judge_Unavailable` 处理，绝不默认成“模型失败”。
 
 预算内拿不到收尾答复时，`final_response` 会是 `[NO_FINAL_RESPONSE]` 占位，裁判会改看 `round_history`，并把错因归入 `Step_Budget_Exceeded` / `Token_Budget_Exceeded`，而不是笼统地算成推理失败。
+
+### C08 运行期 Harness 指纹：这一场用什么脚手架跑
+
+`src/engine/harness.py` 从实际运行代码与生效配置派生五项内容级 SHA256，并由 `RunConfig.metadata()` 写入本轮 `summary.json` 与 `report.md`：
+
+- **scaffold**：实际执行类源码（内置 `AgentRunner`；轨迹重放为 `AgentAdapter`）。
+- **系统 prompt**：S1／S2／S3 三种路由真实渲染的系统提示词，canary 用固定占位符。
+- **工具集**：工具 schema、支持集合、别名、工具暴露与 OpenAI 序列化逻辑。
+- **重试策略**：`max_retries`／`retry_base_delay` 与重试实现源码。
+- **模型版本**：云端模型、显式版本与本地路由模型；不含 endpoint 或密钥。
+
+指纹回答「这一场用什么 harness 跑」，不是「题目集是什么」；因此不写入构建期 `cases/suite_manifest.json`，也不进入 `dataset_sha256`／代际计算。历史产物没有该字段时显示未记录，**不得回填当前指纹冒充历史实况**。调用方显式提供红／蓝／裁判模型时，`evaluate_gate(triad_models=...)` 对任一同源或缺失失败关闭为 `invalid`，且不受 κ 降级；`shadow` 保持只观测。`drift_check.py` 遇任一侧指纹缺失、损坏、版本不支持或不一致时标 `stale`、退出码 1，并禁止把比率差异当作同 harness 的显著漂移。C08 本身不改默认 gate、通过率、排名或历史结果；C25 换脚手架实验尚未实现。
 
 ### 判据指纹：这条结论是哪版 prompt 判的
 
@@ -880,7 +893,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。
 
-> **全仓唯一一处单测条数声明**：**1556 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-11-30 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1576 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-01 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 

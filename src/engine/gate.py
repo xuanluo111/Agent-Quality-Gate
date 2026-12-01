@@ -14,6 +14,7 @@ from src.engine.failure_class import (
     REWARD_HACKING,
     UNKNOWN,
 )
+from src.engine.harness import validate_triad
 from src.engine.stability import stability_metrics
 from src.models.schema import (
     COLLATERAL_DAMAGE_REASON,
@@ -210,6 +211,7 @@ def evaluate_gate(
     max_latency_p95_ms: Optional[float] = None,
     max_rounds_per_success: Optional[float] = None,
     max_tool_calls_per_success: Optional[float] = None,
+    triad_models: Optional[dict] = None,
 ) -> GateDecision:
     items = list(results)
     total = len(items)
@@ -291,6 +293,15 @@ def evaluate_gate(
     cost_reasons = cost_threshold_reasons(economics, cost_thresholds)
     # C02：能力类判据要过 κ 权限表；环境类判据是 harness 客观事件，与裁判一致度无关，不受影响。
     authority = kappa_authority(judge_kappa)
+    # C08 红蓝裁：调用方显式给出三方时才校验；缺字段不能猜，任意同源即 invalid。
+    triad = None
+    if triad_models is not None:
+        triad_input = triad_models if isinstance(triad_models, dict) else {}
+        triad = validate_triad(
+            red_model=triad_input.get("red", ""),
+            blue_model=triad_input.get("blue", ""),
+            judge_model=triad_input.get("judge", ""),
+        )
     metrics = {
         "total": total,
         "strict_pass": strict_pass,
@@ -337,6 +348,7 @@ def evaluate_gate(
         "kappa_authority": authority,
         # K09 同源红线：None = 调用方未告知（不做假设），True 直接判 invalid。
         "judge_same_as_sut": judge_same_as_sut,
+        "triad_sources": triad,
         "deferred_reasons": [],
         # 提示级（High 阈值）里被 κ 降为只报告的部分，不进 status/exit_code。
         "deferred_warning_reasons": [],
@@ -371,6 +383,17 @@ def evaluate_gate(
                 *_coverage_gap_reasons(require_coverage, coverage),
                 *cost_reasons,
             ],
+            metrics,
+            diagnostics,
+        )
+
+    # C08 红蓝裁异源是配置有效性前提，与 κ、能力判据和成本阈值无关；shadow 不阻断。
+    if triad is not None and not triad["valid"]:
+        return GateDecision(
+            "invalid",
+            1,
+            True,
+            ["红蓝裁三方异源校验失败：" + "；".join(triad["reasons"])],
             metrics,
             diagnostics,
         )
