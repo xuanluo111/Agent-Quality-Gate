@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -18,13 +19,17 @@ SECRET_KEYS = ("api_key", "judge_api_key", "local_api_key")
 _SEVERITIES = ("error", "warning", "info")
 _MISSING = object()
 
+# C07：约束文件——门禁口径所依赖、被改写即须人工复核的文件集合（非其配置值）。
+CONSTRAINT_FILES = ("models.json", "cases/suite_manifest.json", "requirements.lock")
+CONFIG_WRITE_CODE = "CONFIG_WRITE_DETECTED"
+
 
 def _ref(path: str, pointer: str = "") -> str:
     return f"{path}#{pointer}"
 
 
 def _finding(severity: str, code: str, message: str, subject: str, refs: list[str],
-             confidence: str = "high", evidence: Any = None) -> dict:
+             confidence: str = "high", evidence: Any = None, disposition: str | None = None) -> dict:
     item = {
         "severity": severity,
         "code": code,
@@ -33,6 +38,8 @@ def _finding(severity: str, code: str, message: str, subject: str, refs: list[st
         "sourceRefs": refs,
         "confidence": confidence,
     }
+    if disposition is not None:
+        item["disposition"] = disposition
     if evidence is not None:
         item["evidence"] = evidence
     return item
@@ -140,6 +147,51 @@ def audit_run_config(config: Any, root: str | Path | None = None, check_paths: b
 
     values = config_as_dict(config)
     return audit_config_values(values, "src/config.py", Path(root) if root else None, check_paths)
+
+
+def _file_digest(path: Path) -> str | None:
+    try:
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, UnicodeError):
+        return None
+
+
+def audit_constraint_files(root: str | Path, baseline: dict, *,
+                           constraint_files=CONSTRAINT_FILES) -> list[dict]:
+    """C07：审计「约束文件」自身是否被改写，而非其配置值。
+
+    ``baseline`` 为上一轮记录并锁存的 ``{相对路径: sha256:hex}``。当前摘要与基线漂移
+    记 ``CONFIG_WRITE_DETECTED``，升级为 error 且 ``disposition=escalated``，供 ``--strict``
+    阻断——只有把口径改得更严，绝不放宽门禁。缺文件／不可读失败关闭；基线未记录的
+    文件首次纳入只记 ``CONSTRAINT_UNPINNED``（warning），无对照不判定。只读，绝不写
+    文件或回填基线；输出只含摘要，不回显文件内容。
+    """
+    findings: list[dict] = []
+    base = Path(root)
+    for rel in constraint_files:
+        ref = _ref(rel)
+        path = base / rel
+        if not path.exists():
+            findings.append(_finding("error", "CONSTRAINT_FILE_MISSING",
+                                     f"约束文件缺失：{rel} 无法核验其是否被改写", rel, [ref]))
+            continue
+        current = _file_digest(path)
+        if current is None:
+            findings.append(_finding("error", "CONSTRAINT_READ_FAILED",
+                                     f"约束文件不可读取：{rel}，无法核验其完整性", rel, [ref]))
+            continue
+        pinned = baseline.get(rel) if isinstance(baseline, dict) else None
+        if pinned is None:
+            findings.append(_finding("warning", "CONSTRAINT_UNPINNED",
+                                     f"约束文件首次纳入审计，未记录基线摘要：{rel}", rel, [ref],
+                                     confidence="unknown", evidence={"current": current}))
+            continue
+        if pinned != current:
+            findings.append(_finding("error", CONFIG_WRITE_CODE,
+                                     f"约束文件已被改写：{rel} 当前摘要与基线不一致，须人工复核其是否放宽门禁口径",
+                                     rel, [ref], evidence={"baseline": pinned, "current": current},
+                                     disposition="escalated"))
+    return findings
 
 
 def _walk_secrets(value: Any, pointer: str = ""):

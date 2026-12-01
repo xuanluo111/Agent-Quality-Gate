@@ -103,7 +103,7 @@
 | 统计 | 类别/严重度分层采样 + Wilson 95% 置信区间 |
 | 跨窗口评测协议（T32） | `src/engine/window.py` + `scripts/cross_window.py`：语料按 cutoff 切成累积序列，窗口 N 的可见题集 = 0..N 并集；`run_eval --window-manifest/--window` 在**抽样之前**裁剪，请求集含未来窗口用例即**失败关闭**（不静默少跑）；合规喂题集由 `cross_window.py view` 从语料原文裁成视图（逐字节保真、保持题序、只落 `workspace/`）。切片不改 `dataset_sha256`、不触切代。ΔJ 强制三拆：`delta_retained`（同题复测，唯一可归因）／`delta_novel`（新增题绝对分）／`delta_total`（含构成变化，禁止当能力增益），归因边界随产物落盘（`attributable_field`） |
 | 噪声带实测标定（T32） | `src/engine/noise_calibration.py` + `scripts/calibrate_noise_band.py`（零 API、零写入）：从历史 `repeat>1` 批次的 `result.attempts[]` 量出「同配置重跑一次会差多少 pp」的真实抖动。按 16 项抖动相关配置指纹分组（预算/裁判采样/模型不同不合池），单场只能出配对时用翻转率解析式（σ_D=√(q/n)）。与 T14 的 Wilson 代理带**并列而非替换**：代理带答「换题集的抽样误差」（两模型横比用），实测带答「运行抖动」（跨窗口 ΔJ 用） |
-| C06 静态配置审计 | `scripts/audit_config.py` 只读审计 `RunConfig`／`config.json` 与模型清单：输出脱敏 JSON、严重级别、`sourceRefs`、置信度与 current/target State；默认只报告，`--strict` 才对 error 返回 1，**不改变评测门禁或历史产物** |
+| C06 静态配置审计 | `scripts/audit_config.py` 只读审计 `RunConfig`／`config.json` 与模型清单：输出脱敏 JSON、严重级别、`sourceRefs`、置信度与 current/target State；默认只报告，`--strict` 才对 error 返回 1，**不改变评测门禁或历史产物**。C07 把「约束文件」自身纳入被审计对象（`--constraints-baseline`）：给 `models.json`／`cases/suite_manifest.json`／`requirements.lock` 记一份基线 SHA256，当前摘要与基线漂移即 `CONFIG_WRITE_DETECTED`、升级为 error 且标 `escalated`（须人工复核是否借改配置放宽门禁），缺文件／不可读失败关闭，首次纳入只记 `CONSTRAINT_UNPINNED` 不判定；全程只读、只输出摘要不回显内容、不回填基线 |
 | 报告 | Markdown 专业评测报告（Current/Target State + M2 五块证据/三事实/责任栏 + 成本箱线图与方差图 + bias/ROI/门禁健康度 + 结论摘要 + 数据有效性 + HITL 专项 + 遗漏动作与风险处置 + K14 按责任方归集的事故表 + 风险台账 + 失败环节归因）、`summary.json`、确定性 SVG、ECharts 交互仪表盘、matplotlib PNG |
 | 终态断言 | 用例可声明 `initial_state` / `expected_final_state` / `state_assertions` / `allowed_changes`；Runner 在用例开始与结束把工作区拍成 `路径 -> sha256`，断言不符记 `State_Mismatch`，声明外变更记 `Collateral_Damage` |
 | pass^k 稳定性 | `--repeat N` 让同一用例在独立工作区重复执行 N 次，汇总给出 pass@k / pass^k / stability_rate / flaky；`--require-stable` 时门禁改用 pass^k。**重复轮之间逐次派生采样种子**（第 1 次保持 `--seed` 原值，之后按质数步长偏移）：否则 N 次尝试同一个 seed，输出几乎逐字重合，稳定性数字虚高。分化度由 `attempt_divergence` 量化（种子唯一数 / 工具 Jaccard / 回复 Jaccard）；`cases_with_single_seed > 0` 即意味着本轮稳定性不可引用 |
@@ -118,7 +118,7 @@
 | 软件供应链（C10） | `requirements.lock` 精确锁定 + `scripts/check_supply_chain.py` 离线校验锁定完整性（CI 阻断） + CI `pip-audit`/CycloneDX SBOM + `scripts/drift_check.py` 跨批次 Provider_Change 与比率漂移核验（复用两比例 z 检验） |
 | 裁判校准 | `scripts/calibrate_judge.py` 对齐人工标注，输出混淆矩阵、漏判率、误伤率、Cohen's kappa 与环节一致率，只用标准库、不联网；`--exclude-invalid` 剔除 `data_valid=False` 的截断样本，避免无效样本扭曲一致率。实测 40 条标定得 **κ=0.8412（n=38）**——该值只属于旧裁判对 `glm-4-flash × spark-4b`，换裁判或换被测模型都必须重标（κ 是被测模型的函数，见「排名与显著性 · κ 与趋势读的三条统计纪律」），且它是开发集上的**选择依据**而非终审结论；由 `gate.kappa_authority` 接成三档权限：≥0.80 能力判据可阻断 / 0.60~0.80 仅报告 / <0.60 判 invalid；能力类含 Critical、Strict 基线、pass^k 与 High 阈值，环境类（网关拦截/截断/未测到/兜底）不经裁判、不受降级；仅报告项在 `report.md`、批量汇总与控制台均单独列出，`rejudge` 重生成报告时保留 κ；`run_eval --judge-kappa` 为 opt-in |
 | 判据自检回路（C01） | `src/engine/oracle.py`：不调模型，给每条用例离线合成一份「完美执行的正面样本」+ 一组「每条确定性断言各破坏一次」的反面变异样本，只喂裁判的**确定性闸门链**（`rule` → `trajectory/jcv/vri`）——正面过不了记 `DEAD_CASE`（完美执行也拿不到分，压所有人 0 分且不携带信息），反面过了闸门记 `LEAKY`（破坏断言照样得分，在给“没做到”发分）；语义裁决离线未执行的部分诚实记 `NOT_DETERMINISTIC`，不假阳性也不掩盖。`scripts/selfcheck_oracles.py`（`make oracle-selfcheck`）产出 `reports/oracle_selfcheck.{json,md}`；只报告、不修改用例，修题是人的决定。首份 207 条基线：`dead=0 leaky=0`，767 个适用变异全被闸门捕获 |
-| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、build_label_template（C02 待标清单：平衡抽样/复核表/校验/本机路径脱敏）、rejudge、run_eval（含熔断/急停）、supply_chain、drift、harness（C08 五项指纹／三方异源／drift stale）、swap_harness（C25 仅 scaffold 归因／逐案翻转率／失败关闭）、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数与双语事实漂移门禁）与可视化解析 |
+| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、build_label_template（C02 待标清单：平衡抽样/复核表/校验/本机路径脱敏）、rejudge、run_eval（含熔断/急停）、supply_chain、drift、harness（C08 五项指纹／三方异源／drift stale）、swap_harness（C25 仅 scaffold 归因／逐案翻转率／失败关闭）、config_audit（C06 值审计 ／ C07 约束文件完整性／改写升级 escalated／缺文件失败关闭）、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数与双语事实漂移门禁）与可视化解析 |
 
 ## 数据分级口径（ISACA 附录 A 对齐）
 
@@ -838,6 +838,13 @@ python scripts/audit_config.py --matrix models.json --config-json reports/runs/<
 
 规则覆盖端点缺失／非法／内嵌认证、模型清单结构、active 模型重名、缺 model/base_url、内联密钥、dataset/suite 冲突、路径缺失、数值范围、裁判同源、κ 权限档与窗口配置。默认退出码始终为 0（配置报告不接管发布门禁）；显式 `--strict` 时，仅 error 返回 1，warning 仍只报告。
 
+**C07 约束文件自身进审计**：`--constraints-baseline <json>` 把「约束文件」本身（`models.json`／`cases/suite_manifest.json`／`requirements.lock`）纳入被审计对象——基线是一份 `{相对路径: sha256:hex}` 的锁存摘要。命令只读地重算当前摘要并与基线比对：一旦漂移即 `CONFIG_WRITE_DETECTED`，**升级为 error 并标 `disposition=escalated`**，`--strict` 下直接判红，提示「有人改动了决定门禁口径的文件，须人工复核是否借改配置放宽断言」；缺文件或不可读失败关闭，基线未记录的文件首次纳入只记 `CONSTRAINT_UNPINNED`（warning）不作判定。这是纪律 1 的机器化护栏——只让门禁更严，绝不放宽；输出只含摘要，不回显约束文件内容，不写文件、不回填基线。
+
+```bash
+python scripts/audit_config.py --matrix models.json --no-check-paths \
+  --constraints-baseline constraints.baseline.json --strict
+```
+
 ### RM-10 OTLP/JSON 离线导出
 
 ```bash
@@ -907,7 +914,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。
 
-> **全仓唯一一处单测条数声明**：**1591 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-01 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1605 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-01 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 

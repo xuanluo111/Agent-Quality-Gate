@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.engine.config_audit import (  # noqa: E402
     audit_config_values,
+    audit_constraint_files,
     audit_exit_code,
     audit_matrix_payload,
     build_audit_report,
@@ -27,12 +28,13 @@ def main() -> int:
     parser.add_argument("--config-json", help="可选：已脱敏的 config.json 快照")
     parser.add_argument("--root", default=".", help="数据集相对路径的根目录，默认当前目录")
     parser.add_argument("--no-check-paths", action="store_true", help="只审配置值，不检查本地文件存在性")
+    parser.add_argument("--constraints-baseline", help="C07：约束文件基线摘要 JSON，提供后审计约束文件是否被改写")
     parser.add_argument("--strict", action="store_true", help="存在 error 时退出码为 1；默认始终只报告")
     args = parser.parse_args()
 
     root = Path(args.root).resolve()
     findings = []
-    coverage = {"run_config": "not_supplied", "model_matrix": "not_supplied",
+    coverage = {"run_config": "not_supplied", "model_matrix": "not_supplied", "constraint_files": "not_supplied",
                 "environment_secrets": "unknown", "network": "not_checked"}
     paths = {"matrix": str(args.matrix), "config": args.config_json or ""}
     try:
@@ -58,6 +60,21 @@ def main() -> int:
             findings.append({"severity": "error", "code": "CONFIG_READ_FAILED",
                              "message": "无法读取 config.json 快照或顶层不是对象", "subject": args.config_json,
                              "sourceRefs": [args.config_json], "confidence": "high"})
+    if args.constraints_baseline:
+        baseline_path = Path(args.constraints_baseline)
+        if not baseline_path.is_absolute():
+            baseline_path = root / baseline_path
+        try:
+            baseline = _load(baseline_path)
+            if not isinstance(baseline, dict):
+                raise ValueError("constraint baseline must be an object")
+            coverage["constraint_files"] = "audited"
+            findings.extend(audit_constraint_files(root, baseline))
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+            # 基线读不进即失败关闭：无对照就不许宣称约束文件未被改写。
+            findings.append({"severity": "error", "code": "CONSTRAINT_BASELINE_READ_FAILED",
+                             "message": "无法读取约束文件基线摘要或顶层不是对象", "subject": args.constraints_baseline,
+                             "sourceRefs": [args.constraints_baseline], "confidence": "high"})
     report = build_audit_report(findings, coverage)
     print(dumps_report(report), end="")
     return audit_exit_code(report, args.strict)
