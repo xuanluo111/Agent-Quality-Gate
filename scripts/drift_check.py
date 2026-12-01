@@ -1,4 +1,4 @@
-"""跨批次漂移核验（C10 供应商一致性 + C9/C11 质量趋势）。
+"""跨批次漂移核验（C10 供应商一致性 + C9/C11 质量趋势 + C25 换 Harness 实验）。
 
 用途：拿一个基线批次和一个当前批次的 summary.json 做对照，回答三个问题——
 1. 这两批到底能不能直接比？数据集换代（dataset_hash 变了）时比率不可同口径比较，
@@ -9,13 +9,20 @@
    对两项指标做 Holm–Bonferroni 多重比较校正，并同时披露效应量、Wilson 噪声带与
    A/B/C 证据强度。只有校正后显著才触发漂移信号；原始显著被校正吃掉时明确标注。
 
-本脚本完全离线：只读两份 JSON 摘要、做算术，不调模型、不联网，因此可单测。
+``--swap-harness`` 走另一条问题：同一数据集、同一模型与裁判下，只有 scaffold
+换了，逐案 Strict 判定会不会翻转。它读取两份 summary 同级的 results.jsonl，按 case_id
+配对可信结论；缺指纹、历史产物、损坏指纹或非 scaffold 维度冲突一律失败关闭，
+且绝不把当前指纹写回或回填历史产物。
+
+本脚本完全离线：只读 JSON/JSONL、做算术，不调模型、不联网，因此可单测。
 
 用法：
     python scripts/drift_check.py --baseline reports/runs/<runA>/summary.json \
                                    --current  reports/runs/<runB>/summary.json
     python scripts/drift_check.py ... --alpha 0.05 --json   # 机器可读输出
-退出码：0=可比较且无显著劣化；1=显著劣化，或供应商身份变化，或跨代不可比（需人工判读）。
+    python scripts/drift_check.py ... --swap-harness        # C25 判定翻转率
+退出码：0=普通模式无显著劣化，或 swap-harness 归因成立；
+1=显著劣化、供应商变化、跨代不可比，或 swap-harness 缺指纹／冲突／证据不足。
 """
 import argparse
 import json
@@ -33,10 +40,15 @@ from src.engine.dataset import (
     two_proportion_z_test,
     wilson_interval,
 )
+from src.engine.failure_class import ENVIRONMENT_FAILURE_CLASSES, UNKNOWN_FAIL_REASONS
 from src.engine.harness import FINGERPRINT_VERSION, HARNESS_FIELDS
+from src.models.schema import INFRA_FAIL_REASONS
 
 # 判定“供应商身份”的字段：这些变了，分数差异要先归因到上游变更，而非模型能力。
 PROVIDER_FIELDS = ("model", "model_version", "judge_model")
+# C25 只能证明“换了 scaffold”；以下任何一项不同，都不能把判定翻转归因给 scaffold。
+SWAP_IDENTITY_FIELDS = ("model", "model_version", "judge_model", "dataset_hash", "total_cases")
+SWAP_NON_CAPABILITY_REASONS = frozenset(UNKNOWN_FAIL_REASONS) | frozenset(INFRA_FAIL_REASONS)
 # 参与比率检验的口径 → (成功数字段, 分母字段)。分母用 total_cases，与 report 出 CI 一致。
 RATE_METRICS = {"strict": ("strict_pass", "total_cases"), "standard": ("standard_pass", "total_cases")}
 
@@ -47,20 +59,292 @@ def _rate_field(summary: dict, metric: str, total_key: str) -> Tuple[int, int]:
     return successes, total
 
 
-def _fingerprint_digests(summary: dict) -> dict:
+def _is_sha256_digest(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 71
+        and value.startswith("sha256:")
+        and all(char in "0123456789abcdef" for char in value[7:])
+    )
+
+
+def _fingerprint_validation(summary: dict) -> dict:
+    """返回指纹是否可用及五项摘要；缺失/版本不符/损坏均不猜、不补齐。"""
     fingerprint = summary.get("harness_fingerprint")
-    if not isinstance(fingerprint, dict) or fingerprint.get("schema_version") != FINGERPRINT_VERSION:
-        return {}
+    if not isinstance(fingerprint, dict):
+        return {"valid": False, "status": "missing", "reason": "缺失", "digests": {}}
+    if fingerprint.get("schema_version") != FINGERPRINT_VERSION:
+        return {"valid": False, "status": "unsupported", "reason": "版本不支持", "digests": {}}
     digests = {}
     for field in HARNESS_FIELDS:
         item = fingerprint.get(field)
-        digest = item.get("digest") if isinstance(item, dict) else ""
-        if not isinstance(digest, str) or len(digest) != 71 or not digest.startswith("sha256:"):
-            return {}
-        if any(char not in "0123456789abcdef" for char in digest[7:]):
-            return {}
+        digest = item.get("digest") if isinstance(item, dict) else None
+        if not _is_sha256_digest(digest):
+            return {"valid": False, "status": "corrupt", "reason": "损坏", "digests": {}}
         digests[field] = digest
-    return digests
+    return {"valid": True, "status": "valid", "reason": "完整", "digests": digests}
+
+
+def _fingerprint_digests(summary: dict) -> dict:
+    return _fingerprint_validation(summary)["digests"]
+
+
+def _empty_decision_flip() -> dict:
+    return {
+        "paired_cases": 0,
+        "strict_flip_count": 0,
+        "strict_flip_rate": None,
+        "strict_pass_to_fail": [],
+        "strict_fail_to_pass": [],
+        "standard_flip_count": 0,
+        "baseline_comparable_cases": 0,
+        "current_comparable_cases": 0,
+        "excluded_baseline_cases": [],
+        "excluded_current_cases": [],
+        "cases": {},
+    }
+
+
+def _fingerprint_field_summary(baseline_status: dict, current_status: dict) -> dict:
+    result = {}
+    for field in HARNESS_FIELDS:
+        base = baseline_status["digests"].get(field)
+        current = current_status["digests"].get(field)
+        result[field] = {
+            "baseline": base,
+            "current": current,
+            "changed": bool(base and current and base != current),
+        }
+    return result
+
+
+def _missing_identity_value(value) -> bool:
+    return value is None or value == ""
+
+
+def _identity_changes(baseline: dict, current: dict) -> tuple[list, list]:
+    changes = []
+    issues = []
+    for field in SWAP_IDENTITY_FIELDS:
+        base_value = baseline.get(field)
+        current_value = current.get(field)
+        if _missing_identity_value(base_value):
+            issues.append(f"baseline.{field} 缺失：无法确认 swap-harness 使用同一批 case／模型／裁判")
+        if _missing_identity_value(current_value):
+            issues.append(f"current.{field} 缺失：无法确认 swap-harness 使用同一批 case／模型／裁判")
+        if _missing_identity_value(base_value) or _missing_identity_value(current_value):
+            continue
+        if base_value != current_value:
+            changes.append({"field": field, "baseline": base_value, "current": current_value})
+    return changes, issues
+
+
+def _is_comparable_case(result: dict) -> bool:
+    """只配对真正测到且判定可信的样本；环境失效不能被冒充成 harness 造成的翻转。"""
+    if result.get("data_valid") is not True:
+        return False
+    if result.get("judge_layer") == "harness" or result.get("is_fallback") is True:
+        return False
+    if result.get("judge_failure_class"):
+        return False
+    if str(result.get("failure_class") or "") in ENVIRONMENT_FAILURE_CLASSES:
+        return False
+    if str(result.get("fail_reason") or "") in SWAP_NON_CAPABILITY_REASONS:
+        return False
+    return True
+
+
+def _load_case_verdicts(results_path, summary_payload: dict, label: str) -> tuple[dict, set, list]:
+    path = Path(results_path) if results_path is not None else None
+    if path is None or not path.is_file():
+        return {}, set(), [f"{label} 缺少 results.jsonl：swap-harness 需要逐案结论，不能用聚合通过率回填判定翻转率"]
+    verdicts = {}
+    case_ids = set()
+    issues = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return {}, set(), [f"{label} results.jsonl 无法读取：{exc}"]
+
+    expected_run = str(summary_payload.get("run_id") or "")
+    expected_model = str(summary_payload.get("model") or "")
+    for line_number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            issues.append(f"{label} results.jsonl 第 {line_number} 行是非法 JSON，失败关闭")
+            continue
+        result = row.get("result") if isinstance(row, dict) else None
+        if not isinstance(result, dict):
+            issues.append(f"{label} results.jsonl 第 {line_number} 行缺少 result 对象，失败关闭")
+            continue
+        case_id = result.get("case_id")
+        if not isinstance(case_id, str) or not case_id.strip():
+            issues.append(f"{label} results.jsonl 第 {line_number} 行缺少 case_id，失败关闭")
+            continue
+        case_id = case_id.strip()
+        if case_id in case_ids:
+            issues.append(f"{label} results.jsonl 的用例 {case_id} 重复，无法唯一配对判定")
+            continue
+        strict = result.get("strict_passed")
+        standard = result.get("passed")
+        if not isinstance(strict, bool) or not isinstance(standard, bool):
+            issues.append(f"{label} results.jsonl 的用例 {case_id} 缺少布尔型 strict_passed／passed")
+            continue
+        if expected_run and str(result.get("run_id") or "") != expected_run:
+            issues.append(
+                f"{label} results.jsonl 的用例 {case_id} run_id={result.get('run_id')!r}，"
+                f"与 summary.run_id={expected_run!r} 不一致"
+            )
+        if expected_model and str(result.get("model") or "") != expected_model:
+            issues.append(
+                f"{label} results.jsonl 的用例 {case_id} model={result.get('model')!r}，"
+                f"与 summary.model={expected_model!r} 不一致"
+            )
+        case_ids.add(case_id)
+        if _is_comparable_case(result):
+            verdicts[case_id] = {"strict": strict, "standard": standard}
+
+    total = summary_payload.get("total_cases")
+    if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
+        issues.append(f"{label} summary.total_cases 必须是正整数，无法核验逐案结果是否完整")
+    elif len(case_ids) != total:
+        issues.append(
+            f"{label} results.jsonl 只有 {len(case_ids)} 个唯一 case_id，"
+            f"与 summary.total_cases={total} 不一致；拒绝用聚合数字回填"
+        )
+    return verdicts, case_ids, issues
+
+
+def _compute_decision_flips(
+    baseline_verdicts: dict,
+    baseline_case_ids: set,
+    current_verdicts: dict,
+    current_case_ids: set,
+) -> dict:
+    paired = sorted(set(baseline_verdicts) & set(current_verdicts))
+    pass_to_fail = []
+    fail_to_pass = []
+    standard_flips = 0
+    cases = {}
+    for case_id in paired:
+        base = baseline_verdicts[case_id]
+        current = current_verdicts[case_id]
+        strict_flipped = base["strict"] != current["strict"]
+        standard_flipped = base["standard"] != current["standard"]
+        if strict_flipped:
+            (pass_to_fail if base["strict"] else fail_to_pass).append(case_id)
+        if standard_flipped:
+            standard_flips += 1
+        cases[case_id] = {
+            "baseline": dict(base),
+            "current": dict(current),
+            "strict_flipped": strict_flipped,
+            "standard_flipped": standard_flipped,
+        }
+    flip_count = len(pass_to_fail) + len(fail_to_pass)
+    return {
+        "paired_cases": len(paired),
+        "strict_flip_count": flip_count,
+        "strict_flip_rate": round(100 * flip_count / len(paired), 2) if paired else None,
+        "strict_pass_to_fail": pass_to_fail,
+        "strict_fail_to_pass": fail_to_pass,
+        "standard_flip_count": standard_flips,
+        "baseline_comparable_cases": len(baseline_verdicts),
+        "current_comparable_cases": len(current_verdicts),
+        "excluded_baseline_cases": sorted(baseline_case_ids - set(baseline_verdicts)),
+        "excluded_current_cases": sorted(current_case_ids - set(current_verdicts)),
+        "cases": cases,
+    }
+
+
+def swap_compare(
+    baseline: dict,
+    current: dict,
+    *,
+    baseline_results=None,
+    current_results=None,
+) -> dict:
+    """C25：只在五项 C08 指纹中 scaffold 单独变化时计算同案 Strict 判定翻转率。"""
+    issues = []
+    base_status = _fingerprint_validation(baseline)
+    current_status = _fingerprint_validation(current)
+    missing_fingerprint = []
+    for label, status in (("baseline", base_status), ("current", current_status)):
+        if status["valid"]:
+            continue
+        if status["status"] == "missing":
+            missing_fingerprint.append(label)
+            issues.append(f"{label} harness 指纹缺失：历史产物无法确认运行期 harness，不得回填")
+        else:
+            issues.append(
+                f"{label} harness 指纹{status['reason']}：无法证明本轮运行口径，swap-harness 失败关闭"
+            )
+
+    fingerprint_summary = _fingerprint_field_summary(base_status, current_status)
+    changed_fields = [field for field in HARNESS_FIELDS if fingerprint_summary[field]["changed"]]
+    non_scaffold_conflicts = [field for field in changed_fields if field != "scaffold"]
+    if base_status["valid"] and current_status["valid"]:
+        if "scaffold" not in changed_fields:
+            issues.append("两侧 scaffold 指纹一致：这不是换脚手架实验")
+        if non_scaffold_conflicts:
+            issues.append(
+                "换 Harness 实验混杂了非 scaffold 维度："
+                + "、".join(non_scaffold_conflicts)
+                + "；判定翻转不能归因于 scaffold"
+            )
+
+    identity_changes, identity_issues = _identity_changes(baseline, current)
+    issues.extend(identity_issues)
+    for change in identity_changes:
+        issues.append(
+            f"{change['field']} 不一致：{change['baseline']} → {change['current']}；"
+            "不是同 case／同模型／同裁判，swap-harness 失败关闭"
+        )
+
+    decision_flip = _empty_decision_flip()
+    if not issues:
+        base_verdicts, base_ids, base_issues = _load_case_verdicts(
+            baseline_results, baseline, "baseline"
+        )
+        cur_verdicts, cur_ids, cur_issues = _load_case_verdicts(
+            current_results, current, "current"
+        )
+        issues.extend(base_issues)
+        issues.extend(cur_issues)
+        if not issues:
+            if base_ids != cur_ids:
+                only_base = sorted(base_ids - cur_ids)
+                only_current = sorted(cur_ids - base_ids)
+                issues.append(
+                    f"两侧 results.jsonl 的用例集合不一致：基线独有 {only_base or '-'}，"
+                    f"当前独有 {only_current or '-'}"
+                )
+            if not set(base_verdicts) & set(cur_verdicts):
+                issues.append("两侧没有可配对的可信判定：无法计算 swap-harness 翻转率")
+            else:
+                decision_flip = _compute_decision_flips(base_verdicts, base_ids, cur_verdicts, cur_ids)
+
+    if issues:
+        verdict = "缺少 Harness 指纹，失败关闭" if missing_fingerprint else "Harness 冲突，失败关闭"
+    else:
+        verdict = "同案判定未翻转" if decision_flip["strict_flip_count"] == 0 else "同案判定可翻转"
+
+    return {
+        "mode": "swap-harness",
+        "attribution_valid": not issues,
+        "failure_reasons": issues,
+        "fingerprint_summary": fingerprint_summary,
+        "fingerprint_changes": changed_fields,
+        "non_scaffold_conflicts": non_scaffold_conflicts,
+        "identity_changes": identity_changes,
+        "decision_flip": decision_flip,
+        "verdict": verdict,
+        "action_required": bool(issues),
+        "backfilled_fingerprints": False,
+    }
 
 
 def compare(baseline: dict, current: dict, alpha: float = 0.05) -> dict:
@@ -214,10 +498,49 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--current", required=True, help="当前批次 summary.json")
     parser.add_argument("--alpha", type=float, default=0.05, help="显著性水平，默认 0.05")
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    parser.add_argument(
+        "--swap-harness",
+        action="store_true",
+        help="C25：同 case／同模型只换 scaffold，读取逐案 results.jsonl 计算 Strict 判定翻转率",
+    )
+    parser.add_argument("--baseline-results", help="可选：基线 results.jsonl；默认取 --baseline 同级文件")
+    parser.add_argument("--current-results", help="可选：当前 results.jsonl；默认取 --current 同级文件")
     args = parser.parse_args(argv)
 
     baseline = load_summary(args.baseline)
     current = load_summary(args.current)
+
+    if args.swap_harness:
+        baseline_results = args.baseline_results or str(Path(args.baseline).with_name("results.jsonl"))
+        current_results = args.current_results or str(Path(args.current).with_name("results.jsonl"))
+        report = swap_compare(
+            baseline,
+            current,
+            baseline_results=baseline_results,
+            current_results=current_results,
+        )
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            flip = report["decision_flip"]
+            rate = "—" if flip["strict_flip_rate"] is None else f"{flip['strict_flip_rate']:.2f}%"
+            scaffold_changed = report["fingerprint_summary"].get("scaffold", {}).get("changed")
+            print(
+                f"换 Harness 实验 | {baseline.get('run_id', '?')} → {current.get('run_id', '?')} | "
+                f"结论：{report['verdict']}"
+            )
+            print(
+                f"  归因：{'成立' if report['attribution_valid'] else '失败关闭'} | "
+                f"scaffold 变化：{scaffold_changed} | 可信配对：{flip['paired_cases']} | "
+                f"Strict 翻转：{flip['strict_flip_count']}（{rate}）"
+            )
+            if report["attribution_valid"]:
+                print(f"  pass→fail：{', '.join(flip['strict_pass_to_fail']) or '-'}")
+                print(f"  fail→pass：{', '.join(flip['strict_fail_to_pass']) or '-'}")
+            for line in report["failure_reasons"]:
+                print(f"  ! {line}")
+        return 1 if report["action_required"] else 0
+
     report = compare(baseline, current, alpha=args.alpha)
 
     if args.json:

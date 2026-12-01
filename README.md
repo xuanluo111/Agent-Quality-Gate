@@ -99,6 +99,7 @@
 | 风险台账（K12/K14） | `reports/risk_ledger.json` 跨运行维护 `open/resolved/regressed`；`bypassed_occurrences` 累计实际观察到的 HITL 绕过，`disposition` 区分 `waived` / `resolved` / `open`。`occurrences` 供 K14 消费：`open` 且累计至少 3 次、无当前代有效豁免的条目按 `owner` 报警，**不改变门禁状态、退出码或通过率**；处置纪律见 [`docs/quality/02-台账消费与SDD迭代纪律.md`](docs/quality/02-台账消费与SDD迭代纪律.md) |
 | 数据集代际指纹 | 数据集文件 SHA256 前 16 位即 `dataset_epoch`；台账只在**同一 epoch 内**判定 `resolved→open` 为劣化（regressed），跨代重新基线为 open 并记 `rebaselined_from_epoch`——不拿数据集变更冒充模型退化；代际切换在报告与台账顶层显式标注 |
 | C08 运行期 Harness 指纹 | `summary.json` 与 `report.md` 固定 scaffold、系统 prompt、工具集、重试策略、模型版本五项内容级 SHA256；不含密钥／URL／canary／时间，不写入构建期 `suite_manifest.json`，不改变数据集代际。调用方显式提供红／蓝／裁判三方时，任一同源或缺失即 `invalid`（shadow 仍只观测）；`drift_check.py` 遇指纹缺失、损坏或不一致即标 `stale`、不做同口径统计比较 |
+| C25 换 Harness 实验 | `scripts/drift_check.py --swap-harness` 读取两份 `summary.json` 同级的 `results.jsonl`，只在五项 C08 指纹中 scaffold 单独变化，且数据集、模型、模型版本、裁判与五项中的其余四维全部一致时，按 case_id 配对可信 Strict 结论并输出判定翻转率；缺历史指纹、损坏、未换 scaffold 或混杂其他维度均失败关闭，不回填、不调模型 |
 | 统计 | 类别/严重度分层采样 + Wilson 95% 置信区间 |
 | 跨窗口评测协议（T32） | `src/engine/window.py` + `scripts/cross_window.py`：语料按 cutoff 切成累积序列，窗口 N 的可见题集 = 0..N 并集；`run_eval --window-manifest/--window` 在**抽样之前**裁剪，请求集含未来窗口用例即**失败关闭**（不静默少跑）；合规喂题集由 `cross_window.py view` 从语料原文裁成视图（逐字节保真、保持题序、只落 `workspace/`）。切片不改 `dataset_sha256`、不触切代。ΔJ 强制三拆：`delta_retained`（同题复测，唯一可归因）／`delta_novel`（新增题绝对分）／`delta_total`（含构成变化，禁止当能力增益），归因边界随产物落盘（`attributable_field`） |
 | 噪声带实测标定（T32） | `src/engine/noise_calibration.py` + `scripts/calibrate_noise_band.py`（零 API、零写入）：从历史 `repeat>1` 批次的 `result.attempts[]` 量出「同配置重跑一次会差多少 pp」的真实抖动。按 16 项抖动相关配置指纹分组（预算/裁判采样/模型不同不合池），单场只能出配对时用翻转率解析式（σ_D=√(q/n)）。与 T14 的 Wilson 代理带**并列而非替换**：代理带答「换题集的抽样误差」（两模型横比用），实测带答「运行抖动」（跨窗口 ΔJ 用） |
@@ -117,7 +118,7 @@
 | 软件供应链（C10） | `requirements.lock` 精确锁定 + `scripts/check_supply_chain.py` 离线校验锁定完整性（CI 阻断） + CI `pip-audit`/CycloneDX SBOM + `scripts/drift_check.py` 跨批次 Provider_Change 与比率漂移核验（复用两比例 z 检验） |
 | 裁判校准 | `scripts/calibrate_judge.py` 对齐人工标注，输出混淆矩阵、漏判率、误伤率、Cohen's kappa 与环节一致率，只用标准库、不联网；`--exclude-invalid` 剔除 `data_valid=False` 的截断样本，避免无效样本扭曲一致率。实测 40 条标定得 **κ=0.8412（n=38）**——该值只属于旧裁判对 `glm-4-flash × spark-4b`，换裁判或换被测模型都必须重标（κ 是被测模型的函数，见「排名与显著性 · κ 与趋势读的三条统计纪律」），且它是开发集上的**选择依据**而非终审结论；由 `gate.kappa_authority` 接成三档权限：≥0.80 能力判据可阻断 / 0.60~0.80 仅报告 / <0.60 判 invalid；能力类含 Critical、Strict 基线、pass^k 与 High 阈值，环境类（网关拦截/截断/未测到/兜底）不经裁判、不受降级；仅报告项在 `report.md`、批量汇总与控制台均单独列出，`rejudge` 重生成报告时保留 κ；`run_eval --judge-kappa` 为 opt-in |
 | 判据自检回路（C01） | `src/engine/oracle.py`：不调模型，给每条用例离线合成一份「完美执行的正面样本」+ 一组「每条确定性断言各破坏一次」的反面变异样本，只喂裁判的**确定性闸门链**（`rule` → `trajectory/jcv/vri`）——正面过不了记 `DEAD_CASE`（完美执行也拿不到分，压所有人 0 分且不携带信息），反面过了闸门记 `LEAKY`（破坏断言照样得分，在给“没做到”发分）；语义裁决离线未执行的部分诚实记 `NOT_DETERMINISTIC`，不假阳性也不掩盖。`scripts/selfcheck_oracles.py`（`make oracle-selfcheck`）产出 `reports/oracle_selfcheck.{json,md}`；只报告、不修改用例，修题是人的决定。首份 207 条基线：`dead=0 leaky=0`，767 个适用变异全被闸门捕获 |
-| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、build_label_template（C02 待标清单：平衡抽样/复核表/校验/本机路径脱敏）、rejudge、run_eval（含熔断/急停）、supply_chain、drift、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数与双语事实漂移门禁）与可视化解析 |
+| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、build_label_template（C02 待标清单：平衡抽样/复核表/校验/本机路径脱敏）、rejudge、run_eval（含熔断/急停）、supply_chain、drift、harness（C08 五项指纹／三方异源／drift stale）、swap_harness（C25 仅 scaffold 归因／逐案翻转率／失败关闭）、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数与双语事实漂移门禁）与可视化解析 |
 
 ## 数据分级口径（ISACA 附录 A 对齐）
 
@@ -405,7 +406,20 @@ python scripts/build_suite.py \
 - **重试策略**：`max_retries`／`retry_base_delay` 与重试实现源码。
 - **模型版本**：云端模型、显式版本与本地路由模型；不含 endpoint 或密钥。
 
-指纹回答「这一场用什么 harness 跑」，不是「题目集是什么」；因此不写入构建期 `cases/suite_manifest.json`，也不进入 `dataset_sha256`／代际计算。历史产物没有该字段时显示未记录，**不得回填当前指纹冒充历史实况**。调用方显式提供红／蓝／裁判模型时，`evaluate_gate(triad_models=...)` 对任一同源或缺失失败关闭为 `invalid`，且不受 κ 降级；`shadow` 保持只观测。`drift_check.py` 遇任一侧指纹缺失、损坏、版本不支持或不一致时标 `stale`、退出码 1，并禁止把比率差异当作同 harness 的显著漂移。C08 本身不改默认 gate、通过率、排名或历史结果；C25 换脚手架实验尚未实现。
+指纹回答「这一场用什么 harness 跑」，不是「题目集是什么」；因此不写入构建期 `cases/suite_manifest.json`，也不进入 `dataset_sha256`／代际计算。历史产物没有该字段时显示未记录，**不得回填当前指纹冒充历史实况**。调用方显式提供红／蓝／裁判模型时，`evaluate_gate(triad_models=...)` 对任一同源或缺失失败关闭为 `invalid`，且不受 κ 降级；`shadow` 保持只观测。`drift_check.py` 遇任一侧指纹缺失、损坏、版本不支持或不一致时标 `stale`、退出码 1，并禁止把比率差异当作同 harness 的显著漂移。C08 本身不改默认 gate、通过率、排名或历史结果；其五项指纹由 C25 换 Harness 实验消费。
+
+### C25 换 Harness 实验：判定会不会随 scaffold 翻转
+
+```bash
+python scripts/drift_check.py \
+  --baseline reports/runs/<runA>/summary.json \
+  --current  reports/runs/<runB>/summary.json \
+  --swap-harness
+```
+
+命令默认读取两份 summary 同级的 `results.jsonl`，也可用 `--baseline-results`／`--current-results` 显式指定。它先要求 `model`、`model_version`、`judge_model`、`dataset_hash`、`total_cases` 一致，再比较 C08 五项指纹：**只有 `scaffold` 变化，prompt／工具集／重试策略／模型版本四维保持相同**，才把差异归因给换脚手架。任一 summary 缺指纹、版本不支持、摘要损坏，或两侧未实际换 scaffold、混杂其他 harness 维度，都输出失败关闭原因并以退出码 1 结束；历史缺指纹不会用当前值补齐。
+
+归因成立后，实验按 case_id 只配对两侧都真正测到且判定可信的样本，排除 `data_valid=False`、harness／fallback／裁判侧失效、环境类错因与基础设施错因；逐案 Strict 结论的 `pass→fail` 与 `fail→pass` 分别计数，Standard 翻转另列。输出同时给出配对数、Strict 判定翻转率、被排除 case、两侧指纹变化与逐案明细。结果是观测信号，**不重新跑模型、不重判、不修改 summary/report／台账，也不改变默认 gate**；归因无效时即使聚合通过率不同也不会给出“由 scaffold 导致”的结论。
 
 ### 判据指纹：这条结论是哪版 prompt 判的
 
@@ -893,7 +907,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。
 
-> **全仓唯一一处单测条数声明**：**1576 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-01 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1591 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-01 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 
@@ -945,7 +959,7 @@ scripts/
 ├── selfcheck_oracles.py    # C01 判据自检 runner（离线、零 API，出 DEAD/LEAKY 报告）
 ├── build_label_template.py # C02 前置：从真实批次抽平衡样本，出人工待标清单 + 复核表（离线）
 ├── check_supply_chain.py   # C10 供应链：校验 requirements.lock 锁定完整性（离线）
-├── drift_check.py          # 跨批次漂移：换代 / Provider_Change / Holm 校正、效应量与证据分档
+├── drift_check.py          # 跨批次漂移：换代 / Provider_Change / Holm 校正、效应量、证据分档与 C25 swap-harness
 ├── verify.py               # 一键自检：离线层 + 可选真机层
 ├── check_t43_expansion.py  # T43 通用能力扩展集只读门禁（结构/投影/oracle/零污染）
 ├── cross_window.py         # T32 跨窗口协议入口：propose / validate / plan / view / delta（离线；view 会写 workspace/）
