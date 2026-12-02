@@ -16,10 +16,20 @@ from src.engine.config_audit import (  # noqa: E402
     build_audit_report,
     dumps_report,
 )
+from src.engine.dataset import CORPUS_PATH, dataset_sha256  # noqa: E402
+from src.engine.lineage import dataset_epoch  # noqa: E402
 
 
 def _load(path: Path) -> dict | list:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _current_epoch(root: Path) -> str:
+    """当前判据代际：正式 core 语料的 SHA256 前 16 位。语料缺失时返回空串（=未知代）。"""
+    try:
+        return dataset_epoch(dataset_sha256(root / CORPUS_PATH))
+    except (OSError, UnicodeError):
+        return ""
 
 
 def main() -> int:
@@ -28,6 +38,10 @@ def main() -> int:
     parser.add_argument("--config-json", help="可选：已脱敏的 config.json 快照")
     parser.add_argument("--root", default=".", help="数据集相对路径的根目录，默认当前目录")
     parser.add_argument("--no-check-paths", action="store_true", help="只审配置值，不检查本地文件存在性")
+    parser.add_argument("--calibration", default="docs/c02-judge-calibration/calibration.json",
+                        help="C06 κ 出处核对：标定产物路径，默认 docs/c02-judge-calibration/calibration.json")
+    parser.add_argument("--no-calibration", action="store_true",
+                        help="跳过 judge_kappa 的出处与代际绑定核对（κ 权限表不可用时）")
     parser.add_argument("--constraints-baseline", help="C07：约束文件基线摘要 JSON，提供后审计约束文件是否被改写")
     parser.add_argument("--strict", action="store_true", help="存在 error 时退出码为 1；默认始终只报告")
     args = parser.parse_args()
@@ -35,15 +49,32 @@ def main() -> int:
     root = Path(args.root).resolve()
     findings = []
     coverage = {"run_config": "not_supplied", "model_matrix": "not_supplied", "constraint_files": "not_supplied",
-                "environment_secrets": "unknown", "network": "not_checked"}
+                "environment_secrets": "unknown", "network": "not_checked", "kappa_calibration": "not_supplied"}
     paths = {"matrix": str(args.matrix), "config": args.config_json or ""}
+
+    calibration = None
+    current_epoch = ""
+    if not args.no_calibration:
+        calibration_path = Path(args.calibration)
+        if not calibration_path.is_absolute():
+            calibration_path = root / calibration_path
+        try:
+            payload = _load(calibration_path)
+            if isinstance(payload, dict):
+                calibration = payload
+                coverage["kappa_calibration"] = "audited"
+                current_epoch = _current_epoch(root)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            # 标定产物读不进就退回不核对：宁缺勿假——没有对照就不许宣称 κ 仍适用。
+            coverage["kappa_calibration"] = "read_failed"
     try:
         matrix_path = Path(args.matrix)
         if not matrix_path.is_absolute():
             matrix_path = root / matrix_path
         matrix = _load(matrix_path)
         coverage["model_matrix"] = "audited"
-        findings.extend(audit_matrix_payload(matrix, paths["matrix"], root, not args.no_check_paths))
+        findings.extend(audit_matrix_payload(matrix, paths["matrix"], root, not args.no_check_paths,
+                                             calibration=calibration, current_epoch=current_epoch))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         # 不回显文件内容，异常文案只含路径和解析位置。
         findings.append({"severity": "error", "code": "MATRIX_READ_FAILED",

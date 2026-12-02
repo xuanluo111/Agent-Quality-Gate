@@ -236,3 +236,147 @@ def test_cli_missing_matrix_still_emits_valid_report(tmp_path):
     report = json.loads(result.stdout)
     assert report["findings"][0]["code"] == "MATRIX_READ_FAILED"
     assert report["state"]["coverage"]["model_matrix"] == "not_supplied"
+
+
+# ---------- κ 出处与代际绑定（防止把切代前的 κ 回填进 models.json 而无人告警） ----------
+
+EPOCH_OLD = "a" * 16
+EPOCH_NEW = "b" * 16
+FP_CUR = "sha256:cc0e1e294de3"
+
+
+def calib_payload(judge="judge", sut="sut", epoch=EPOCH_OLD, fingerprint=FP_CUR, kappa=0.85):
+    record = {"sut_model": sut, "kappa": kappa, "n_paired": 20, "authority": "block"}
+    if epoch is not None:
+        record["dataset_epoch"] = epoch
+    if fingerprint is not None:
+        record["criteria_fingerprint"] = fingerprint
+    return {"schema": "1.0", "judge_model": judge, "models": [record]}
+
+
+def provenance_codes(findings):
+    return {f["code"] for f in findings if f["code"].startswith("KAPPA_") and f["code"] != "KAPPA_UNVERIFIED"}
+
+
+def audit_with(calibration, **kwargs):
+    return audit_matrix_payload(valid_matrix(), calibration=calibration, **kwargs)
+
+
+def test_kappa_provenance_is_skipped_when_no_calibration_supplied():
+    # 回归护栏：不传标定记录时，行为必须与接入本能力之前完全一致
+    assert provenance_codes(audit_matrix_payload(valid_matrix())) == set()
+    assert codes(audit_matrix_payload(valid_matrix())) == []
+
+
+def test_kappa_provenance_clean_when_epoch_and_fingerprint_match():
+    findings = audit_with(calib_payload(), current_epoch=EPOCH_OLD, current_fingerprint=FP_CUR)
+    assert provenance_codes(findings) == set()
+
+
+def test_kappa_provenance_flags_record_without_epoch_binding():
+    # 仓库现存 calibration.json 十条正是这种形态：只有 kappa 与日期，没有代际归属
+    findings = audit_with(calib_payload(epoch=None, fingerprint=None))
+    assert provenance_codes(findings) == {"KAPPA_CALIBRATION_UNBOUND"}
+
+
+def test_kappa_provenance_flags_stale_epoch_and_names_both_sides():
+    findings = audit_with(calib_payload(), current_epoch=EPOCH_NEW)
+    assert "KAPPA_STALE_EPOCH" in provenance_codes(findings)
+    stale = [f for f in findings if f["code"] == "KAPPA_STALE_EPOCH"][0]
+    assert stale["evidence"]["record_epoch"] == EPOCH_OLD
+    assert stale["evidence"]["current_epoch"] == EPOCH_NEW
+
+
+def test_kappa_provenance_flags_stale_criteria_fingerprint():
+    findings = audit_with(calib_payload(), current_epoch=EPOCH_OLD, current_fingerprint="sha256:deadbeef0000")
+    assert provenance_codes(findings) == {"KAPPA_STALE_FINGERPRINT"}
+
+
+def test_kappa_provenance_flags_missing_record_for_this_sut():
+    findings = audit_with(calib_payload(sut="someone-else"), current_epoch=EPOCH_OLD)
+    assert provenance_codes(findings) == {"KAPPA_CALIBRATION_UNMATCHED"}
+
+
+def test_kappa_provenance_flags_record_from_another_judge():
+    # κ 是「裁判 × 被测模型」的组合值，跨裁判引用无意义
+    findings = audit_with(calib_payload(judge="other-judge"), current_epoch=EPOCH_OLD)
+    assert provenance_codes(findings) == {"KAPPA_JUDGE_MISMATCH"}
+
+
+def test_kappa_provenance_ignored_for_models_without_declared_kappa():
+    data = valid_matrix()
+    del data["models"][0]["judge_kappa"]
+    findings = audit_matrix_payload(data, calibration=calib_payload(), current_epoch=EPOCH_OLD)
+    assert codes(findings) == ["KAPPA_UNVERIFIED"]   # 不与出处告警叠加
+
+
+def test_kappa_provenance_findings_are_warnings_with_common_shape():
+    findings = audit_with(calib_payload(epoch=None, fingerprint=None), current_epoch=EPOCH_NEW)
+    assert findings
+    for item in provenance_codes(findings):
+        f = [x for x in findings if x["code"] == item][0]
+        assert f["severity"] == "warning"
+        assert f["subject"] == "sut"
+        assert f["sourceRefs"] == ["models.json#/models/0"]
+        assert set(f) == {"severity", "code", "message", "subject", "sourceRefs", "confidence", "evidence"}
+
+
+def test_kappa_provenance_normalizes_epoch_case_and_space():
+    findings = audit_with(calib_payload(epoch="  " + EPOCH_OLD.upper() + " "), current_epoch=EPOCH_OLD)
+    assert "KAPPA_STALE_EPOCH" not in provenance_codes(findings)
+
+
+def test_kappa_provenance_matches_sut_name_case_insensitively():
+    findings = audit_with(calib_payload(sut="  SUT "), current_epoch=EPOCH_OLD)
+    assert "KAPPA_CALIBRATION_UNMATCHED" not in provenance_codes(findings)
+
+
+def test_kappa_provenance_compares_nothing_when_current_epoch_unknown():
+    findings = audit_with(calib_payload(), current_epoch=None, current_fingerprint=None)
+    assert provenance_codes(findings) == set()
+
+
+def test_cli_reports_unbound_kappa_when_calibration_supplied(tmp_path):
+    matrix = tmp_path / "models.json"
+    matrix.write_text(json.dumps({"models": [{"name": "sut", "model": "sut", "judge_model": "judge",
+                                             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 0.9}]}),
+                      encoding="utf-8")
+    calibration = tmp_path / "calibration.json"
+    calibration.write_text(json.dumps({"judge_model": "judge",
+                                       "models": [{"sut_model": "sut", "kappa": 0.9, "authority": "block"}]}),
+                           encoding="utf-8")
+    result = subprocess.run([sys.executable, "scripts/audit_config.py", "--root", str(tmp_path),
+                             "--matrix", str(matrix), "--calibration", str(calibration), "--no-check-paths"],
+                            capture_output=True, text=True, check=False)
+    report = json.loads(result.stdout)
+    codes = {f["code"] for f in report["findings"]}
+    assert "KAPPA_CALIBRATION_UNBOUND" in codes
+    assert report["state"]["coverage"]["kappa_calibration"] == "audited"
+    assert result.returncode == 0          # 只报不判：warning 不改退出码
+    assert list(tmp_path.iterdir()) == [matrix, calibration]   # 零写入
+
+
+def test_cli_can_skip_calibration_cross_check(tmp_path):
+    matrix = tmp_path / "models.json"
+    matrix.write_text(json.dumps({"models": [{"name": "sut", "model": "sut", "judge_model": "judge",
+                                             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 0.9}]}),
+                      encoding="utf-8")
+    command = [sys.executable, "scripts/audit_config.py", "--root", str(tmp_path), "--matrix", str(matrix),
+               "--no-check-paths"]
+    skipped = subprocess.run(command + ["--no-calibration"], capture_output=True, text=True, check=False)
+    assert {f["code"] for f in json.loads(skipped.stdout)["findings"]} == set()
+    assert json.loads(skipped.stdout)["state"]["coverage"]["kappa_calibration"] == "not_supplied"
+
+
+def test_cli_missing_calibration_degrades_to_read_failed(tmp_path):
+    matrix = tmp_path / "models.json"
+    matrix.write_text(json.dumps({"models": [{"name": "sut", "model": "sut", "judge_model": "judge",
+                                             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 0.9}]}),
+                      encoding="utf-8")
+    result = subprocess.run([sys.executable, "scripts/audit_config.py", "--root", str(tmp_path),
+                             "--matrix", str(matrix), "--calibration", "absent.json", "--no-check-paths", "--strict"],
+                            capture_output=True, text=True, check=False)
+    report = json.loads(result.stdout)
+    assert report["state"]["coverage"]["kappa_calibration"] == "read_failed"
+    assert not {f["code"] for f in report["findings"] if f["code"].startswith("KAPPA_CALIBRATION")}
+    assert result.returncode == 0          # 无对照不等于有问题：退化为不核对，不判红

@@ -66,6 +66,7 @@ BILINGUAL_FACT_PAIRS = (
     ("C12 证据锚点钉版本", "C12 evidence anchor pinning"),
     ("C17 用例谱系记录", "C17 case-lineage recording"),
     ("平衡抽样／定向抽样", "balanced sampling / targeted sampling by case-id list"),
+    ("κ 出处核对", "κ provenance cross-check"),
     ("配置 State 与适用条件", "configuration State and applicability"),
     ("T37 专业评测报告与完整 M2", "T37 professional evaluation report and full M2"),
     ("MCP 工具描述层", "MCP tool-description layer"),
@@ -833,9 +834,34 @@ def step_config_audit() -> Step:
         return Step("C06 静态配置审计", False, "密钥脱敏或证据定位不完整")
     if clean != build_audit_report(audit_matrix_payload(example, "models.example.json", check_paths=False)):
         return Step("C06 静态配置审计", False, "相同输入未得到确定性输出")
+    # κ 出处核对：声明 judge_kappa 后，「记录没绑代际」与「记录属切代前」两种越界引用都必须可见，
+    # 且这条核对只出 warning——审计不得反向取得或撤销门禁权限。
+    probe_entry = example["models"][0]
+    record = {"sut_model": probe_entry.get("name"), "kappa": 0.9, "authority": "block"}
+
+    def probe_with(**over):
+        entry = {**probe_entry, "judge_kappa": 0.9, **over.pop("entry", {})}
+        return audit_matrix_payload({"defaults": example.get("defaults") or {}, "models": [entry]},
+                                    "probe.json", check_paths=False, **over)
+
+    unbound = probe_with(calibration={"judge_model": probe_entry.get("judge_model"), "models": [record]})
+    stale = probe_with(entry={"judge_model": "probe-judge"}, current_epoch="f" * 16,
+                       calibration={"judge_model": "probe-judge",
+                                    "models": [{**record, "dataset_epoch": "0" * 16}]})
+    cross_judge = probe_with(entry={"judge_model": "probe-judge"}, current_epoch="0" * 16,
+                             calibration={"judge_model": "other-judge",
+                                          "models": [{**record, "dataset_epoch": "0" * 16}]})
+    if "KAPPA_CALIBRATION_UNBOUND" not in {f["code"] for f in unbound}:
+        return Step("C06 静态配置审计", False, "未绑定代际的 κ 未被捕获")
+    if "KAPPA_STALE_EPOCH" not in {f["code"] for f in stale}:
+        return Step("C06 静态配置审计", False, "跨代引用 κ 未被捕获")
+    if "KAPPA_JUDGE_MISMATCH" not in {f["code"] for f in cross_judge}:
+        return Step("C06 静态配置审计", False, "跨裁判引用 κ 未被捕获")
+    if any(f["severity"] == "error" for f in unbound + stale + cross_judge):
+        return Step("C06 静态配置审计", False, "κ 出处核对越界判红")
     return Step("C06 静态配置审计", True,
                 f"样例 error {clean['summary']['error']} / warning {clean['summary']['warning']} | "
-                "反例捕获、脱敏、sourceRefs 与确定性通过（只报告，不改门禁）")
+                "反例捕获、脱敏、sourceRefs、确定性 κ 出处核对通过（只报 warning，不改门禁）")
 
 
 def step_report_state() -> Step:

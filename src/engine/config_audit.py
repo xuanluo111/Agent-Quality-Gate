@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from src.engine.gate import kappa_authority
+from src.engine.lineage import normalize_epoch
 
 SCHEMA_VERSION = "1.0"
 SECRET_KEYS = ("api_key", "judge_api_key", "local_api_key")
@@ -209,9 +210,83 @@ def _walk_secrets(value: Any, pointer: str = ""):
             yield from _walk_secrets(child, f"{pointer}/{index}")
 
 
+def _calibration_view(calibration: Any) -> tuple[list[dict], str]:
+    """把标定产物规整成 (记录列表, 裁判名)；结构不合预期时按「无记录」处理，不抛异常。"""
+    if not isinstance(calibration, dict):
+        return [], ""
+    models = calibration.get("models")
+    records = [m for m in models if isinstance(m, dict)] if isinstance(models, list) else []
+    return records, str(calibration.get("judge_model") or "").strip()
+
+
+def _calibration_record(records: list[dict], sut_name: str) -> dict | None:
+    """按 `sut_model` 找该被测模型的标定条目；κ 是「裁判 × 被测模型」的组合值，名字先归一。"""
+    key = str(sut_name or "").strip().casefold()
+    for record in records:
+        if str(record.get("sut_model") or "").strip().casefold() == key:
+            return record
+    return None
+
+
+def _kappa_provenance_findings(sut_name: str, merged: dict, calibration: Any,
+                               current_epoch: str | None, current_fingerprint: str | None,
+                               subject: str, ref: str) -> list[dict]:
+    """审计声明的 `judge_kappa` 能否对上当前代际的标定出处。
+
+    动机：`run_batch` 只在 models.json 配了 `judge_kappa` 时才把 κ 传下去，缺值静默退回
+    unverified；而标定产物里的 κ 又只在**某个判据代际 + 某个裁判**下成立。于是存在一条
+    无人报警的路径——把切代之前的 κ 抄进 models.json，门禁立刻拿到阻断权，依据却是过期测量。
+
+    本函数**只报不判**：全部 warning，不改 authority、不进 blocked、不影响既有
+    `KAPPA_UNVERIFIED / KAPPA_INVALID / KAPPA_UNTRUSTED / KAPPA_REPORT_ONLY` 语义；
+    未提供 `calibration` 时整段跳过，行为与接入本能力之前完全一致。
+    """
+    kappa = merged.get("judge_kappa")
+    if kappa is None or not _is_number(kappa) or not math.isfinite(kappa) or not -1 <= kappa <= 1:
+        return []                                   # 未声明或非法：由既有 finding 负责，不叠加
+    records, calib_judge = _calibration_view(calibration)
+    record = _calibration_record(records, sut_name)
+    if record is None:
+        return [_finding("warning", "KAPPA_CALIBRATION_UNMATCHED",
+                         "标定记录里没有该被测模型，声明的 judge_kappa 无出处可核", subject, [ref],
+                         evidence={"sut_model": str(sut_name), "record_count": len(records)})]
+    findings: list[dict] = []
+    declared_judge = str(merged.get("judge_model") or "").strip()
+    if calib_judge and declared_judge and calib_judge.casefold() != declared_judge.casefold():
+        findings.append(_finding("warning", "KAPPA_JUDGE_MISMATCH",
+                                 "声明的 κ 出自另一裁判的标定，跨裁判引用无效", subject, [ref],
+                                 evidence={"record_judge": calib_judge, "declared_judge": declared_judge}))
+    record_epoch = normalize_epoch(record.get("dataset_epoch"))
+    record_fp = str(record.get("criteria_fingerprint") or "").strip()
+    if not record_epoch and not record_fp:
+        findings.append(_finding("warning", "KAPPA_CALIBRATION_UNBOUND",
+                                 "标定记录未绑定判据代际或判据指纹，无法判断该 κ 是否仍适用当前数据集", subject, [ref],
+                                 evidence={"record_kappa": record.get("kappa"), "n_paired": record.get("n_paired"),
+                                           "calibrated_at": record.get("calibrated_at")}))
+        return findings
+    cur_epoch = normalize_epoch(current_epoch)
+    if record_epoch and cur_epoch and record_epoch != cur_epoch:
+        findings.append(_finding("warning", "KAPPA_STALE_EPOCH",
+                                 "标定记录的判据代际与当前数据集不一致，该 κ 属切代前测量，须重新标定", subject, [ref],
+                                 evidence={"record_epoch": record_epoch, "current_epoch": cur_epoch,
+                                           "record_kappa": record.get("kappa")}))
+    cur_fp = str(current_fingerprint or "").strip()
+    if record_fp and cur_fp and record_fp != cur_fp:
+        findings.append(_finding("warning", "KAPPA_STALE_FINGERPRINT",
+                                 "标定记录的判据指纹与当前不一致，裁判代码已变，该 κ 不再适用", subject, [ref],
+                                 evidence={"record_fingerprint": record_fp, "current_fingerprint": cur_fp,
+                                           "record_kappa": record.get("kappa")}))
+    return findings
+
+
 def audit_matrix_payload(data: Any, source: str = "models.json", root: str | Path | None = None,
-                         check_paths: bool = True) -> list[dict]:
-    """按 run_batch 的 defaults + models 语义审计模型清单，不读取环境变量。"""
+                         check_paths: bool = True, *, calibration: Any = None,
+                         current_epoch: str | None = None,
+                         current_fingerprint: str | None = None) -> list[dict]:
+    """按 run_batch 的 defaults + models 语义审计模型清单，不读取环境变量。
+
+    `calibration` 提供标定产物时，额外审计每个 `judge_kappa` 的出处与代际绑定（只报不判）。
+    """
     findings: list[dict] = []
     base = Path(root) if root else None
     for pointer in _walk_secrets(data):
@@ -278,6 +353,10 @@ def audit_matrix_payload(data: Any, source: str = "models.json", root: str | Pat
                                      [ref], evidence={"authority": "unverified"}))
         elif not _is_number(kappa) or not math.isfinite(kappa) or not -1 <= kappa <= 1:
             findings.append(_finding("error", "KAPPA_INVALID", "judge_kappa 必须是 [-1, 1] 内的有限数", subject, [ref]))
+        elif calibration is not None:
+            # κ 已声明且合法：再核它的出处与代际绑定（只报不判，缺标定记录时整段跳过）
+            findings.extend(_kappa_provenance_findings(name, merged, calibration, current_epoch,
+                                                       current_fingerprint, subject, ref))
         for field, minimum in (("workers", 1), ("judge_samples", 1), ("repeat", 1), ("limit", 0)):
             value = merged.get(field)
             if value is not None and (not _is_number(value) or not math.isfinite(value) or value < minimum):
