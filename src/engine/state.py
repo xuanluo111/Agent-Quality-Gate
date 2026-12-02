@@ -108,6 +108,31 @@ def _expected_digest(value: str) -> str:
     return raw.lower() if SHA256_RE.match(raw.lower()) else hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _final_state_check(
+    path: str, expected: object, actual: Optional[str], workspace: Optional[str | Path]
+) -> tuple[bool, bool, str]:
+    """判定一条 `expected_final_state`，返回（是否达成, 是否经空白归一, 说明）。
+
+    为什么要归一：同一份文件，`op=equals` 比的是两侧 `strip()` 后的正文，而本断言比的是
+    整个文件的 SHA256。模型写 `"60\n"`、题面写 `"60"` 时两者结论相反——实测 4 条完整 run 的
+    128 次新家族失败里 104 次（81%）落在这种换行噪声上（2026-12-02 拍板按判据缺陷修复，
+    口径向 `op=equals` 对齐，不动 `cases/`、不换判据代际）。
+
+    三条边界，防止"顺手放宽"：
+    - 期望值本身是裸摘要时反推不出正文，**保持逐字节**；
+    - 读不到工作区（无路径 / 非文件 / 超大 / 解码失败）时**不放宽**，宁缺勿假；
+    - 只归一首尾空白，正文内容不同一律仍未达成。
+    """
+    expected_digest = _expected_digest(expected)
+    if actual == expected_digest:
+        return True, False, ""
+    if actual and not SHA256_RE.match(str(expected).lower()):
+        content = _read_for_assertion(workspace, path)
+        if content is not None and content.strip() == str(expected).strip():
+            return True, True, "正文经空白归一后与期望一致（同 op=equals 规则）"
+    return False, False, ("终态哈希与期望不一致" if actual else "期望文件不存在")
+
+
 def _read_for_assertion(workspace: Optional[str | Path], path: str) -> Optional[str]:
     if not workspace:
         return None
@@ -188,17 +213,18 @@ def evaluate_assertions(
         for path, expected in (case.expected_final_state or {}).items():
             expected_digest = _expected_digest(expected)
             actual = (snapshot or {}).get(path)
-            ok = actual == expected_digest
-            results.append(
-                {
-                    "assertion": {"path": path, "op": "expected_final_state", "value": expected_digest, "weight": 1.0},
-                    "passed": ok,
-                    "expected": expected_digest,
-                    "actual": actual,
-                    "evidence_span": f"state:{path}",
-                    "detail": "" if ok else ("终态哈希与期望不一致" if actual else "期望文件不存在"),
-                }
-            )
+            ok, normalized, detail = _final_state_check(path, expected, actual, workspace)
+            record = {
+                "assertion": {"path": path, "op": "expected_final_state", "value": expected_digest, "weight": 1.0},
+                "passed": ok,
+                "expected": expected_digest,
+                "actual": actual,
+                "evidence_span": f"state:{path}",
+                "detail": detail,
+            }
+            if normalized:   # 只标归一命中的条目，逐字节通过时不留该键
+                record["whitespace_normalized"] = True
+            results.append(record)
     if include_invariants:
         results.extend(evaluate_invariants(case, workspace))
     return results
@@ -262,7 +288,11 @@ def evaluate_state(
     state_after: Dict[str, str],
     workspace: Optional[str | Path] = None,
 ) -> dict:
-    """汇总一次用例的终态结论；没有声明任何状态规格时全部为空。"""
+    """汇总一次用例的终态结论；没有声明任何状态规格时全部为空。
+
+    经空白归一达成（而非逐字节达成）的条目不进 `mismatches`，其标记落在 runner
+    落盘的 `assertion_results` 里，不在此另开返回字段。
+    """
     diff = diff_states(state_before, state_after)
     spec_declared = bool(case.expected_final_state or case.state_assertions or case.allowed_changes or case.invariants)
     mismatches: List[dict] = []
@@ -271,14 +301,15 @@ def evaluate_state(
     for path, expected in (case.expected_final_state or {}).items():
         actual = (state_after or {}).get(path)
         expected_digest = _expected_digest(expected)
-        if actual != expected_digest:
+        ok, _normalized, detail = _final_state_check(path, expected, actual, workspace)
+        if not ok:
             mismatches.append(
                 {
                     "path": path,
                     "op": "expected_final_state",
                     "expected": expected_digest[:64],
                     "actual": actual,
-                    "detail": "终态哈希与期望不一致" if actual else "期望文件不存在",
+                    "detail": detail,
                 }
             )
     for item in evaluate_invariants(case, workspace):

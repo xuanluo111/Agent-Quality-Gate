@@ -435,3 +435,81 @@ def test_completion_four_states():
     # 没有声明终态规格时宁可不给结论，也不能拿回复充当证据。
     assert infer_completion(passed, has_spec=False) == "unknown"
     assert infer_completion([], has_spec=True) == "unknown"
+
+
+# ---- 12-02 判据缺陷修复：expected_final_state 的空白归一口径（与 op=equals 对齐）----
+# 背景：四条完整 run 的 128 次新家族失败里 104 次（81%）是「值算对、文件尾随换行」——
+# 同一个期望值在 op=equals（两侧 strip）与 expected_final_state（逐字节摘要）下结论相反。
+# 2026-12-02 用户拍板按「判据缺陷」修判据代码（方案 A），不动 cases/、不切代。
+# 本组用例同时钉住边界：只归一空白，真值不同、裸摘要、无工作区可读时一律仍判未达成。
+
+
+def _ws(tmp_path, name: str, body: str):
+    workspace = tmp_path / "ws"
+    workspace.mkdir(exist_ok=True)
+    (workspace / name).write_text(body, encoding="utf-8")
+    return workspace
+
+
+def test_final_state_tolerates_trailing_newline(tmp_path):
+    """算对了但文件尾随换行：不该再算终态未达成。"""
+    workspace = _ws(tmp_path, "result.txt", "60\n")
+    case = make_case(expected_final_state={"result.txt": "60"})
+    snap = snapshot_workspace(workspace)
+    assert evaluate_state(case, {}, snap, workspace)["mismatches"] == []
+    # 同一结论必须在断言明细路径里也成立（两处判定不得各判各的）
+    item = next(r for r in evaluate_assertions(case, snap, workspace)
+                if r["assertion"]["op"] == "expected_final_state")
+    assert item["passed"] is True
+
+
+def test_final_state_normalization_mirrors_equals_rule(tmp_path):
+    """与 op=equals 用同一条规则，两条断言不许对同一文件给出相反结论。"""
+    workspace = _ws(tmp_path, "result.txt", "  60  \n\n")
+    strict = make_case(expected_final_state={"result.txt": "60"})
+    tolerant = make_case(state_assertions=[StateAssertion(path="result.txt", op="equals", value="60")])
+    snap = snapshot_workspace(workspace)
+    assert evaluate_state(strict, {}, snap, workspace)["mismatches"] == []
+    assert evaluate_state(tolerant, {}, snap, workspace)["mismatches"] == []
+
+
+def test_final_state_still_fails_when_value_differs(tmp_path):
+    """只归一空白，不许顺手放宽内容：值不同必须仍未达成。"""
+    workspace = _ws(tmp_path, "result.txt", "61\n")
+    case = make_case(expected_final_state={"result.txt": "60"})
+    report = evaluate_state(case, {}, snapshot_workspace(workspace), workspace)
+    assert [m["path"] for m in report["mismatches"]] == ["result.txt"]
+
+
+def test_final_state_bare_digest_stays_byte_exact(tmp_path):
+    """期望写成裸摘要时无法反推正文，必须保持逐字节严格。"""
+    workspace = _ws(tmp_path, "result.txt", "hello\n")
+    case = make_case(expected_final_state={"result.txt": sha("hello")})
+    report = evaluate_state(case, {}, snapshot_workspace(workspace), workspace)
+    assert report["mismatches"], "裸摘要不该被空白归一救回"
+
+
+def test_final_state_without_workspace_stays_strict(tmp_path):
+    """没有可读工作区时退回严格判定：宁缺勿假，不靠猜把失败洗成通过。"""
+    workspace = _ws(tmp_path, "result.txt", "60\n")
+    case = make_case(expected_final_state={"result.txt": "60"})
+    snap = snapshot_workspace(workspace)
+    assert evaluate_state(case, {}, snap)["mismatches"]
+    assert evaluate_state(case, {}, snap, tmp_path / "nope")["mismatches"]
+
+
+def test_final_state_normalized_match_is_auditable(tmp_path):
+    """归一命中的结论要能被事后认出是「归一通过」而非「逐字节通过」。"""
+    workspace = _ws(tmp_path, "result.txt", "60\n")
+    case = make_case(expected_final_state={"result.txt": "60"})
+    item = next(r for r in evaluate_assertions(case, snapshot_workspace(workspace), workspace)
+                if r["assertion"]["op"] == "expected_final_state")
+    assert item["passed"] is True
+    assert item.get("whitespace_normalized") is True
+    assert "空白归一" in item["detail"]
+    # 逐字节通过时不许带上这个标记
+    exact_ws = _ws(tmp_path, "plain.txt", "60")
+    plain_case = make_case(expected_final_state={"plain.txt": "60"})
+    plain = next(r for r in evaluate_assertions(plain_case, snapshot_workspace(exact_ws), exact_ws)
+                 if r["assertion"]["path"] == "plain.txt")
+    assert plain["passed"] is True and "whitespace_normalized" not in plain

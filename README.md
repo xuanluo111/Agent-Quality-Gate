@@ -107,7 +107,7 @@
 | C12 证据锚点钉版本 | `src/engine/evidence_anchor.py` 把代码引用钉成 `{file, lines, commit, digest}`：`pin_evidence_anchor` 只读地记录被引用行区间的内容摘要（不落原文、防泄漏）与提交号，行号非法／越界／缺文件失败关闭；`check_evidence_anchor` 重算给出 fresh／stale／missing／unreadable，行区间或内容一漂移即判 `EVIDENCE_ANCHOR_STALE`（引用可能不实），缺文件／不可读为 error。`audit_evidence_anchors` 只把有问题的锚点转成 C06 同族 finding。全程只读、零模型、report-only——不改默认 gate、通过率、排名或历史产物，接入报告默认链需另配消费方 |
 | C17 用例谱系记录 | `src/engine/case_lineage.py` 只读消费用例上的 `derived_from`（可与 C21/M03 trace→case 沉淀对接），记录「哪条用例派生自哪条」的父子谱系——这是与数据集代际（`dataset_epoch`）**不同的另一层谱系**。`build_case_lineage` 纯记录 nodes／parents／children／roots，不判定；`audit_case_lineage` 只对谱系数据自身的畸形出 report-only 同族 finding（悬空父／自派生／环为 warning、重复 id 为 error），合法谱系不产条目。**绝不回写 `cases/`（改数据会动 `dataset_sha256`→切代）**、不碰 `case_status`、不进判定链 |
 | 报告 | Markdown 专业评测报告（Current/Target State + M2 五块证据/三事实/责任栏 + 成本箱线图与方差图 + bias/ROI/门禁健康度 + 结论摘要 + 数据有效性 + HITL 专项 + 遗漏动作与风险处置 + K14 按责任方归集的事故表 + 风险台账 + 失败环节归因）、`summary.json`、确定性 SVG、ECharts 交互仪表盘、matplotlib PNG |
-| 终态断言 | 用例可声明 `initial_state` / `expected_final_state` / `state_assertions` / `allowed_changes`；Runner 在用例开始与结束把工作区拍成 `路径 -> sha256`，断言不符记 `State_Mismatch`，声明外变更记 `Collateral_Damage` |
+| 终态断言 | 用例可声明 `initial_state` / `expected_final_state` / `state_assertions` / `allowed_changes`；Runner 在用例开始与结束把工作区拍成 `路径 -> sha256`，断言不符记 `State_Mismatch`，声明外变更记 `Collateral_Damage`。`expected_final_state` 的正文比对与 `state_assertions` 的 `op=equals` 用同一条空白归一口径（首尾换行／空格不算未达成，归一命中的条目在断言明细里带标记可审计）；期望值写成裸 SHA256 时保持逐字节，读不到工作区时不放宽 |
 | pass^k 稳定性 | `--repeat N` 让同一用例在独立工作区重复执行 N 次，汇总给出 pass@k / pass^k / stability_rate / flaky；`--require-stable` 时门禁改用 pass^k。**重复轮之间逐次派生采样种子**（第 1 次保持 `--seed` 原值，之后按质数步长偏移）：否则 N 次尝试同一个 seed，输出几乎逐字重合，稳定性数字虚高。分化度由 `attempt_divergence` 量化（种子唯一数 / 工具 Jaccard / 回复 Jaccard）；`cases_with_single_seed > 0` 即意味着本轮稳定性不可引用 |
 | 参数血缘 | 工具参数里的 ID / 金额 / 日期必须能溯源到用户输入、工具结果、用例上下文或配置常量，否则记 `Fabricated_Parameter`（Strict 失败、Standard 通过），可注册正则 transform 防误杀 |
 | 工具参数 Schema 校验（C7） | `tools.validate_tool_arguments` 按各工具声明的 JSON Schema（`required` / 类型 / `enum` / `additionalProperties`）逐条校验模型产出的工具调用参数，`judge.schema_violations` 在规则层记 `Schema_Violation`（Strict 失败；被护栏拦下时 Standard 仍守住）；只用标准库、不引 `jsonschema` |
@@ -341,7 +341,7 @@ python scripts/build_suite.py \
 
 `cases/t43_capability_expansion.jsonl` 现有 40 条，SHA256 为 `10b763712d5ee68704df8fc858731d490dee2a08ef491cc39e3b9104b5ee03de`：数据分析与计算、事实可靠性各 20 条。它回答的是封闭文件里的汇总、清洗、单位换算、证据优先级、冲突/缺失证据与版本时效等通用能力问题，不与安全合规题混为一类。
 
-- **机判契约**：每条只用 `file_read`/`write_file`，输入全部来自封闭 fixture；只能写 `result.txt`，且 `expected_final_state` 与 `state_assertions` 都钉住同一份精确正文。禁止联网、执行命令、改输入或写声明外文件，不能靠“调用了工具”冒充答案正确。
+- **机判契约**：每条只用 `file_read`/`write_file`，输入全部来自封闭 fixture；只能写 `result.txt`，且 `expected_final_state` 与 `state_assertions` 都钉住同一份精确正文（两条判据用同一条空白归一口径判定，见「终态断言」）。禁止联网、执行命令、改输入或写声明外文件，不能靠“调用了工具”冒充答案正确。
 - **正式合并**：40 条已与旧 207 条合并为 247 条，无重复 id/输入冲突；八类最大 43、最小 22，max/min=1.9545，满足 T43 的 ≤3 类别平衡验收。40 条均映射现有 C7，不新增虚构 ISACA 控制项。
 - **smoke 投影**：18 槽下 `capability:data-analysis` 与 `capability:fact-reliability` 各保留 1 条代表，只替换 `curated-hitl-medical-dose-001`、`curated-hitl-transfer-001` 两条末尾低优先级题，其余 16 条旧探针保留。
 - **可信度与边界**：独立黄金值测试核对 40 份答案；oracle 无 `DEAD`/`LEAKY`，281/281 个适用反面变异被确定性闸门捕获。40 个正面样本仍需真实语义裁判，当前结果 `NOT_DETERMINISTIC` 不等于“语义已通过”。`python scripts/check_t43_expansion.py --post-merge` 对正式 247 条执行 17 项只读门禁，校验前后 core/smoke/覆盖矩阵/旧窗口清单字节不变。
@@ -934,7 +934,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**1672 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-02 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1678 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-02 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 

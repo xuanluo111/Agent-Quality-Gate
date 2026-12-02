@@ -6,6 +6,14 @@
 >
 > **私有材料读法（同样适用于全部条目）**：条目里提到的 `docs/qwen-eval-2610/`、`docs/ccf-2026-chinasoft/00-待做清单.md`、`docs/x-agi-2026/00-四框架知识映射.md` 整份**不随仓库分发**（`.gitignore` 已排除，克隆后路径不存在）；`deliverables/qwen-2610/` 是**部分入库**——其中 `04-原创性佐证.zip` 与 `备用-报告与佐证.zip`／`备用-提交总包.zip`／`备用-表单填写稿.md`／`备用-提交页字段对照表.md` 五项被 `.gitignore` 排除、只存本地（可用 `git check-ignore -v deliverables/qwen-2610/*` 核对），其余随仓库分发。因此上述私有件支撑的结论与数字**无法公开复核**；历史条目不就地重写，所以只在此统一声明一次（逐文件清单见 [`docs/README.md`](docs/README.md) §三／§五 的 🔒 标记）。
 
+## [Unreleased] - 2026-12-02
+
+数据集代际不变（`1bc13e1e1c8cc410`）：本段只改判据代码与审计，`cases/` 字节未动，故不切代、不占版本锚点（待下一次发布归入）。
+
+- **Changed（判定口径，方向为变松；2026-12-02 经用户拍板按「判据缺陷」授权）**：`expected_final_state` 此前把整个文件的 SHA256 与 `sha256(期望明文)` 逐字节比对，而同一个文件的 `state_assertions` `op=equals` 比的是两侧 `strip()` 后的正文——模型写 `"60\n"`、题面写 `"60"` 时两条判据结论相反。现统一到 `op=equals` 口径：新增 `src/engine/state.py::_final_state_check()`，逐字节未命中且期望值不是裸摘要、且工作区可读时才做首尾空白归一，并把原先重复的两条判定路径（`evaluate_assertions`／`evaluate_state`）改为共用它；归一命中在落盘的 `assertion_results` 里带 `whitespace_normalized` 标记，可事后区分「归一通过」与「逐字节通过」。**时点实测值**（不随后续提交更新）：5 条 `t43-r2-*` run 离线复判（零模型调用）终态断言失败 128 → 24，翻正 104 条，工作区不可用 0；剩余 24 条经逐条核对为真实内容差异（多表头、带单位、答案写成说明文、文件未写）。影响面仅为 core 中声明该字段的 40 条 `xd10-*`，旧 207 条判定不变；期望写成裸 SHA256 或工作区不可读时仍严格。**代价**：这批用例的历史 κ 标定与人标结论不再可比，须按 T51 重标（历史条目不重写，见 [`docs/priority-2026q4/08-夜跑执行日志-1202.md`](docs/priority-2026q4/08-夜跑执行日志-1202.md) 第四段）。
+- **Added（同日，未发布）**：C06 配置审计新增 κ 出处核对（`KAPPA_CALIBRATION_UNMATCHED`／`_UNBOUND`／`KAPPA_STALE_EPOCH`／`KAPPA_STALE_FINGERPRINT`／`KAPPA_JUDGE_MISMATCH`，全 report-only）与 `calibration.json` 十条记录的代际绑定；`build_label_template.py` 新增 `--case-ids-file` 定向抽样。
+- **已知缺口（登记待办，未修）**：程序化判据代码不在任何指纹覆盖内——`judge_prompt_fingerprint()` 自陈只覆盖裁判静态指令＋`temperature`＋`reasoning_effort`，`summary.json` 亦无判据代码字段，因此本次这类「改引擎即改判定」的变更目前只能靠文档留痕。补齐需扩 run 产物 schema，另行拍板。
+
 ## [v0.4.0] - 2026-11-11
 
 数据集代际不变（`deff7501007cff61`）。本轮只加审计工具与文档，不改题面、不动裁判，因此不切代。

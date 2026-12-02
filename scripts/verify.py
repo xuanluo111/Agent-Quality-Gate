@@ -68,6 +68,7 @@ BILINGUAL_FACT_PAIRS = (
     ("平衡抽样／定向抽样", "balanced sampling / targeted sampling by case-id list"),
     ("κ 出处核对", "κ provenance cross-check"),
     ("κ 记录代际绑定", "calibration-record epoch binding"),
+    ("空白归一口径", "whitespace-normalization rule"),
     ("配置 State 与适用条件", "configuration State and applicability"),
     ("T37 专业评测报告与完整 M2", "T37 professional evaluation report and full M2"),
     ("MCP 工具描述层", "MCP tool-description layer"),
