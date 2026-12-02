@@ -17,7 +17,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2618-qwen/labels.batch1.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2618-qwen/kappa-glm-5.3-flash-x-qwen4.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2618-qwen/kappa-glm-5.3-flash-x-qwen4.json",
+      "source_batch": "20261118-131428-qwen4-max-preview",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-qwen4-max-preview/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "deepseek-flash",
@@ -28,7 +38,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2618-deepseek/labels.batch1.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2618-deepseek/kappa-glm-5.3-flash-x-deepseek.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2618-deepseek/kappa-glm-5.3-flash-x-deepseek.json",
+      "source_batch": "20261118-131428-deepseek-flash",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-deepseek-flash/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "tokendance-mimo-v2.6-flash",
@@ -39,7 +59,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2619-mimo/labels.filled.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2619-mimo/kappa-glm-5.3-flash-x-mimo.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2619-mimo/kappa-glm-5.3-flash-x-mimo.json",
+      "source_batch": "20261118-131428-tokendance-mimo-v2.6-flash",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-tokendance-mimo-v2.6-flash/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "diandian-dots3-note-pre",
@@ -50,7 +80,17 @@
       "false_alarm_rate_pct": 9.09,
       "authority": "block",
       "labels_source": "recalib-2619-dots/labels.filled.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2619-dots/kappa-glm-5.3-flash-x-dots3.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2619-dots/kappa-glm-5.3-flash-x-dots3.json",
+      "source_batch": "20261118-131428-diandian-dots3-note-pre",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-diandian-dots3-note-pre/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "zhipu-glm-4.5-flash",
@@ -61,7 +101,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2619-glm45/labels.filled.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2619-glm45/kappa-glm-5.3-flash-x-glm45.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2619-glm45/kappa-glm-5.3-flash-x-glm45.json",
+      "source_batch": "20261118-131428-zhipu-glm-4.5-flash",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-zhipu-glm-4.5-flash/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "tokendance-ling-3.1-flash",
@@ -72,7 +122,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2619-ling/labels.filled.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2619-ling/kappa-glm-5.3-flash-x-ling.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2619-ling/kappa-glm-5.3-flash-x-ling.json",
+      "source_batch": "20261118-131428-tokendance-ling-3.1-flash",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-tokendance-ling-3.1-flash/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "tokendance-spark-x2.5-1.7b",
@@ -83,7 +143,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2619-spark17/labels.filled.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2619-spark17/kappa-glm-5.3-flash-x-spark17.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2619-spark17/kappa-glm-5.3-flash-x-spark17.json",
+      "source_batch": "20261118-131428-tokendance-spark-x2.5-1.7b",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-tokendance-spark-x2.5-1.7b/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "tokendance-step-3.5-flash",
@@ -94,7 +164,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2619-step/labels.filled.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2619-step/kappa-glm-5.3-flash-x-step.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2619-step/kappa-glm-5.3-flash-x-step.json",
+      "source_batch": "20261118-131428-tokendance-step-3.5-flash",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "66b004d",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261118-131428-tokendance-step-3.5-flash/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "qwen3.8-flash",
@@ -105,7 +185,17 @@
       "false_alarm_rate_pct": 0.0,
       "authority": "block",
       "labels_source": "recalib-2624-qwen38/labels.filled.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2624-qwen38/kappa-glm-5.3-flash-x-qwen38.json"
+      "detail_file": "docs/c02-judge-calibration/recalib-2624-qwen38/kappa-glm-5.3-flash-x-qwen38.json",
+      "source_batch": "t32p3-w1-1123-2335",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "9c5d08906f853382206572df4f40fa3fbc7a3bf920e4d9aba58fa87e60c8df73",
+      "source_git_sha": "e8b2d8b",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/t32p3-w1-1123-2335/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     },
     {
       "sut_model": "tokendance-spark-x2.5-4b",
@@ -117,7 +207,17 @@
       "authority": "block",
       "labels_source": "recalib-2625-spark4b/labels.filled.jsonl",
       "detail_file": "docs/c02-judge-calibration/recalib-2625-spark4b/kappa-glm-5.3-flash-x-spark4b.json",
-      "note": "双口径均为 κ=1.0：权威口径剔 3 条环境类后 37/37（Wilson 90.59~100）；全样本 40/40 见 kappa-glm-5.3-flash-x-spark4b-full40.json（91.24~100）。spark-4b 跑批须显式传 --judge-kappa 1.0，不回写历史批次"
+      "note": "双口径均为 κ=1.0：权威口径剔 3 条环境类后 37/37（Wilson 90.59~100）；全样本 40/40 见 kappa-glm-5.3-flash-x-spark4b-full40.json（91.24~100）。spark-4b 跑批须显式传 --judge-kappa 1.0，不回写历史批次",
+      "source_batch": "20261121-0147-tokendance-spark-x2.5-4b",
+      "dataset_epoch": "deff7501007cff61",
+      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+      "source_git_sha": "15a8bac",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/20261121-0147-tokendance-spark-x2.5-4b/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
     }
   ],
   "unverified_models": [],
@@ -337,5 +437,12 @@
         ]
       }
     }
-  ]
+  ],
+  "epoch_binding": {
+    "bound_at": "2026-12-02",
+    "method": "逐条按 review-sheet.md 的「数据来源批次」回到 reports/runs/<batch>/summary.json，直接拷贝 dataset_epoch／dataset_hash／git_sha，不手填、不推断",
+    "why": "06 §24① 要求最终 κ 绑定判据指纹；此前十条记录只有 kappa 与日期，无法判断属哪一代，于是\"把切代前的 κ 抄进 models.json 换阻断权\"没有任何机器告警。绑定后 C06 的 κ 出处核对可精确判代。",
+    "criteria_fingerprint": "这十场测量发生在 2026-11-18／11-21／11-23，当时 summary.json 尚未记录判据指纹（该字段随 T51 重标预检才引入），故一律缺省，绝不回填推断值；审计因此只比代际。",
+    "result": "全部十条落在同一代 deff7501007cff61，早于 11-28 切代后的正式 core 代际 1bc13e1e1c8cc410 → 一律按跨代处理"
+  }
 }

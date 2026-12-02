@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from src.engine.gate import kappa_authority
-from src.engine.lineage import normalize_epoch
+from src.engine.lineage import dataset_epoch, normalize_epoch
 
 SCHEMA_VERSION = "1.0"
 SECRET_KEYS = ("api_key", "judge_api_key", "local_api_key")
@@ -228,6 +228,11 @@ def _calibration_record(records: list[dict], sut_name: str) -> dict | None:
     return None
 
 
+def _epoch_of(value: Any) -> str:
+    """把「代际」表达到最简形式：给完整 dataset_hash 也收敛成前 16 位，空值归一为空串。"""
+    return normalize_epoch(dataset_epoch(str(value or "").strip()))
+
+
 def _kappa_provenance_findings(sut_name: str, merged: dict, calibration: Any,
                                current_epoch: str | None, current_fingerprint: str | None,
                                subject: str, ref: str) -> list[dict]:
@@ -256,15 +261,17 @@ def _kappa_provenance_findings(sut_name: str, merged: dict, calibration: Any,
         findings.append(_finding("warning", "KAPPA_JUDGE_MISMATCH",
                                  "声明的 κ 出自另一裁判的标定，跨裁判引用无效", subject, [ref],
                                  evidence={"record_judge": calib_judge, "declared_judge": declared_judge}))
-    record_epoch = normalize_epoch(record.get("dataset_epoch"))
-    record_fp = str(record.get("criteria_fingerprint") or "").strip()
+    # 字段名对齐真实生产者：recalibrate_judge.py 写的是 source_dataset_sha256／judge_prompt_version，
+    # 只认自造字段名会把将来真正跑出来的 κ 误判成「未绑定」。任一侧给完整哈希时统一按前 16 位收敛。
+    record_epoch = _epoch_of(record.get("dataset_epoch") or record.get("source_dataset_sha256"))
+    record_fp = str(record.get("criteria_fingerprint") or record.get("judge_prompt_version") or "").strip()
     if not record_epoch and not record_fp:
         findings.append(_finding("warning", "KAPPA_CALIBRATION_UNBOUND",
                                  "标定记录未绑定判据代际或判据指纹，无法判断该 κ 是否仍适用当前数据集", subject, [ref],
                                  evidence={"record_kappa": record.get("kappa"), "n_paired": record.get("n_paired"),
                                            "calibrated_at": record.get("calibrated_at")}))
         return findings
-    cur_epoch = normalize_epoch(current_epoch)
+    cur_epoch = _epoch_of(current_epoch)
     if record_epoch and cur_epoch and record_epoch != cur_epoch:
         findings.append(_finding("warning", "KAPPA_STALE_EPOCH",
                                  "标定记录的判据代际与当前数据集不一致，该 κ 属切代前测量，须重新标定", subject, [ref],

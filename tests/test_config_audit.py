@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -380,3 +381,85 @@ def test_cli_missing_calibration_degrades_to_read_failed(tmp_path):
     assert report["state"]["coverage"]["kappa_calibration"] == "read_failed"
     assert not {f["code"] for f in report["findings"] if f["code"].startswith("KAPPA_CALIBRATION")}
     assert result.returncode == 0          # 无对照不等于有问题：退化为不核对，不判红
+
+
+# ---------- 仓库标定产物的代际绑定（把"旧 κ 能否复用"从口头纪律变成机器可查） ----------
+
+REPO = Path(__file__).resolve().parents[1]
+CALIB_PATH = REPO / "docs" / "c02-judge-calibration" / "calibration.json"
+EPOCH_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def repo_calibration():
+    return json.loads(CALIB_PATH.read_text(encoding="utf-8"))
+
+
+def test_repo_calibration_records_are_epoch_bound():
+    data = repo_calibration()
+    assert data["models"], "标定产物不应为空"
+    for record in data["models"]:
+        epoch = str(record.get("dataset_epoch") or "")
+        assert EPOCH_RE.match(epoch), f"{record.get('sut_model')} 的记录未绑定 16 位代际：{epoch!r}"
+        assert record.get("epoch_evidence"), f"{record.get('sut_model')} 的代际缺出处指针"
+
+
+def test_repo_calibration_binding_does_not_fabricate_criteria_fingerprint():
+    """判据指纹是 T51 才引入的，11 月的 run 里没有留痕——没留痕就不许回填。"""
+    for record in repo_calibration()["models"]:
+        if record.get("criteria_fingerprint"):
+            assert record.get("fingerprint_evidence"), \
+                f"{record.get('sut_model')} 声明了判据指纹却没给出处"
+
+
+def test_real_calibration_reports_stale_epoch_rather_than_unbound():
+    from src.engine.dataset import CORPUS_PATH, dataset_sha256
+    from src.engine.lineage import dataset_epoch
+
+    current = dataset_epoch(dataset_sha256(REPO / CORPUS_PATH))
+    data = repo_calibration()
+    bound = data["models"][0]["sut_model"]
+    entry = {"name": bound, "model": bound, "judge_model": data["judge_model"],
+             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 1.0}
+    findings = audit_matrix_payload({"models": [entry]}, "fixture.json", check_paths=False,
+                                    calibration=data, current_epoch=current)
+    codes = {f["code"] for f in findings if f["code"].startswith("KAPPA_")}
+    assert "KAPPA_CALIBRATION_UNBOUND" not in codes
+    if current != data["models"][0]["dataset_epoch"]:
+        assert "KAPPA_STALE_EPOCH" in codes
+
+
+def test_kappa_provenance_accepts_recalibrate_artifact_field_names():
+    """recalibrate_judge.py 写的是 source_dataset_sha256／judge_prompt_version，
+    审计若只认自造字段名，就会把将来真正跑出来的 κ 误判成"未绑定"。"""
+    entry = {"name": "sut", "model": "sut", "judge_model": "judge",
+             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 0.9}
+    artifact = {"judge_model": "judge", "models": [{
+        "sut_model": "sut", "kappa": 0.9,
+        "source_dataset_sha256": EPOCH_OLD + "0" * 48,
+        "judge_prompt_version": FP_CUR}]}
+    findings = audit_matrix_payload({"models": [entry]}, "fixture.json", check_paths=False,
+                                    calibration=artifact, current_epoch=EPOCH_OLD,
+                                    current_fingerprint=FP_CUR)
+    assert provenance_codes(findings) == set()
+
+
+def test_kappa_provenance_flags_stale_via_recalibrate_artifact_epoch():
+    entry = {"name": "sut", "model": "sut", "judge_model": "judge",
+             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 0.9}
+    artifact = {"judge_model": "judge", "models": [{
+        "sut_model": "sut", "kappa": 0.9, "source_dataset_sha256": EPOCH_OLD + "0" * 48}]}
+    findings = audit_matrix_payload({"models": [entry]}, "fixture.json", check_paths=False,
+                                    calibration=artifact, current_epoch=EPOCH_NEW)
+    assert "KAPPA_STALE_EPOCH" in provenance_codes(findings)
+    assert "KAPPA_CALIBRATION_UNBOUND" not in provenance_codes(findings)
+
+
+def test_kappa_provenance_accepts_full_hash_current_epoch_input():
+    """调用方可能直接传完整 dataset_hash，代际比较必须同样按前 16 位收敛。"""
+    entry = {"name": "sut", "model": "sut", "judge_model": "judge",
+             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 0.9}
+    artifact = {"judge_model": "judge", "models": [{"sut_model": "sut", "kappa": 0.9,
+                                                    "dataset_epoch": EPOCH_OLD}]}
+    findings = audit_matrix_payload({"models": [entry]}, "fixture.json", check_paths=False,
+                                    calibration=artifact, current_epoch=EPOCH_OLD + "0" * 48)
+    assert "KAPPA_STALE_EPOCH" not in provenance_codes(findings)
