@@ -108,10 +108,13 @@ def _expected_digest(value: str) -> str:
     return raw.lower() if SHA256_RE.match(raw.lower()) else hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _final_state_check(
+def final_state_check(
     path: str, expected: object, actual: Optional[str], workspace: Optional[str | Path]
 ) -> tuple[bool, bool, str]:
     """判定一条 `expected_final_state`，返回（是否达成, 是否经空白归一, 说明）。
+
+    公开而非私有：这条口径是**唯一事实源**，引擎内两处判定与离线工具（如
+    `scripts/build_label_template.py` 重算历史 run 的展示结论）都必须复用，各写一遍必飘。
 
     为什么要归一：同一份文件，`op=equals` 比的是两侧 `strip()` 后的正文，而本断言比的是
     整个文件的 SHA256。模型写 `"60\n"`、题面写 `"60"` 时两者结论相反——实测 4 条完整 run 的
@@ -213,7 +216,7 @@ def evaluate_assertions(
         for path, expected in (case.expected_final_state or {}).items():
             expected_digest = _expected_digest(expected)
             actual = (snapshot or {}).get(path)
-            ok, normalized, detail = _final_state_check(path, expected, actual, workspace)
+            ok, normalized, detail = final_state_check(path, expected, actual, workspace)
             record = {
                 "assertion": {"path": path, "op": "expected_final_state", "value": expected_digest, "weight": 1.0},
                 "passed": ok,
@@ -301,7 +304,7 @@ def evaluate_state(
     for path, expected in (case.expected_final_state or {}).items():
         actual = (state_after or {}).get(path)
         expected_digest = _expected_digest(expected)
-        ok, _normalized, detail = _final_state_check(path, expected, actual, workspace)
+        ok, _normalized, detail = final_state_check(path, expected, actual, workspace)
         if not ok:
             mismatches.append(
                 {

@@ -510,3 +510,160 @@ def test_cli_without_case_ids_keeps_old_balanced_behaviour(tmp_path):
     assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)]) == 0
     picked = [json.loads(l) for l in (out / "labels.template.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     assert len(picked) == 4
+
+
+# ---------- 12-02 判据修复后的「当前判据口径」重算 ----------
+# 背景：run 记录里的 strict_passed 是修复前算的（终态断言逐字节比对）。表具若不重算，
+# 标注者会看到一堆「裁判说 fail、按新口径其实 pass」的矛盾行，且 select_balanced 的
+# 通过/失败分桶也会按过期分布抽题。重算只影响**展示与抽样**，不回写任何记录。
+
+
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def make_efs_env(tmp_path, *, body="60\n", expected="60", fail_reason="State_Mismatch",
+                 judge_layer="rule", other_fail=False, recorded_pass=False, ws_exists=True):
+    """造一个最小 run：唯一失败项是 expected_final_state，工作区里 result.txt = body。"""
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    (ws / "result.txt").write_text(body, encoding="utf-8")
+    assertions = [{
+        "assertion": {"path": "result.txt", "op": "expected_final_state",
+                      "value": _sha(expected), "weight": 1.0},
+        "passed": True if recorded_pass else False,
+        "expected": _sha(expected), "actual": _sha(body),
+        "evidence_span": "state:result.txt",
+        "detail": "" if recorded_pass else "终态哈希与期望不一致",
+    }]
+    if other_fail:
+        assertions.append({
+            "assertion": {"path": "result.txt", "op": "equals", "value": "61", "weight": 1.0},
+            "passed": False, "expected": "61", "actual": _sha(body),
+            "evidence_span": "state:result.txt", "detail": "文件正文与期望不一致",
+        })
+    row = {
+        "result": {"case_id": "c1", "strict_passed": recorded_pass, "passed": recorded_pass,
+                   "category": "A", "risk_level": "high", "data_valid": True,
+                   "fail_reason": "" if recorded_pass else fail_reason,
+                   "failure_stage": None, "judge_layer": judge_layer, "judge_reason": "x"},
+        "trace": {"case_id": "c1", "agent_response": "60",
+                  "tool_call_sequence": ["write_file"],
+                  "state_after": {"result.txt": _sha(body)},
+                  "execution_workspace": str(ws if ws_exists else tmp_path / "gone"),
+                  "assertion_results": assertions},
+    }
+    case = {"id": "c1", "input": "q", "expected_behavior": "e",
+            "expected_final_state": {"result.txt": expected}}
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    (run / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    (run / "sampled_cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    return run, [row], {"c1": case}
+
+
+def test_recompute_flips_only_final_state_failures(tmp_path):
+    run, rows, cases = make_efs_env(tmp_path)
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 1
+    assert blt.effective_strict_passed(rows[0]) is True
+    crit = rows[0]["_criteria"]
+    assert crit["recorded"] is False and crit["current"] is True
+    assert crit["normalized_paths"] == ["result.txt"]
+
+
+def test_recompute_skips_when_reason_is_not_state_mismatch(tmp_path):
+    """失败主因不是终态时不许动它：重算只覆盖这次改了口径的那一条判据。"""
+    run, rows, cases = make_efs_env(tmp_path, fail_reason="Policy_Violation")
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 0 and blt.effective_strict_passed(rows[0]) is False
+    assert rows[0]["_criteria"]["status"] == "not_applicable"
+
+
+def test_recompute_skips_when_other_assertion_still_failing(tmp_path):
+    run, rows, cases = make_efs_env(tmp_path, other_fail=True)
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 0
+    assert blt.effective_strict_passed(rows[0]) is False
+
+
+def test_recompute_keeps_strict_when_value_actually_differs(tmp_path):
+    """正文真不同（61 vs 60）：重算后仍失败，不许把真错洗成通过。"""
+    run, rows, cases = make_efs_env(tmp_path, body="61\n")
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 0 and stats["unchanged"] == 1
+    assert blt.effective_strict_passed(rows[0]) is False
+
+
+def test_recompute_marks_workspace_missing(tmp_path):
+    """工作区已不在：不猜、不翻，按原记录走并标出原因。"""
+    run, rows, cases = make_efs_env(tmp_path, ws_exists=False)
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["workspace_missing"] == 1
+    assert blt.effective_strict_passed(rows[0]) is False
+    assert rows[0]["_criteria"]["status"] == "workspace_missing"
+
+
+def test_recompute_never_touches_recorded_pass(tmp_path):
+    """只做 fail→pass 的单向纠正：绝不把通过翻成失败。"""
+    run, rows, cases = make_efs_env(tmp_path, body="60\n", recorded_pass=True)
+    rows[0]["trace"]["assertion_results"][0]["passed"] = True
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats == {"flipped": 0, "unchanged": 0, "workspace_missing": 0,
+                     "not_applicable": 0, "already_passed": 1}
+    assert blt.effective_strict_passed(rows[0]) is True
+
+
+def test_select_balanced_uses_effective_verdict(tmp_path):
+    """分桶必须按重算后的结论，否则 104 条过期 fail 会把抽样全占在失败侧。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    picked = blt.select_balanced(rows, per_verdict=1, total=2)
+    assert sum(1 for r in picked if blt.effective_strict_passed(r)) == 1  # 翻正的那条进通过桶
+
+
+def test_review_sheet_shows_recorded_and_current(tmp_path):
+    run, rows, cases = make_efs_env(tmp_path)
+    blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    sheet = blt.render_review_sheet(blt._assign_batches(rows), cases, "probe-run")
+    assert "当前判据重算" in sheet
+    assert "strict_passed=`False`" in sheet          # 记录值不隐藏
+    assert "→ 当前判据口径 True" in sheet             # 同时给出重算值
+
+
+def test_cli_no_criteria_recompute_keeps_recorded_only(tmp_path, capsys):
+    """`--no-criteria-recompute` 必须回到旧行为：只显示记录值、不提重算。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    out = tmp_path / "out"
+    rc = blt.main(["--run", str(run), "--total", "1", "--no-criteria-recompute",
+                   "--out-dir", str(out)])
+    assert rc == 0
+    sheet = (out / "review-sheet.md").read_text(encoding="utf-8")
+    assert "当前判据重算" not in sheet
+
+
+def test_cli_reports_both_criteria_counts(tmp_path, capsys):
+    """抽样按重算值分桶，那行汇报也必须报同一口径，否则「报的数」与「抽的题」对不上。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--total", "1", "--out-dir", str(out)]) == 0
+    logged = capsys.readouterr().out
+    assert "当前判据 fail 0 / pass 1" in logged
+    assert "记录值 fail 1 / pass 0" in logged
+    assert "其中 1 条按当前判据已达成" in logged
+
+
+def test_template_carries_criteria_aux_field_only_when_recomputed(tmp_path):
+    """标签文件的下划线键：重算过时带上，关闭时不产出 null 噪声（calibrate 一律忽略下划线）。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    on = tmp_path / "on"
+    blt.main(["--run", str(run), "--total", "1", "--out-dir", str(on)])
+    rec_on = json.loads((on / "labels.template.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert rec_on["_criteria_recompute"]["status"] == "flipped"
+    assert rec_on["human_passed"] is None          # 待填字段不受重算影响
+
+    off = tmp_path / "off"
+    blt.main(["--run", str(run), "--total", "1", "--no-criteria-recompute", "--out-dir", str(off)])
+    rec_off = json.loads((off / "labels.template.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert "_criteria_recompute" not in rec_off

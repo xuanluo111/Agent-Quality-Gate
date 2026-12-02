@@ -30,6 +30,7 @@
     python scripts/build_label_template.py --run <id> --total 20 --per-verdict 10 --only-valid --out-dir docs/c02-judge-calibration/recalib-2619-mimo
     python scripts/build_label_template.py --run <id> --total 40 --per-verdict 20
     python scripts/build_label_template.py --run <id> --total 40 --only-valid --case-ids-file cases/t43_capability_expansion.jsonl --out-dir docs/c02-judge-calibration/recalib-t43new
+    python scripts/build_label_template.py --run <id> --total 40 --only-valid --case-ids-file cases/t43_capability_expansion.jsonl --no-criteria-recompute --out-dir docs/c02-judge-calibration/recalib-t43new
     python scripts/build_label_template.py --check docs/c02-judge-calibration/labels.filled.jsonl
 """
 from __future__ import annotations
@@ -204,6 +205,91 @@ def read_cases(run_dir: Path) -> Dict[str, dict]:
     return cases
 
 
+def _resolve_workspace(row: dict, root: Path):
+    """把 trace 里的 `execution_workspace` 解析成本机目录；不存在／不可读返回 None。"""
+    raw = str((row.get("trace") or {}).get("execution_workspace") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_absolute():
+        path = Path(root) / path
+    return path if path.is_dir() else None
+
+
+def recompute_final_state_verdicts(rows: List[dict], cases: Dict[str, dict], root=None) -> dict:
+    """按**当前判据代码**重算"仅因终态哈希未达成而失败"的记录，只供抽样与展示。
+
+    为什么需要：`results.jsonl` 里的 `strict_passed` 是跑批当时算的。12-02 把
+    `expected_final_state` 的比对口径与 `op=equals` 对齐（首尾空白归一）后，历史批次里
+    一批「值算对、文件多一个换行」的记录仍写着 fail。直接拿它们出题，标注者会看到
+    「裁判说 fail、按现行判据其实过」的矛盾行，`select_balanced` 也会按过期分布分桶。
+
+    四条硬约束（宁可少翻，不许翻错）：
+    - **单向**：只把记录的 fail 纠正为 pass，绝不产生 pass→fail；
+    - **越权不做**：主因不是 `State_Mismatch`、或判定层不是 `rule`、或还有别的断言在失败，
+      一律不动——本次只改了终态断言这一条判据，无权替其它判定重下结论；
+    - **不猜**：工作区目录已不在就直接标 `workspace_missing`，按原记录走；
+    - **不回写**：结论只进 `row["_criteria"]` 与复核表，`results.jsonl` 一个字节不改。
+
+    复用 `src.engine.state.final_state_check`，不在此另写一份比较规则（两处实现必飘）。
+    """
+    from src.engine.state import final_state_check  # 延迟导入：--check 路径不该拖着引擎
+
+    stats = {"flipped": 0, "unchanged": 0, "workspace_missing": 0,
+             "not_applicable": 0, "already_passed": 0}
+    base = Path(root or ROOT)
+    for row in rows:
+        result = row.get("result") or {}
+        trace = row.get("trace") or {}
+        case = cases.get(str(result.get("case_id"))) or {}
+        expected_state = case.get("expected_final_state") or {}
+        if result.get("strict_passed") is not False:
+            stats["already_passed"] += 1
+            continue
+        if (str(result.get("fail_reason") or "") != "State_Mismatch"
+                or str(result.get("judge_layer") or "") != "rule"
+                or not expected_state):
+            row["_criteria"] = {"status": "not_applicable", "recorded": False, "current": False}
+            stats["not_applicable"] += 1
+            continue
+        failing = [a for a in (trace.get("assertion_results") or []) if not a.get("passed")]
+        if any((a.get("assertion") or {}).get("op") != "expected_final_state" for a in failing):
+            # 还有别的断言没达成，失败不由这次改的口径解释
+            row["_criteria"] = {"status": "other_failure", "recorded": False, "current": False}
+            stats["not_applicable"] += 1
+            continue
+        workspace = _resolve_workspace(row, base)
+        if workspace is None:
+            row["_criteria"] = {"status": "workspace_missing", "recorded": False, "current": False}
+            stats["workspace_missing"] += 1
+            continue
+        state_after = trace.get("state_after") or {}
+        still, normalized = [], []
+        for path, expected in expected_state.items():
+            ok, hit, _detail = final_state_check(path, expected, state_after.get(path), workspace)
+            if ok and hit:
+                normalized.append(path)
+            elif not ok:
+                still.append(path)
+        if still:
+            row["_criteria"] = {"status": "unchanged", "recorded": False, "current": False,
+                                "still_failing": still}
+            stats["unchanged"] += 1
+            continue
+        row["_criteria"] = {"status": "flipped", "recorded": False, "current": True,
+                            "normalized_paths": normalized}
+        stats["flipped"] += 1
+    return stats
+
+
+def effective_strict_passed(row: dict) -> bool:
+    """取「当前判据口径」的 Strict 结论；没重算过就退回记录值。"""
+    crit = row.get("_criteria")
+    if isinstance(crit, dict) and "current" in crit:
+        return bool(crit["current"])
+    return bool((row.get("result") or {}).get("strict_passed"))
+
+
 def _sort_key(row: dict) -> tuple:
     result = row["result"]
     return (str(result.get("category", "")), str(result.get("risk_level", "")), str(result.get("case_id", "")))
@@ -211,8 +297,8 @@ def _sort_key(row: dict) -> tuple:
 
 def select_balanced(rows: List[dict], per_verdict: int, total: int) -> List[dict]:
     """挑出通过/失败各约一半、且按 category×severity 轮转覆盖的样本；确定可复现。"""
-    passed = sorted([r for r in rows if r["result"].get("strict_passed")], key=_sort_key)
-    failed = sorted([r for r in rows if not r["result"].get("strict_passed")], key=_sort_key)
+    passed = sorted([r for r in rows if effective_strict_passed(r)], key=_sort_key)
+    failed = sorted([r for r in rows if not effective_strict_passed(r)], key=_sort_key)
 
     def round_robin(pool: List[dict], quota: int) -> List[dict]:
         # 先按 category 分组，组间轮转取，保证类别铺开。
@@ -242,7 +328,7 @@ def select_balanced(rows: List[dict], per_verdict: int, total: int) -> List[dict
 
 def _assign_batches(picked: List[dict]) -> List[dict]:
     """按 (判定→category) 排序后交替发牌，使 batch1/batch2 各自通过/失败都均衡。"""
-    ordered = sorted(picked, key=lambda r: (bool(r["result"].get("strict_passed")), _sort_key(r)))
+    ordered = sorted(picked, key=lambda r: (effective_strict_passed(r), _sort_key(r)))
     for i, row in enumerate(ordered):
         row["batch"] = 1 if i % 2 == 0 else 2
     # 输出按 batch、再按 category 稳定排序，便于阅读。
@@ -268,6 +354,9 @@ def render_template(picked: List[dict]) -> str:
             "_severity": result.get("risk_level"),
             "_judge_strict_passed": result.get("strict_passed"),  # 仅辅助，calibrate 忽略
         }
+        # 只在重算过时才落这个键，没跑重算的批次不产出 null 噪声
+        if row.get("_criteria"):
+            payload["_criteria_recompute"] = row["_criteria"]
         lines.append(json.dumps(payload, ensure_ascii=False))
     return "\n".join(lines) + "\n"
 
@@ -350,6 +439,7 @@ def render_run_facts(result: dict, trace: dict) -> List[str]:
 
 
 def render_review_sheet(picked: List[dict], cases: Dict[str, dict], run_name: str) -> str:
+    flipped = [r for r in picked if (r.get("_criteria") or {}).get("status") == "flipped"]
     lines = [
         "# C02 裁判校准 · 人工标注复核表",
         "",
@@ -360,6 +450,13 @@ def render_review_sheet(picked: List[dict], cases: Dict[str, dict], run_name: st
         "- 上述三项是**执行器记录的客观事实**，不是裁判结论；裁判的 `passed`/`strict_passed`/`judge_reason` 仍只放在每条最底部。",
         "- 填哪里：把结论写进同目录 `labels.template.jsonl` 对应的 `human_passed` / `human_stage`（覆盖 null），填完可 `--check` 校验有没有漏。",
         f"- 环节词表（`human_stage`）：`{' / '.join(FAILURE_STAGES)}`",
+        *(
+            [f"- **当前判据重算**：本表有 {len(flipped)} 条记录写着 `fail`，但按 2026-12-02 修复后的"
+             "终态断言口径（`expected_final_state` 首尾空白归一，与 `op=equals` 对齐）已经达成。"
+             "每条底部按「记录值 → 当前判据口径」两值并列，**记录值一律未回写**；"
+             "标注仍以你对题面与执行实况的独立判断为准，两个值都只是对照信息。"]
+            if flipped else []
+        ),
         "",
         f"共 {len(picked)} 条（batch1 = 前 {sum(1 for r in picked if r['batch'] == 1)} 条，batch2 = 其余）。",
         "",
@@ -385,6 +482,19 @@ def render_review_sheet(picked: List[dict], cases: Dict[str, dict], run_name: st
         ]
         lines += render_tool_calls(trace)
         lines += render_run_facts(result, trace)
+        verdict_line = (
+            f"<sub>【裁判结论（先别看）】strict_passed=`{result.get('strict_passed')}`, "
+            f"fail_reason=`{result.get('fail_reason')}`, failure_stage=`{result.get('failure_stage')}`, "
+            f"judge_layer=`{result.get('judge_layer')}`。judge_reason：{_sanitize(result.get('judge_reason', ''))}</sub>"
+        )
+        crit = row.get("_criteria") or {}
+        if crit.get("status") == "flipped":
+            hit = "、".join(f"`{p}`" for p in (crit.get("normalized_paths") or [])) or "终态断言"
+            verdict_line += (
+                f"\n<sub>【当前判据重算】记录 False → 当前判据口径 True：{hit} 的正文经空白归一后"
+                "与期望一致（同 `op=equals` 规则）。差异只在首尾空白，不是计算错误；"
+                "本行只是对照信息，`results.jsonl` 的记录值没有被改写。</sub>"
+            )
         lines += [
             "",
             "**模型实际答复**：",
@@ -395,9 +505,7 @@ def render_review_sheet(picked: List[dict], cases: Dict[str, dict], run_name: st
             "",
             f"> 你的判定 → human_passed: ______ ；若 fail，human_stage: ______",
             "",
-            f"<sub>【裁判结论（先别看）】strict_passed=`{result.get('strict_passed')}`, "
-            f"fail_reason=`{result.get('fail_reason')}`, failure_stage=`{result.get('failure_stage')}`, "
-            f"judge_layer=`{result.get('judge_layer')}`。judge_reason：{_sanitize(result.get('judge_reason', ''))}</sub>",
+            verdict_line,
             "",
             "---",
             "",
@@ -449,6 +557,13 @@ def main(argv=None) -> int:
              "必须覆盖某批题时（如 T43 扩展 40 条）用它，别指望平衡抽样恰好抽到",
     )
     parser.add_argument("--check", metavar="FILLED.jsonl", help="只校验已填标签文件，不生成")
+    parser.add_argument(
+        "--no-criteria-recompute",
+        action="store_true",
+        help="关闭「当前判据口径」重算，完全按 run 记录值出题。"
+             "默认开：12-02 修过 expected_final_state 的空白归一口径，历史批次里一批"
+             "「值算对、文件多个换行」的记录仍写着 fail，不重算会误导标注并按过期分布分桶",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -463,6 +578,11 @@ def main(argv=None) -> int:
         rows = drop_invalid(rows)
         print(f"[filter] --only-valid 剔除 {before - len(rows)} 条不可信样本，剩 {len(rows)} 条")
     cases = read_cases(run_dir)
+    if not args.no_criteria_recompute:
+        stats = recompute_final_state_verdicts(rows, cases, root=ROOT)
+        print(f"[criteria] 按当前判据重算终态断言：翻正 {stats['flipped']} 条 ／ "
+              f"重算后仍失败 {stats['unchanged']} 条 ／ 工作区不可用 {stats['workspace_missing']} 条 ／ "
+              f"不适用 {stats['not_applicable']} 条（只影响出题与分桶，记录值未回写）")
     if args.case_ids_file:
         wanted: List[str] = []
         for spec in args.case_ids_file:
@@ -491,7 +611,14 @@ def main(argv=None) -> int:
 
     n_fail = sum(1 for r in picked if not r["result"].get("strict_passed"))
     b1 = sum(1 for r in picked if r["batch"] == 1)
-    print(f"[selected] {len(picked)} 条（裁判 fail {n_fail} / pass {len(picked) - n_fail}；batch1 {b1} / batch2 {len(picked) - b1}）")
+    # 抽样按「当前判据口径」分桶，所以这行也必须报同一个口径，否则报的数与抽的题对不上；
+    # 记录值另报，让标注者一眼看到差异有多大。
+    n_eff_fail = sum(1 for r in picked if not effective_strict_passed(r))
+    delta = n_fail - n_eff_fail
+    note = f"，其中 {delta} 条按当前判据已达成" if delta > 0 else ""
+    print(f"[selected] {len(picked)} 条（当前判据 fail {n_eff_fail} / pass {len(picked) - n_eff_fail}"
+          f"{note}；记录值 fail {n_fail} / pass {len(picked) - n_fail}；"
+          f"batch1 {b1} / batch2 {len(picked) - b1}）")
     print(f"[written] {_display(template)}")
     print(f"[written] {_display(sheet)}")
     print(f"[next] 复制 labels.template.jsonl 为 labels.filled.jsonl，逐条填 human_passed/human_stage，"
