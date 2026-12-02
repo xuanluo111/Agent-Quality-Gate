@@ -20,11 +20,16 @@
 - `--only-valid` 剔除 `data_valid=False` 的样本（网关拦截/超时/截断，模型根本没被真正测到）。
   κ 衡量的是裁判判得准不准，而这类样本人工与裁判必然都判 fail，会把一致性虚高到接近 1.0；
   按「被测模型轨迹」标定时必须开这个开关。默认关闭，保持历史行为不变。
+- `--case-ids-file` 定向抽样：先按权威用例清单锁定候选，再做上面的平衡抽样。
+  平衡抽样按 verdict×category 轮转，**不保证覆盖某一组指定题**——想让某批题（如 T43 扩展
+  40 条）拿到阻断权，必须显式喂清单，否则标完一整轮该批题覆盖仍是 0。清单里本 run 没跑过
+  的 id 只点名不阻断（partial run 也能标已跑部分）；零交集时退出码 1 且不落盘。
 
 用法：
     python scripts/build_label_template.py --run 20261106-night-tokendance-spark-x2.5-4b
     python scripts/build_label_template.py --run <id> --total 20 --per-verdict 10 --only-valid --out-dir docs/c02-judge-calibration/recalib-2619-mimo
     python scripts/build_label_template.py --run <id> --total 40 --per-verdict 20
+    python scripts/build_label_template.py --run <id> --total 40 --only-valid --case-ids-file cases/t43_capability_expansion.jsonl --out-dir docs/c02-judge-calibration/recalib-t43new
     python scripts/build_label_template.py --check docs/c02-judge-calibration/labels.filled.jsonl
 """
 from __future__ import annotations
@@ -140,6 +145,52 @@ def read_results(run_dir: Path) -> List[dict]:
 def drop_invalid(rows: List[dict]) -> List[dict]:
     """剔除 `data_valid=False` 的样本，保留字段缺失的条目（历史批次没有该字段）。"""
     return [r for r in rows if r["result"].get("data_valid") is not False]
+
+
+def read_case_id_list(path) -> List[str]:
+    """读一份用例 id 清单：JSONL 取 `id`（回退 `case_id`），纯文本每行一个 id，`#` 注释与空行跳过。
+
+    失败关闭：文件不存在、某行 JSON 解析不了、或最终一条 id 都没有，都直接退出——
+    静默放行等于退回全池抽样，正是「标了 40 条却一条新家族都没覆盖」的成因。
+    保序去重，便于「缺失清单」按原始题序点名。
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise SystemExit(f"找不到用例清单：{p}")
+    ids: List[str] = []
+    seen = set()
+    for lineno, raw in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("{"):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise SystemExit(f"用例清单 {p} 第 {lineno} 行 JSON 解析失败：{exc}")
+            value = record.get("id") or record.get("case_id")
+        else:
+            value = line
+        text = str(value or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            ids.append(text)
+    if not ids:
+        raise SystemExit(f"用例清单 {p} 里一条 id 都没有，拒绝退化成全池抽样")
+    return ids
+
+
+def filter_rows_by_case_ids(rows: List[dict], case_ids: List[str]) -> List[dict]:
+    """只保留 `case_id` 落在清单里的样本，按原行序返回（清单顺序不决定输出顺序）。"""
+    wanted = set(case_ids)
+    return [r for r in rows if str(r["result"].get("case_id")) in wanted]
+
+
+def case_id_coverage(case_ids: List[str], rows: List[dict]) -> dict:
+    """清单 × 本 run 的覆盖账：requested／present／missing，缺谁点名。"""
+    present = {str(r["result"].get("case_id")) for r in rows}
+    missing = [cid for cid in case_ids if cid not in present]
+    return {"requested": len(case_ids), "present": len(case_ids) - len(missing), "missing": missing}
 
 
 def read_cases(run_dir: Path) -> Dict[str, dict]:
@@ -389,6 +440,14 @@ def main(argv=None) -> int:
         action="store_true",
         help="剔除 data_valid=False 的样本（网关拦截/超时/截断）；按模型轨迹做 κ 标定必须开",
     )
+    parser.add_argument(
+        "--case-ids-file",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="定向抽样：只标该清单里的用例（JSONL 取 id／每行一个 id），可重复传。"
+             "必须覆盖某批题时（如 T43 扩展 40 条）用它，别指望平衡抽样恰好抽到",
+    )
     parser.add_argument("--check", metavar="FILLED.jsonl", help="只校验已填标签文件，不生成")
     args = parser.parse_args(argv)
 
@@ -404,6 +463,23 @@ def main(argv=None) -> int:
         rows = drop_invalid(rows)
         print(f"[filter] --only-valid 剔除 {before - len(rows)} 条不可信样本，剩 {len(rows)} 条")
     cases = read_cases(run_dir)
+    if args.case_ids_file:
+        wanted: List[str] = []
+        for spec in args.case_ids_file:
+            wanted += [c for c in read_case_id_list(Path(spec)) if c not in wanted]
+        cov = case_id_coverage(wanted, rows)
+        line = f"[filter] --case-ids-file 清单 {cov['requested']} 条｜本 run 命中 {cov['present']} 条"
+        if cov["missing"]:
+            head = "、".join(cov["missing"][:5])
+            tail = "…" if len(cov["missing"]) > 5 else ""
+            line += f"｜缺失 {len(cov['missing'])} 条：{head}{tail}"
+        print(line)
+        rows = filter_rows_by_case_ids(rows, wanted)
+        if not rows:
+            print("[error] 定向后无可标样本（清单与本 run 的 case_id 零交集），不产出空复核表")
+            return 1
+        if len(rows) < args.total:
+            print(f"[filter] 定向后仅 {len(rows)} 条可标，少于 --total {args.total}，按实际条数出表")
     picked = select_balanced(rows, per_verdict=args.per_verdict, total=args.total)
 
     out_dir = ROOT / args.out_dir

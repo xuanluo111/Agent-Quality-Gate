@@ -65,6 +65,7 @@ BILINGUAL_FACT_PAIRS = (
     ("C07 约束文件自身进审计", "C07 constraint-file integrity audit"),
     ("C12 证据锚点钉版本", "C12 evidence anchor pinning"),
     ("C17 用例谱系记录", "C17 case-lineage recording"),
+    ("平衡抽样／定向抽样", "balanced sampling / targeted sampling by case-id list"),
     ("配置 State 与适用条件", "configuration State and applicability"),
     ("T37 专业评测报告与完整 M2", "T37 professional evaluation report and full M2"),
     ("MCP 工具描述层", "MCP tool-description layer"),

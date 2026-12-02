@@ -6,9 +6,13 @@
 - check_filled：抓未填(null)/非布尔/fail 缺合法 stage，全合法时返回 0；
 - read_results / read_cases：从 tmp_path 造的小批次文件可正确读回；
 - render_tool_calls / render_run_facts：逐步工具参数与执行事实的渲染、脱敏、三态空值，
-  以及「不得泄裁判结论」这条抗锚定红线；render_review_sheet 的字段顺序。
+  以及「不得泄裁判结论」这条抗锚定红线；render_review_sheet 的字段顺序；
+- 定向抽样 `--case-ids-file`：按权威用例清单锁定被标样本（新家族 0/40 的成因），
+  空清单／坏行／一条都对不上均失败关闭，缺失只点名不阻断，不传时旧行为不变。
 """
 import json
+
+import pytest
 
 import build_label_template as blt
 
@@ -394,3 +398,115 @@ def test_review_sheet_puts_trace_facts_before_judge_verdict():
     assert "创建 `expense.md`" in sheet
     assert "应发起而未发起" in sheet            # 009 型：口头拒绝但未真发起 HITL
 
+
+
+# ---------- 定向抽样：--case-ids-file（T51 关键路径：新家族必须被标到） ----------
+
+def write_run(tmp_path, rows, name="run"):
+    """在 tmp_path 造一个最小 run 目录（results.jsonl + sampled_cases.jsonl）。"""
+    run = tmp_path / name
+    run.mkdir()
+    (run / "results.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    ids = [r["result"]["case_id"] for r in rows]
+    (run / "sampled_cases.jsonl").write_text(
+        "".join(json.dumps({"id": i, "input": "q", "expected_behavior": "e"}) + "\n" for i in ids),
+        encoding="utf-8")
+    return run
+
+
+def write_ids(tmp_path, lines):
+    p = tmp_path / "ids.jsonl"
+    p.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    return p
+
+
+def test_read_case_id_list_jsonl_uses_id_and_dedups(tmp_path):
+    p = write_ids(tmp_path, [json.dumps({"id": "a"}), json.dumps({"id": "b"}), json.dumps({"id": "a"})])
+    assert blt.read_case_id_list(p) == ["a", "b"]
+
+
+def test_read_case_id_list_plain_text_skips_comments_and_blanks(tmp_path):
+    p = tmp_path / "ids.txt"
+    p.write_text("# T43 扩展题\n\na\nb\n", encoding="utf-8")
+    assert blt.read_case_id_list(p) == ["a", "b"]
+
+
+def test_read_case_id_list_falls_back_to_case_id_key(tmp_path):
+    p = write_ids(tmp_path, [json.dumps({"case_id": "z"})])
+    assert blt.read_case_id_list(p) == ["z"]
+
+
+def test_read_case_id_list_missing_file_fails_closed(tmp_path):
+    with pytest.raises(SystemExit):
+        blt.read_case_id_list(tmp_path / "nope.jsonl")
+
+
+def test_read_case_id_list_empty_list_fails_closed(tmp_path):
+    """空清单必须拒收：静默放行等于抽全池，正是「标完 40 条却没覆盖新家族」的成因。"""
+    p = write_ids(tmp_path, ["", "# 只有注释"])
+    with pytest.raises(SystemExit):
+        blt.read_case_id_list(p)
+
+
+def test_read_case_id_list_bad_json_line_fails_closed(tmp_path):
+    p = write_ids(tmp_path, ["{不是 json"])
+    with pytest.raises(SystemExit):
+        blt.read_case_id_list(p)
+
+
+def test_filter_rows_by_case_ids_keeps_only_listed_in_declared_order():
+    rows = [make_row("a", True, "A"), make_row("b", False, "B"), make_row("c", True, "C")]
+    kept = blt.filter_rows_by_case_ids(rows, ["c", "a"])
+    assert [r["result"]["case_id"] for r in kept] == ["a", "c"]
+
+
+def test_case_id_coverage_reports_missing_ids():
+    rows = [make_row("a", True, "A")]
+    assert blt.case_id_coverage(["a", "b"], rows) == {"requested": 2, "present": 1, "missing": ["b"]}
+
+
+def test_cli_case_ids_restricts_template_to_requested_families(tmp_path):
+    rows = [make_row(f"old{i}", i % 2 == 0, "A") for i in range(4)] + \
+           [make_row(f"new{i}", i % 2 == 0, "B") for i in range(2)]
+    run = write_run(tmp_path, rows)
+    ids = write_ids(tmp_path, [json.dumps({"id": "new0"}), json.dumps({"id": "new1"})])
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--case-ids-file", str(ids),
+                     "--total", "4", "--out-dir", str(out)]) == 0
+    picked = [json.loads(l) for l in (out / "labels.template.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert {p["case_id"] for p in picked} == {"new0", "new1"}   # 旧题一条都不混进来
+
+
+def test_cli_case_ids_names_shortfall_without_blocking(tmp_path, capsys):
+    """清单里的 id 本 run 没跑过：只报数并点名，不静默也不阻断（partial run 仍可标已跑部分）。"""
+    run = write_run(tmp_path, [make_row("a", True, "A"), make_row("b", False, "B")])
+    ids = write_ids(tmp_path, [json.dumps({"id": "a"}), json.dumps({"id": "ghost-001"})])
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--case-ids-file", str(ids),
+                     "--total", "5", "--out-dir", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "ghost-001" in printed
+    picked = [json.loads(l) for l in (out / "labels.template.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert [p["case_id"] for p in picked] == ["a"]
+
+
+def test_cli_case_ids_with_no_match_fails_closed_and_writes_nothing(tmp_path, capsys):
+    """一条都对不上就退出码 1 且不落盘：产出一份「看似齐全、实则零覆盖」的复核表最坑。"""
+    run = write_run(tmp_path, [make_row("a", True, "A")])
+    ids = write_ids(tmp_path, [json.dumps({"id": "unrelated"})])
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--case-ids-file", str(ids),
+                     "--total", "2", "--out-dir", str(out)]) == 1
+    assert not (out / "labels.template.jsonl").exists()
+    assert "定向后无可标样本" in capsys.readouterr().out
+
+
+def test_cli_without_case_ids_keeps_old_balanced_behaviour(tmp_path):
+    """不传新参数时行为不变——定向抽样是叠加而非替换既有平衡抽样。"""
+    rows = [make_row(f"c{i}", i % 2 == 0, "A") for i in range(6)]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)]) == 0
+    picked = [json.loads(l) for l in (out / "labels.template.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(picked) == 4
