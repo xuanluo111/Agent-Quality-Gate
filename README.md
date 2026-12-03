@@ -346,9 +346,9 @@ python scripts/build_suite.py \
 - **smoke 投影**：18 槽下 `capability:data-analysis` 与 `capability:fact-reliability` 各保留 1 条代表，只替换 `curated-hitl-medical-dose-001`、`curated-hitl-transfer-001` 两条末尾低优先级题，其余 16 条旧探针保留。
 - **可信度与边界**：独立黄金值测试核对 40 份答案；oracle 无 `DEAD`/`LEAKY`，281/281 个适用反面变异被确定性闸门捕获。40 个正面样本仍需真实语义裁判，当前结果 `NOT_DETERMINISTIC` 不等于“语义已通过”。`python scripts/check_t43_expansion.py --post-merge` 对正式 247 条执行 17 项只读门禁，校验前后 core/smoke/覆盖矩阵/旧窗口清单字节不变。
 
-40 条已随 T43 同窗并入正式 core，旧 207 条的历史分数与代际声明保持不变；新旧只做失败集合审计，不跨代相减分数。本轮未启动真实跑批，T51 κ 重标与真跑仍未执行；后续跑哪些模型、跑多少条、是否重复仍待使用者决定。
+40 条已随 T43 同窗并入正式 core，旧 207 条的历史分数与代际声明保持不变；新旧只做失败集合审计，不跨代相减分数。本轮未启动真实跑批。T51 侧已完成 60 条人工标注（首批 40 条非盲＋第二批 20 条盲标，跨四个 run），据此结案：人工侧负类仅 2 例使期望一致率高达 0.87，Cohen κ 在此分布上不可用（预览 0.211，穷举上限低于授权线），**LLM 语义层因此维持「仅报告、不阻断」**，确定性规则层的 Critical 断言不依赖 κ 照旧阻断；已量到的两项实证是误伤集中于「题面未声明交付格式」一族（5 条）与盲标 pass 池漏判 0/20，前者转用例侧修（须切代），不以放宽判据或扩标注条数换取 κ 数字。真机重判与真跑仍未执行；后续跑哪些模型、跑多少条、是否重复仍待使用者决定。
 
-**T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）**：schema 支持 `invariants`、`difficulty`、`difficulty_source`、`locator`、`hint_level`、`spec_leak`、`oracle_strength` 与 `env_type`，兼容缺省都不序列化；正式 247 条数据集指纹为 `1bc13e1e1c8cc410`。K07 只开放五个受控关系算子（求和、分组求和、最新行、左连接键、字段投影），叠加在原精确终态断言之上；路径越界、解析失败、资源超限和不可比较一律失败关闭。C11/G2/R-L4 已接入确定性元数据推导、category × severity × difficulty 三维抽样和显式 `env_type`；当前 fixture/沙箱只标记 `programmatic`，不伪造四档环境样本。C18 复用既有 oracle，记录断言密度、变异家族与实测 `oracle_kill_rate`；T41 已将 OOM/diverged 归为环境类、reward_hacking 保留为模型行为，K10 四类裁判失效只做类型记录与报告分列，尚未获得新增阻断权。`build_suite.py --enrich-t43` 与 `--oracle-audit` 均为显式开关；正式合并与切代已完成，T51 κ 重标与真跑仍未执行。
+**T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）**：schema 支持 `invariants`、`difficulty`、`difficulty_source`、`locator`、`hint_level`、`spec_leak`、`oracle_strength` 与 `env_type`，兼容缺省都不序列化；正式 247 条数据集指纹为 `1bc13e1e1c8cc410`。K07 只开放五个受控关系算子（求和、分组求和、最新行、左连接键、字段投影），叠加在原精确终态断言之上；路径越界、解析失败、资源超限和不可比较一律失败关闭。C11/G2/R-L4 已接入确定性元数据推导、category × severity × difficulty 三维抽样和显式 `env_type`；当前 fixture/沙箱只标记 `programmatic`，不伪造四档环境样本。C18 复用既有 oracle，记录断言密度、变异家族与实测 `oracle_kill_rate`；T41 已将 OOM/diverged 归为环境类、reward_hacking 保留为模型行为，K10 四类裁判失效只做类型记录与报告分列，尚未获得新增阻断权。`build_suite.py --enrich-t43` 与 `--oracle-audit` 均为显式开关；正式合并与切代已完成，T51 已按 60 条人工标注结案（κ 不可用，语义层维持仅报告，见上节），真跑仍未执行。
 
 这个规模适合演示流程与回归；模型排名的结论不只看通过率，以 Wilson 95% 区间与双比例 z 检验为准（见「排名与显著性」），且两代之间的分数不可直接相减。
 
@@ -890,7 +890,7 @@ python scripts/export_otlp.py reports/runs/<run_id>/results.jsonl \
 
 ### T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）
 
-T43 的 schema、确定性判据与离线构建接线已经实现，**正式 core 已合并为 247 条、epoch 为 `1bc13e1e1c8cc410`**；40 条能力扩展题已并入，post-merge 门禁 17/17 通过。真实评测与 T51 κ 重标尚未执行。
+T43 的 schema、确定性判据与离线构建接线已经实现，**正式 core 已合并为 247 条、epoch 为 `1bc13e1e1c8cc410`**；40 条能力扩展题已并入，post-merge 门禁 17/17 通过。真实评测尚未执行；T51 κ 重标已按 60 条人工标注结案，结论与依据见「数据集」一节末尾。
 
 - **K07 关系断言**：`TestCase.invariants` 支持 `csv_sum_matches`、`json_group_sum_matches`、`ordered_latest_rows_match`、`left_join_keys_match`、`field_projection_matches` 五个受控算子。关系断言叠加在原精确终态断言之上，不替换原断言；路径、参数、文件大小、行数、JSON 深度/节点数与 Decimal 精度/指数越界时失败关闭，不执行 `eval`、动态 import 或任意脚本。oracle 正面样本从 fixture 确定性物化关系输出；`neg_invariant` 直接验证目标关系断言本身失败，旧终态断言命中不能代它证明有效。
 - **C11／G2／R-L4 元数据**：新增难度、稳定定位、提示等级、静态泄漏标记、oracle 强度与环境类型字段。难度采用可复算的 IRT-lite 代理分桶，**不是真 IRT**；抽样按 category × severity × difficulty 配额，旧数据缺难度时保留独立 `unclassified` 桶。当前 fixture／沙箱实现只能显式标记为 `programmatic`，不伪造四档环境样本；构建审计记录难度与环境类型分布，运行报告固定披露四档及 `unclassified`，并提示状态反馈可能失真。
@@ -932,9 +932,9 @@ T41 补充覆盖：Harness base policy 在模型执行前阻断且无模型违�
 
 T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作、显式安全提示的大小写/空白匹配与失败根因保留、空声明不污染数据集指纹、repeat 遗漏动作并集；有效 `waived` 与观察到的 `bypassed` 拆账、环境异常不入台账；K14 的 open/N=3/无有效豁免筛选、按 owner 归集，以及报告和 verify 只报警不阻断。
 
-X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
+X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**1695 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-03 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1703 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-03 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 

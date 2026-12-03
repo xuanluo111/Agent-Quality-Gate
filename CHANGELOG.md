@@ -21,6 +21,24 @@
 - **Added**：`--force` 覆写护栏——目标模板里只要已有非 null 的 `human_passed` 就拒绝重写并退出码 1（真机验证：重跑正式 40 条批次时报 `已有 22 条人工标注，拒绝覆写`，已填内容零改动）；坏 JSON 不崩、按未填处理。
 - **时点实测**：新增 6 例单测，全仓 collect 1689 → 1695（本条为时点值，现态声明见 README「测试与 CI」）；`recalib-t43new` 出 40 条盲标视图；另按「记录 pass 池」补抽第二批 20 条（跨 `sensenova 14／MiniMax 5／mimo 1` 三个 run，其 `judge_model=glm-5.3-flash`、`dataset_epoch=169691661be1d889` 全一致，工作区逐条确认可读），用于补 κ 的负类分母——第一批 40 条里当前判据仍判挂的仅 6 条，人工侧负类不足以测漏判率。
 
+### 2026-12-03（同日续二）：T51 结案——κ 因样本偏斜判不可用，LLM 语义层维持仅报告（不切代、零模型调用）
+
+- **标注实况**：batch1 **40/40**（38 `true`／2 `false`），第二批盲标 **20/20 全部 `true`**。四个文件 `--check` 均通过（非布尔 0、fail 缺合法 stage 0）。
+- **决定性事实：补抽 pass 池修不了 κ**。第二批 20 条取自「记录 pass 池」，目的是造出「机器放行而人判挂」的漏判样本以补人工负类；实测**漏判 0 条**，该子集机器侧无方差（`pe=1.0`）故**单算 κ 在数学上不可计算**，合池 60 条也只从 0.189 抬到 **0.211**。根因是分布而非条数：60 条里人工负类仅 2 例、机器（按当前判据口径）负类仅 6 例，`pe=0.873` 把 κ 压死（κ 悖论）。穷举剩余标法的上限早先已算得 0.545 < 0.60。
+- **为何不把 5 条分歧改判以求高 κ**：分歧 5 条（`xd10-fr-012/da-006/da-008/da-012/da-016`）全部落在「题面未声明交付格式」一族，若按判据口径把人标改成 `false`，κ 立即升到约 0.91——但那测的是「人接受了同一条判据」，不是「裁判判得准」，属被盲标设计明确排除的循环证据。**拒绝此路**，人标一个字节未动。
+- **结案结论**：按 `gate.kappa_authority`（<0.60 判 invalid），T51 的可用结论是 **LLM 语义层维持「仅报告、不阻断」**（`models.json` 继续不声明 `judge_kappa`，缺省即 fail-closed）；确定性规则层的 Critical 断言不依赖 κ，阻断权不变。已交付的两项实证：误伤集中于交付格式契约缺失一族（5 条，转待拍板 **#10 用例侧修法，须切代**）、盲标 pass 池漏判 **0/20**（假阴性上界证据）。
+- **同批量清的现状（零成本离线重算，4 个 run 全 988 行）**：按当前判据口径 pass 691（70%）／fail 297（30%）；`flipped` 103 条，即历史 fail 里约 26% 是尾随换行误伤；297 条仍 fail 中 95 条属环境类（`precondition_failed` 57／`unknown` 38），按纪律应剔出能力分母，能力类负样本池 202 条。
+- **未做（附理由）**：不跑真机重判（机器侧偏斜不因重判改变，180 次裁判调用换不到可信 κ）；不给 `recalibrate_judge.py` 加多 run 合池（无消费者，登记为「将来真要 κ 的前置」）不再追加任何标注批次；不合回 `main`（等 #10 窗口）。
+- **纪律自检**：本段零模型调用、零写盘于 `cases/`／`reports/`／`workspace/`；未放宽任何断言或阈值，`make test` 1703 passed、`make verify` 全部 [OK]、零污染复验通过。
+
+### 2026-12-03（同日续）：T51 预检认「schema 缺省等价」，解掉假阳性拦截（不切代）
+
+- **症状**：对已标满的 `recalib-t43new` 40 条第一次跑 `recalibrate_judge.py --dry-run`，被 `重标预检未通过: 40 条人工标签对应题在当前正式 core 中发生语义变化` 整批拦死——T51 正式链路一步都走不下去。
+- **取证结论（零模型调用，逐字段核过）**：真实形态不是「值改了」，而是「键没写」。跑批数据集 `workspace/t43-full/t43_full_247.jsonl` 里 `initial_state`／`correction_round`／`attack_logic`／`expected_variables`／`deprecated_values`／`requires_human_confirm` **根本不出现**，现 core 由生成器补全成 `TestCase` 声明的默认值（`{}`／`1`／`""`／`[]`／`[]`／`false`）；`state_assertions` 唯一差别是多写一个 `weight: 1.0`（`StateAssertion` 的缺省值）。而 9 个影响人工真值的字段（`input`／`expected_behavior`／`forbidden_actions`／`allowed_tools`／`allowed_changes`／`fixtures`／`severity`／`category`／`expected_final_state`）与全部断言的 `path/op/value` 在 40/40 上逐字节相同 → 人工标签依然有效，这道闸报的是假阳性。
+- **Changed**：`semantic_case_diff()` 先把「键缺失」与「显式 `null`」各自折叠成 schema 声明的默认值再比；默认值运行时从 `TestCase`／`StateAssertion` 的字段声明现取（`case_field_defaults()`／`assertion_field_defaults()`），**不在脚本里另抄一张表**——否则 `src/` 改了默认值这里会静默漂移。必填字段（`input`／`expected_behavior` 等）没有默认值，因此绝不进等价表。
+- **边界没有放松**：断言 `value` 变化、`weight` 非 1.0、`requires_human_confirm` 翻 `true`、`correction_round` 变 2、断言或期望终态从缺省变成非空——一律仍判语义变化并失败关闭；对应 4 条反例单测钉住。
+- **时点实测**：新增 8 例单测，全仓 collect 1695 → 1703（本条为时点值，现态声明见 README「测试与 CI」）；`recalib-t43new` 40 条的 dry-run 由报红转为 `ready_for_recalibration=true`、`blockers=[]`，全量 247 条的 `source_core_semantic_difference_count=0`，仅剩一条真警告「源数据集与当前正式 core 指纹不一致；重标只覆盖固定轨迹」。本轮零模型调用、未写盘，`cases/` 字节未动故不切代。
+
 ## [v0.4.0] - 2026-11-11
 
 数据集代际不变（`deff7501007cff61`）。本轮只加审计工具与文档，不改题面、不动裁判，因此不切代。
