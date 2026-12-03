@@ -15,6 +15,7 @@ from src.engine.config_audit import (
     build_audit_report,
     dumps_report,
 )
+from src.engine.judge import judge_prompt_fingerprint
 
 
 def valid_config(**overrides):
@@ -354,6 +355,37 @@ def test_cli_reports_unbound_kappa_when_calibration_supplied(tmp_path):
     assert "KAPPA_CALIBRATION_UNBOUND" in codes
     assert report["state"]["coverage"]["kappa_calibration"] == "audited"
     assert result.returncode == 0          # 只报不判：warning 不改退出码
+    assert list(tmp_path.iterdir()) == [matrix, calibration]   # 零写入
+
+
+def test_cli_checks_current_criteria_fingerprint(tmp_path):
+    """CLI 必须把运行时判据指纹传进 C06，否则 KAPPA_STALE_FINGERPRINT 永远不可达。"""
+    matrix = tmp_path / "models.json"
+    matrix.write_text(json.dumps({"models": [{"name": "sut", "model": "sut", "judge_model": "judge",
+                                             "base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY", "judge_kappa": 0.9}]}),
+                      encoding="utf-8")
+    calibration = tmp_path / "calibration.json"
+    command = [sys.executable, "scripts/audit_config.py", "--root", str(tmp_path),
+               "--matrix", str(matrix), "--calibration", str(calibration), "--no-check-paths"]
+
+    def run_with(fingerprint):
+        calibration.write_text(json.dumps({"judge_model": "judge", "models": [
+            {"sut_model": "sut", "kappa": 0.9, "authority": "block", "criteria_fingerprint": fingerprint},
+        ]}), encoding="utf-8")
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        assert result.returncode == 0          # warning 不改退出码
+        return json.loads(result.stdout)
+
+    current = judge_prompt_fingerprint()
+    matching = run_with(current)
+    assert "KAPPA_STALE_FINGERPRINT" not in {f["code"] for f in matching["findings"]}
+
+    stale = run_with("sha256:deadbeef0000")
+    finding = [f for f in stale["findings"] if f["code"] == "KAPPA_STALE_FINGERPRINT"]
+    assert len(finding) == 1
+    assert finding[0]["evidence"]["current_fingerprint"] == current
+    assert finding[0]["evidence"]["record_fingerprint"] == "sha256:deadbeef0000"
+    assert stale["state"]["coverage"]["kappa_calibration"] == "audited"
     assert list(tmp_path.iterdir()) == [matrix, calibration]   # 零写入
 
 

@@ -17,6 +17,7 @@ from src.engine.config_audit import (  # noqa: E402
     dumps_report,
 )
 from src.engine.dataset import CORPUS_PATH, dataset_sha256  # noqa: E402
+from src.engine.judge import judge_prompt_fingerprint  # noqa: E402
 from src.engine.lineage import dataset_epoch  # noqa: E402
 
 
@@ -54,6 +55,7 @@ def main() -> int:
 
     calibration = None
     current_epoch = ""
+    current_fingerprint = ""
     if not args.no_calibration:
         calibration_path = Path(args.calibration)
         if not calibration_path.is_absolute():
@@ -64,6 +66,11 @@ def main() -> int:
                 calibration = payload
                 coverage["kappa_calibration"] = "audited"
                 current_epoch = _current_epoch(root)
+                # run_batch/RunConfig 目前不暴露 judge_reasoning_effort，矩阵路径的实际运行值
+                # 就是 run_eval 构造 LayeredJudge 时的默认空串；这里必须与那条路径同源，
+                # 否则 KAPPA_STALE_FINGERPRINT 在 CLI 上永远不可达。将来若支持逐模型配置，
+                # 须改成在矩阵合并后逐条目计算，不能继续用一个全局默认值。
+                current_fingerprint = judge_prompt_fingerprint()
         except (OSError, UnicodeError, json.JSONDecodeError):
             # 标定产物读不进就退回不核对：宁缺勿假——没有对照就不许宣称 κ 仍适用。
             coverage["kappa_calibration"] = "read_failed"
@@ -74,7 +81,8 @@ def main() -> int:
         matrix = _load(matrix_path)
         coverage["model_matrix"] = "audited"
         findings.extend(audit_matrix_payload(matrix, paths["matrix"], root, not args.no_check_paths,
-                                             calibration=calibration, current_epoch=current_epoch))
+                                             calibration=calibration, current_epoch=current_epoch,
+                                             current_fingerprint=current_fingerprint))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         # 不回显文件内容，异常文案只含路径和解析位置。
         findings.append({"severity": "error", "code": "MATRIX_READ_FAILED",
