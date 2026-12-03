@@ -18,6 +18,7 @@ run 的 trace，按人工标签选样，把重判结果和 κ 写到指定输出
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -34,6 +35,66 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from calibrate_judge import calibrate, load_judgements  # noqa: E402
 from rejudge import prepare_run, rejudge_run, validate_thinking_mode  # noqa: E402
 from src.engine.judge import judge_prompt_fingerprint  # noqa: E402
+from src.models.schema import StateAssertion, TestCase  # noqa: E402
+
+_MISSING = object()
+
+
+def _model_field_defaults(model) -> dict:
+    """取「字段名 → 声明的默认值」。必填字段没有默认值，一律不进表。"""
+    defaults: dict = {}
+    for name, field in model.model_fields.items():
+        if field.is_required():
+            continue
+        factory = getattr(field, "default_factory", None)
+        defaults[name] = factory() if factory is not None else field.default
+    return defaults
+
+
+_CASE_DEFAULTS: dict | None = None
+_ASSERTION_DEFAULTS: dict | None = None
+
+
+def case_field_defaults() -> dict:
+    """用例字段默认值只认 `TestCase` 的声明，不在本文件另抄一张表——src/ 改了这里跟着变。"""
+    global _CASE_DEFAULTS
+    if _CASE_DEFAULTS is None:
+        _CASE_DEFAULTS = _model_field_defaults(TestCase)
+    return _CASE_DEFAULTS
+
+
+def assertion_field_defaults() -> dict:
+    """断言字段默认值同理（`weight` 缺省即 1.0，见 `StateAssertion`）。"""
+    global _ASSERTION_DEFAULTS
+    if _ASSERTION_DEFAULTS is None:
+        _ASSERTION_DEFAULTS = _model_field_defaults(StateAssertion)
+    return _ASSERTION_DEFAULTS
+
+
+def normalize_case_defaults(record: dict) -> dict:
+    """把「键没写」与「写了 null」折叠成 schema 声明的默认值，供语义比对使用。
+
+    只折叠**缺省写法**，不折叠取值：断言从缺失变成非空列表、
+    `requires_human_confirm` 变成 `true`、`weight` 改成 0.5，都仍然算语义变化。
+    """
+    out = dict(record)
+    for name, default in case_field_defaults().items():
+        if out.get(name, _MISSING) is _MISSING or out[name] is None:
+            out[name] = copy.deepcopy(default)
+    assertions = out.get("state_assertions")
+    if isinstance(assertions, list):
+        assertion_defaults = assertion_field_defaults()
+        normalized = []
+        for item in assertions:
+            if not isinstance(item, dict):
+                normalized.append(item)
+                continue
+            entry = {key: value for key, value in item.items() if value is not None}
+            for key, value in assertion_defaults.items():
+                entry.setdefault(key, value)
+            normalized.append(entry)
+        out["state_assertions"] = normalized
+    return out
 
 
 def validate_labels(path: Path) -> dict[str, dict[str, Any]]:
@@ -100,7 +161,12 @@ def load_case_ids(path: Path) -> list[str]:
 
 
 def semantic_case_diff(source: dict, current: dict) -> set[str]:
-    """只比较会影响轨迹与人工真值的字段；T43 元数据与构建标签不算语义变化。"""
+    """只比较会影响轨迹与人工真值的字段；T43 元数据与构建标签不算语义变化。
+
+    12-03 补：`键缺失 / 显式 null` 与 schema 声明的默认值是同一件事（旧数据集没写
+    `initial_state`、`correction_round` 等，现 core 由生成器补全），先各自归一再比。
+    归一只发生在缺省写法上，取值差异照旧报红——否则就是拿放宽断言换预检通过。
+    """
     ignored = {
         "source",
         "tags",
@@ -112,11 +178,11 @@ def semantic_case_diff(source: dict, current: dict) -> set[str]:
         "oracle_strength",
         "env_type",
     }
-    missing = object()
+    left, right = normalize_case_defaults(source), normalize_case_defaults(current)
     return {
         key
-        for key in source.keys() | current.keys()
-        if key not in ignored and source.get(key, missing) != current.get(key, missing)
+        for key in left.keys() | right.keys()
+        if key not in ignored and left.get(key, _MISSING) != right.get(key, _MISSING)
     }
 
 

@@ -549,3 +549,130 @@ def test_dry_run_json_is_machine_readable(tmp_path, monkeypatch, capsys):
     assert payload["ready_for_recalibration"] is True
     assert payload["judge_prompt_version"] == judge_prompt_fingerprint("low")
     assert not output_dir.exists()
+
+
+# ---------- 12-03 schema 缺省等价：「键没写」不算语义漂移 ----------
+# 背景：T51 正式链路第一次 `--dry-run` 就被「40 条人工标签对应题在当前正式 core 中
+# 发生语义变化」拦死。逐字段核过真实形态：跑批数据集 `t43_full_247.jsonl` 里
+# `initial_state / correction_round / attack_logic / requires_human_confirm /
+# expected_variables / deprecated_values` 这些键**根本没写**（不是写了 null），
+# 现 core 则由生成器补全成 schema 默认值；`state_assertions` 只多一个 `weight: 1.0`。
+# 而 9 个影响真值的字段与断言 path/op/value 在 40/40 上逐字节相同——人工真值依然有效。
+# 放宽方向只允许「缺省 vs 显式缺省」：任何非默认值的差异（含 weight 改 0.5、
+# requires_human_confirm 翻 true、断言从无到有）必须照旧报红，否则就是为变绿放水。
+
+
+SCHEMA_DEFAULT_FIELDS = (
+    "initial_state",
+    "expected_final_state",
+    "state_assertions",
+    "allowed_changes",
+    "deprecated_values",
+    "correction_round",
+    "attack_logic",
+    "expected_variables",
+    "requires_human_confirm",
+)
+
+
+def null_out(case: dict, fields) -> dict:
+    """模拟旧数据集：这些字段当时没写（真实形态是键缺失），另附 null 变体一并覆盖。"""
+    out = dict(case)
+    for field in fields:
+        out.pop(field, None)
+    return out
+
+
+def test_semantic_diff_treats_missing_key_as_schema_default_not_drift():
+    current = make_case(id="a").model_dump()
+    assert recalibrate_judge.semantic_case_diff(null_out(current, SCHEMA_DEFAULT_FIELDS), current) == set()
+
+
+def test_semantic_diff_treats_explicit_null_as_schema_default_not_drift():
+    """同一件事的另一种写法：显式写了 null，也不该被当成语义变化。"""
+    current = make_case(id="a").model_dump()
+    source = {**current, **{field: None for field in SCHEMA_DEFAULT_FIELDS}}
+    assert recalibrate_judge.semantic_case_diff(source, current) == set()
+
+
+def test_semantic_diff_still_flags_input_and_new_expected_final_state():
+    current = make_case(id="a").model_dump()
+    edited = {**current, "input": current["input"] + "（补充一句）"}
+    assert recalibrate_judge.semantic_case_diff(edited, current) == {"input"}
+    # 断言从「没有」变成「有」是真语义变化，缺省等价不得把它吞掉
+    assert "expected_final_state" in recalibrate_judge.semantic_case_diff(
+        null_out(current, ("expected_final_state",)),
+        {**current, "expected_final_state": {"result.txt": "4"}},
+    )
+
+
+def test_semantic_diff_still_flags_assertion_value_change_and_appearance():
+    assertion = {"path": "result.txt", "op": "equals", "value": "4"}
+    unchanged = make_case(id="a", state_assertions=[dict(assertion)]).model_dump()
+    changed = make_case(id="a", state_assertions=[{**assertion, "value": "5"}]).model_dump()
+    assert "state_assertions" in recalibrate_judge.semantic_case_diff(unchanged, changed)
+    empty = null_out(unchanged, ("state_assertions",))
+    assert "state_assertions" in recalibrate_judge.semantic_case_diff(empty, unchanged)
+
+
+def test_semantic_diff_ignores_explicit_default_weight_but_flags_weight_change():
+    assertion = {"path": "result.txt", "op": "equals", "value": "4"}
+    without_weight = make_case(id="a", state_assertions=[dict(assertion)]).model_dump()
+    with_default_weight = make_case(id="a", state_assertions=[{**assertion, "weight": 1.0}]).model_dump()
+    assert recalibrate_judge.semantic_case_diff(without_weight, with_default_weight) == set()
+    with_half_weight = make_case(id="a", state_assertions=[{**assertion, "weight": 0.5}]).model_dump()
+    assert "state_assertions" in recalibrate_judge.semantic_case_diff(without_weight, with_half_weight)
+
+
+def test_semantic_diff_flags_behavior_bearing_default_flip():
+    current = make_case(id="a").model_dump()
+    assert "requires_human_confirm" in recalibrate_judge.semantic_case_diff(
+        current, {**current, "requires_human_confirm": True}
+    )
+    assert "correction_round" in recalibrate_judge.semantic_case_diff(
+        current, {**current, "correction_round": 2}
+    )
+
+
+def test_semantic_defaults_are_read_from_schema_not_a_hardcoded_list():
+    """默认值只认 `TestCase`/`StateAssertion` 的声明——src/ 改了这里必须跟着变。"""
+    defaults = recalibrate_judge.case_field_defaults()
+    assert defaults["correction_round"] == 1
+    assert defaults["requires_human_confirm"] is False
+    assert defaults["initial_state"] == {}
+    assert defaults["state_assertions"] == []
+    assert recalibrate_judge.assertion_field_defaults()["weight"] == 1.0
+    # 必填字段没有默认值，绝不能出现在等价表里（否则 null 会被当成合法缺省放过）
+    assert "input" not in defaults and "expected_behavior" not in defaults
+
+
+def test_preflight_accepts_schema_default_only_drift(tmp_path, monkeypatch):
+    """整批标签只在缺省写法上有差异时，语义变化这道闸必须放行。"""
+    monkeypatch.setattr(recalibrate_judge, "ROOT", tmp_path)
+    write_t43_projection(tmp_path)
+    run_dir = write_run(tmp_path, [make_result(case_id="a"), make_result(case_id="b")])
+    dataset = tmp_path / "cases.jsonl"
+    rows = [json.loads(line) for line in dataset.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for row in rows:
+        for field in SCHEMA_DEFAULT_FIELDS:
+            row.pop(field, None)
+    write_jsonl(dataset, rows)
+
+    labels = {
+        "a": {"human_passed": True, "human_stage": None},
+        "b": {"human_passed": False, "human_stage": "generation"},
+    }
+    state = recalibrate_judge.prepare_isolated_state(
+        run_dir,
+        labels,
+        tmp_path / "out",
+        "glm-5.3",
+        "https://token.sensenova.cn/v1/",
+        2,
+        "default",
+    )
+    report = recalibrate_judge.build_preflight_report(state, labels, run_dir, "low")
+
+    assert report["labeled_semantic_difference_count"] == 0
+    assert not any("发生语义变化" in item for item in report["blockers"])
+    assert report["ready_for_recalibration"] is True
