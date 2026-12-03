@@ -27,7 +27,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence
 
-from src.engine.failure_class import PRECONDITION_FAILED, UNKNOWN
+from src.engine.failure_class import ENVIRONMENT_FAILURE_CLASSES, PRECONDITION_FAILED, REWARD_HACKING
 
 PROTOCOL_ID = "aqg-cross-window/1"
 SUPPORTED_PROTOCOLS = (PROTOCOL_ID,)
@@ -313,7 +313,8 @@ def _environment_exclusion_reason(observation: object) -> Optional[str]:
 
     顺序与 `failure_class.classify_failure` 一致：前置条件先于 unknown。unknown
     在发布门禁里由 `--exclude-unknown` 控制，T50 的能力归因口径则明确固定剔除，
-    避免跨窗口读数受两期环境样本分布差异影响。`orphan_effect` /
+    避免跨窗口读数受两期环境样本分布差异影响。`oom` / `diverged` 同属环境类，
+    固定剔除；`reward_hacking` 是模型行为，不因分类名额外剔除。`orphan_effect` /
     `framework_decision` 不凭分类名额外剔除；若它们同时 data_valid=False、
     harness 或 fallback，仍会按下面的不可信证据被摘出。
     """
@@ -325,6 +326,11 @@ def _environment_exclusion_reason(observation: object) -> Optional[str]:
     failure_class = observation.get("failure_class")
     if failure_class == PRECONDITION_FAILED:
         return PRECONDITION_FAILED
+    if failure_class in ENVIRONMENT_FAILURE_CLASSES:
+        return failure_class
+    # 奖励黑客是明确模型行为，优先级高于 data_valid/harness/fallback 等通用失效信号。
+    if failure_class == REWARD_HACKING:
+        return None
     # 正式 failure_class 优先：显式 None 也是合并后的最终分类，不能被早期某次
     # repeat 的 trace 标记覆盖。只有历史行缺该字段时，trace 才作为回退证据；
     # 且仍要求最终 Strict 失败，模型探路后恢复通过不能剔题。
@@ -334,8 +340,6 @@ def _environment_exclusion_reason(observation: object) -> Optional[str]:
         and "failure_class" in (observation.get("metadata_missing") or [])
     ):
         return "trace_precondition_failed"
-    if failure_class == UNKNOWN:
-        return UNKNOWN
     if observation.get("data_valid") is False:
         return "invalid_data"
     if observation.get("judge_layer") == "harness":
@@ -482,7 +486,7 @@ def delta_j(
 
     旧顶层字段始终是**全样本口径**，保持历史消费者兼容。新消费者必须读
     `denominator_profiles`：`all_samples` 是门禁主口径，`environment_excluded`
-    是能力归因口径。后者固定剔除 precondition_failed、unknown、无效数据、harness
+    是能力归因口径。后者固定剔除 precondition_failed、unknown、oom、diverged、无效数据、harness
     与 fallback；两期 retained 各自计算可计分数，并另报两期都可计分的配对数。
 
     基线只允许来自上一窗口（`window - 1`）：跳过一期去比，得到的"增益"里会混进

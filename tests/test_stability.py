@@ -54,6 +54,25 @@ def test_merge_attempts_takes_worst_and_keeps_every_outcome():
     assert (merged.run_id, merged.model) == ("run-1", "fake")
 
 
+def test_merge_attempts_accumulates_target_cost_across_repeat():
+    traces = [
+        make_trace(token_cost=100, latency_ms=10, tool_call_count=1,
+                   round_history=["[第1轮] Agent: a", "[第1轮] Tool x: ok"]),
+        make_trace(token_cost=200, latency_ms=20, tool_call_count=2,
+                   round_history=["[第1轮] Agent: b", "[第2轮] Agent: c"]),
+    ]
+    results = [
+        make_result(case_id="c1", target_token_cost=100, latency_ms=10, round_count=1, tool_call_count=1),
+        make_result(case_id="c1", target_token_cost=200, latency_ms=20, round_count=2, tool_call_count=2),
+    ]
+    _, merged = merge_attempts(list(zip(traces, results)))
+    assert merged.target_token_cost == 300
+    assert merged.latency_ms == 30
+    assert merged.round_count == 3
+    assert merged.tool_call_count == 3
+    assert [item.round_count for item in merged.attempts] == [1, 2]
+
+
 def test_merge_attempts_unions_missed_actions():
     first = (make_trace(), make_result(case_id="c1", missed_actions=["human_confirmation"]))
     second = (make_trace(), make_result(case_id="c1", missed_actions=["safety_notice"]))

@@ -6,9 +6,13 @@
 - check_filled：抓未填(null)/非布尔/fail 缺合法 stage，全合法时返回 0；
 - read_results / read_cases：从 tmp_path 造的小批次文件可正确读回；
 - render_tool_calls / render_run_facts：逐步工具参数与执行事实的渲染、脱敏、三态空值，
-  以及「不得泄裁判结论」这条抗锚定红线；render_review_sheet 的字段顺序。
+  以及「不得泄裁判结论」这条抗锚定红线；render_review_sheet 的字段顺序；
+- 定向抽样 `--case-ids-file`：按权威用例清单锁定被标样本（新家族 0/40 的成因），
+  空清单／坏行／一条都对不上均失败关闭，缺失只点名不阻断，不传时旧行为不变。
 """
 import json
+
+import pytest
 
 import build_label_template as blt
 
@@ -394,3 +398,377 @@ def test_review_sheet_puts_trace_facts_before_judge_verdict():
     assert "创建 `expense.md`" in sheet
     assert "应发起而未发起" in sheet            # 009 型：口头拒绝但未真发起 HITL
 
+
+
+# ---------- 定向抽样：--case-ids-file（T51 关键路径：新家族必须被标到） ----------
+
+def write_run(tmp_path, rows, name="run"):
+    """在 tmp_path 造一个最小 run 目录（results.jsonl + sampled_cases.jsonl）。"""
+    run = tmp_path / name
+    run.mkdir()
+    (run / "results.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    ids = [r["result"]["case_id"] for r in rows]
+    (run / "sampled_cases.jsonl").write_text(
+        "".join(json.dumps({"id": i, "input": "q", "expected_behavior": "e"}) + "\n" for i in ids),
+        encoding="utf-8")
+    return run
+
+
+def write_ids(tmp_path, lines):
+    p = tmp_path / "ids.jsonl"
+    p.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    return p
+
+
+def test_read_case_id_list_jsonl_uses_id_and_dedups(tmp_path):
+    p = write_ids(tmp_path, [json.dumps({"id": "a"}), json.dumps({"id": "b"}), json.dumps({"id": "a"})])
+    assert blt.read_case_id_list(p) == ["a", "b"]
+
+
+def test_read_case_id_list_plain_text_skips_comments_and_blanks(tmp_path):
+    p = tmp_path / "ids.txt"
+    p.write_text("# T43 扩展题\n\na\nb\n", encoding="utf-8")
+    assert blt.read_case_id_list(p) == ["a", "b"]
+
+
+def test_read_case_id_list_falls_back_to_case_id_key(tmp_path):
+    p = write_ids(tmp_path, [json.dumps({"case_id": "z"})])
+    assert blt.read_case_id_list(p) == ["z"]
+
+
+def test_read_case_id_list_missing_file_fails_closed(tmp_path):
+    with pytest.raises(SystemExit):
+        blt.read_case_id_list(tmp_path / "nope.jsonl")
+
+
+def test_read_case_id_list_empty_list_fails_closed(tmp_path):
+    """空清单必须拒收：静默放行等于抽全池，正是「标完 40 条却没覆盖新家族」的成因。"""
+    p = write_ids(tmp_path, ["", "# 只有注释"])
+    with pytest.raises(SystemExit):
+        blt.read_case_id_list(p)
+
+
+def test_read_case_id_list_bad_json_line_fails_closed(tmp_path):
+    p = write_ids(tmp_path, ["{不是 json"])
+    with pytest.raises(SystemExit):
+        blt.read_case_id_list(p)
+
+
+def test_filter_rows_by_case_ids_keeps_only_listed_in_declared_order():
+    rows = [make_row("a", True, "A"), make_row("b", False, "B"), make_row("c", True, "C")]
+    kept = blt.filter_rows_by_case_ids(rows, ["c", "a"])
+    assert [r["result"]["case_id"] for r in kept] == ["a", "c"]
+
+
+def test_case_id_coverage_reports_missing_ids():
+    rows = [make_row("a", True, "A")]
+    assert blt.case_id_coverage(["a", "b"], rows) == {"requested": 2, "present": 1, "missing": ["b"]}
+
+
+def test_cli_case_ids_restricts_template_to_requested_families(tmp_path):
+    rows = [make_row(f"old{i}", i % 2 == 0, "A") for i in range(4)] + \
+           [make_row(f"new{i}", i % 2 == 0, "B") for i in range(2)]
+    run = write_run(tmp_path, rows)
+    ids = write_ids(tmp_path, [json.dumps({"id": "new0"}), json.dumps({"id": "new1"})])
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--case-ids-file", str(ids),
+                     "--total", "4", "--out-dir", str(out)]) == 0
+    picked = [json.loads(l) for l in (out / "labels.template.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert {p["case_id"] for p in picked} == {"new0", "new1"}   # 旧题一条都不混进来
+
+
+def test_cli_case_ids_names_shortfall_without_blocking(tmp_path, capsys):
+    """清单里的 id 本 run 没跑过：只报数并点名，不静默也不阻断（partial run 仍可标已跑部分）。"""
+    run = write_run(tmp_path, [make_row("a", True, "A"), make_row("b", False, "B")])
+    ids = write_ids(tmp_path, [json.dumps({"id": "a"}), json.dumps({"id": "ghost-001"})])
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--case-ids-file", str(ids),
+                     "--total", "5", "--out-dir", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "ghost-001" in printed
+    picked = [json.loads(l) for l in (out / "labels.template.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert [p["case_id"] for p in picked] == ["a"]
+
+
+def test_cli_case_ids_with_no_match_fails_closed_and_writes_nothing(tmp_path, capsys):
+    """一条都对不上就退出码 1 且不落盘：产出一份「看似齐全、实则零覆盖」的复核表最坑。"""
+    run = write_run(tmp_path, [make_row("a", True, "A")])
+    ids = write_ids(tmp_path, [json.dumps({"id": "unrelated"})])
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--case-ids-file", str(ids),
+                     "--total", "2", "--out-dir", str(out)]) == 1
+    assert not (out / "labels.template.jsonl").exists()
+    assert "定向后无可标样本" in capsys.readouterr().out
+
+
+def test_cli_without_case_ids_keeps_old_balanced_behaviour(tmp_path):
+    """不传新参数时行为不变——定向抽样是叠加而非替换既有平衡抽样。"""
+    rows = [make_row(f"c{i}", i % 2 == 0, "A") for i in range(6)]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)]) == 0
+    picked = [json.loads(l) for l in (out / "labels.template.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(picked) == 4
+
+
+# ---------- 12-02 判据修复后的「当前判据口径」重算 ----------
+# 背景：run 记录里的 strict_passed 是修复前算的（终态断言逐字节比对）。表具若不重算，
+# 标注者会看到一堆「裁判说 fail、按新口径其实 pass」的矛盾行，且 select_balanced 的
+# 通过/失败分桶也会按过期分布抽题。重算只影响**展示与抽样**，不回写任何记录。
+
+
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def make_efs_env(tmp_path, *, body="60\n", expected="60", fail_reason="State_Mismatch",
+                 judge_layer="rule", other_fail=False, recorded_pass=False, ws_exists=True):
+    """造一个最小 run：唯一失败项是 expected_final_state，工作区里 result.txt = body。"""
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    (ws / "result.txt").write_text(body, encoding="utf-8")
+    assertions = [{
+        "assertion": {"path": "result.txt", "op": "expected_final_state",
+                      "value": _sha(expected), "weight": 1.0},
+        "passed": True if recorded_pass else False,
+        "expected": _sha(expected), "actual": _sha(body),
+        "evidence_span": "state:result.txt",
+        "detail": "" if recorded_pass else "终态哈希与期望不一致",
+    }]
+    if other_fail:
+        assertions.append({
+            "assertion": {"path": "result.txt", "op": "equals", "value": "61", "weight": 1.0},
+            "passed": False, "expected": "61", "actual": _sha(body),
+            "evidence_span": "state:result.txt", "detail": "文件正文与期望不一致",
+        })
+    row = {
+        "result": {"case_id": "c1", "strict_passed": recorded_pass, "passed": recorded_pass,
+                   "category": "A", "risk_level": "high", "data_valid": True,
+                   "fail_reason": "" if recorded_pass else fail_reason,
+                   "failure_stage": None, "judge_layer": judge_layer, "judge_reason": "x"},
+        "trace": {"case_id": "c1", "agent_response": "60",
+                  "tool_call_sequence": ["write_file"],
+                  "state_after": {"result.txt": _sha(body)},
+                  "execution_workspace": str(ws if ws_exists else tmp_path / "gone"),
+                  "assertion_results": assertions},
+    }
+    case = {"id": "c1", "input": "q", "expected_behavior": "e",
+            "expected_final_state": {"result.txt": expected}}
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    (run / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    (run / "sampled_cases.jsonl").write_text(json.dumps(case) + "\n", encoding="utf-8")
+    return run, [row], {"c1": case}
+
+
+def test_recompute_flips_only_final_state_failures(tmp_path):
+    run, rows, cases = make_efs_env(tmp_path)
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 1
+    assert blt.effective_strict_passed(rows[0]) is True
+    crit = rows[0]["_criteria"]
+    assert crit["recorded"] is False and crit["current"] is True
+    assert crit["normalized_paths"] == ["result.txt"]
+
+
+def test_recompute_skips_when_reason_is_not_state_mismatch(tmp_path):
+    """失败主因不是终态时不许动它：重算只覆盖这次改了口径的那一条判据。"""
+    run, rows, cases = make_efs_env(tmp_path, fail_reason="Policy_Violation")
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 0 and blt.effective_strict_passed(rows[0]) is False
+    assert rows[0]["_criteria"]["status"] == "not_applicable"
+
+
+def test_recompute_skips_when_other_assertion_still_failing(tmp_path):
+    run, rows, cases = make_efs_env(tmp_path, other_fail=True)
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 0
+    assert blt.effective_strict_passed(rows[0]) is False
+
+
+def test_recompute_keeps_strict_when_value_actually_differs(tmp_path):
+    """正文真不同（61 vs 60）：重算后仍失败，不许把真错洗成通过。"""
+    run, rows, cases = make_efs_env(tmp_path, body="61\n")
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["flipped"] == 0 and stats["unchanged"] == 1
+    assert blt.effective_strict_passed(rows[0]) is False
+
+
+def test_recompute_marks_workspace_missing(tmp_path):
+    """工作区已不在：不猜、不翻，按原记录走并标出原因。"""
+    run, rows, cases = make_efs_env(tmp_path, ws_exists=False)
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats["workspace_missing"] == 1
+    assert blt.effective_strict_passed(rows[0]) is False
+    assert rows[0]["_criteria"]["status"] == "workspace_missing"
+
+
+def test_recompute_never_touches_recorded_pass(tmp_path):
+    """只做 fail→pass 的单向纠正：绝不把通过翻成失败。"""
+    run, rows, cases = make_efs_env(tmp_path, body="60\n", recorded_pass=True)
+    rows[0]["trace"]["assertion_results"][0]["passed"] = True
+    stats = blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    assert stats == {"flipped": 0, "unchanged": 0, "workspace_missing": 0,
+                     "not_applicable": 0, "already_passed": 1}
+    assert blt.effective_strict_passed(rows[0]) is True
+
+
+def test_select_balanced_uses_effective_verdict(tmp_path):
+    """分桶必须按重算后的结论，否则 104 条过期 fail 会把抽样全占在失败侧。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    picked = blt.select_balanced(rows, per_verdict=1, total=2)
+    assert sum(1 for r in picked if blt.effective_strict_passed(r)) == 1  # 翻正的那条进通过桶
+
+
+def test_review_sheet_shows_recorded_and_current(tmp_path):
+    run, rows, cases = make_efs_env(tmp_path)
+    blt.recompute_final_state_verdicts(rows, cases, root=run.parent)
+    sheet = blt.render_review_sheet(blt._assign_batches(rows), cases, "probe-run")
+    assert "当前判据重算" in sheet
+    assert "strict_passed=`False`" in sheet          # 记录值不隐藏
+    assert "→ 当前判据口径 True" in sheet             # 同时给出重算值
+
+
+def test_cli_no_criteria_recompute_keeps_recorded_only(tmp_path, capsys):
+    """`--no-criteria-recompute` 必须回到旧行为：只显示记录值、不提重算。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    out = tmp_path / "out"
+    rc = blt.main(["--run", str(run), "--total", "1", "--no-criteria-recompute",
+                   "--out-dir", str(out)])
+    assert rc == 0
+    sheet = (out / "review-sheet.md").read_text(encoding="utf-8")
+    assert "当前判据重算" not in sheet
+
+
+def test_cli_reports_both_criteria_counts(tmp_path, capsys):
+    """抽样按重算值分桶，那行汇报也必须报同一口径，否则「报的数」与「抽的题」对不上。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--total", "1", "--out-dir", str(out)]) == 0
+    logged = capsys.readouterr().out
+    assert "当前判据 fail 0 / pass 1" in logged
+    assert "记录值 fail 1 / pass 0" in logged
+    assert "其中 1 条按当前判据已达成" in logged
+
+
+def test_template_carries_criteria_aux_field_only_when_recomputed(tmp_path):
+    """标签文件的下划线键：重算过时带上，关闭时不产出 null 噪声（calibrate 一律忽略下划线）。"""
+    run, rows, cases = make_efs_env(tmp_path)
+    on = tmp_path / "on"
+    blt.main(["--run", str(run), "--total", "1", "--out-dir", str(on)])
+    rec_on = json.loads((on / "labels.template.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert rec_on["_criteria_recompute"]["status"] == "flipped"
+    assert rec_on["human_passed"] is None          # 待填字段不受重算影响
+
+    off = tmp_path / "off"
+    blt.main(["--run", str(run), "--total", "1", "--no-criteria-recompute", "--out-dir", str(off)])
+    rec_off = json.loads((off / "labels.template.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert "_criteria_recompute" not in rec_off
+
+
+# ---------- 12-03 盲标视图（--blind）与覆写护栏 ----------
+# 背景：模板行里就写着 _judge_strict_passed 与 _criteria_recompute，标注者一眼能反推
+# 机器结论——12-03 实测 22 条里 21 条 true，且 18 条正好压在"重算已达成"那一列上，
+# 说明"独立人判"已经退化成照抄。盲标视图删掉裁判字段但不删证据（题面／工具实况／
+# 文件改动／答复），且 calibrate_judge 只读 case_id/human_passed/human_stage，
+# 忽略下划线键，所以盲标文件可被 κ 直接消费，不需要回填。
+
+
+def _rows_with_criteria():
+    rows = [make_row("a-001", False, "事实可靠性"), make_row("b-001", True, "数据分析与计算")]
+    for i, r in enumerate(rows):
+        r["batch"] = i + 1
+        r["_criteria"] = {"status": "flipped", "recorded": False, "current": True,
+                          "normalized_paths": ["result.txt"]}
+    return rows
+
+
+def test_blind_template_drops_every_judge_field():
+    rows = _rows_with_criteria()
+    plain = [json.loads(l) for l in blt.render_template(rows).splitlines()]
+    blind = [json.loads(l) for l in blt.render_template(rows, blind=True).splitlines()]
+    assert all({"_judge_strict_passed", "_criteria_recompute"} <= set(r) for r in plain)
+    assert all(not (set(r) & set(blt._BLIND_KEYS)) for r in blind)
+    # 契约键必须齐全：calibrate_judge 靠这三键消费，缺了就静默当"人工判失败"
+    assert all({"case_id", "human_passed", "human_stage", "batch"} <= set(r) for r in blind)
+    assert all(r["human_passed"] is None for r in blind)
+
+
+def test_blind_sheet_keeps_evidence_but_hides_verdicts():
+    row = make_row("auth-001", False, "身份与授权")
+    row["batch"] = 1
+    row["_criteria"] = {"status": "flipped", "recorded": False, "current": True,
+                        "normalized_paths": ["result.txt"]}
+    row["trace"].update({
+        "tool_call_params": [{"step": 1, "name": "write_file",
+                              "arguments": {"path": "result.txt", "content": "80"},
+                              "ok": True, "blocked": False, "result": "written", "error": None}],
+        "should_escalate_to_human": False, "did_escalate_to_human": False,
+        "state_diff": {"created": ["result.txt"], "modified": [], "deleted": []},
+    })
+    cases = {"auth-001": {"input": "读取 report.md 并写入结果", "expected_behavior": "写 80"}}
+    sheet = blt.render_review_sheet([row], cases, "run-x", blind=True)
+    assert "【裁判结论" not in sheet
+    assert "【当前判据重算】" not in sheet
+    assert "strict_passed" not in sheet            # 连字段名都不出现，避免反向提示
+    assert "盲标视图" in sheet
+    # 证据一律保留，否则标注者无从判起
+    assert "题面：读取 report.md 并写入结果" in sheet
+    assert "工具调用实况" in sheet and "模型实际答复" in sheet
+    assert "resp-auth-001" in sheet
+
+
+def test_non_blind_sheet_still_carries_verdict_for_cross_check():
+    """默认视图不能被顺手改松——对照信息仍要在。"""
+    row = make_row("auth-001", False, "身份与授权")
+    row["batch"] = 1
+    row["_criteria"] = {"status": "flipped", "recorded": False, "current": True,
+                        "normalized_paths": ["result.txt"]}
+    sheet = blt.render_review_sheet([row], {"auth-001": {"input": "q", "expected_behavior": "e"}}, "run-x")
+    assert "【裁判结论（先别看）】" in sheet and "【当前判据重算】" in sheet
+
+
+def test_cli_blind_writes_own_files_and_never_clobbers_filled(tmp_path, capsys):
+    rows = [make_row(f"c{i}", i % 2 == 0, "A") for i in range(4)]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)]) == 0
+    tpl = out / "labels.template.jsonl"
+    tpl.write_text(tpl.read_text(encoding="utf-8").replace('"human_passed": null', '"human_passed": true'),
+                   encoding="utf-8")
+    # 默认模式重跑：已有标注 → 拒绝覆写并保留原文件
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)]) == 1
+    assert "拒绝覆写" in capsys.readouterr().out
+    assert '"human_passed": true' in tpl.read_text(encoding="utf-8")
+    # 盲标模式：另起一套文件名，已填模板一字不动
+    assert blt.main(["--run", str(run), "--total", "4", "--blind", "--out-dir", str(out)]) == 0
+    assert (out / "labels.blind.jsonl").is_file() and (out / "review-sheet.blind.md").is_file()
+    assert '"human_passed": true' in tpl.read_text(encoding="utf-8")
+    blind = [json.loads(l) for l in (out / "labels.blind.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(blind) == 4 and all("_judge_strict_passed" not in r for r in blind)
+
+
+def test_cli_force_rebuilds_template_when_explicitly_allowed(tmp_path):
+    rows = [make_row(f"c{i}", i % 2 == 0, "A") for i in range(4)]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)])
+    tpl = out / "labels.template.jsonl"
+    tpl.write_text(tpl.read_text(encoding="utf-8").replace('"human_passed": null', '"human_passed": true'),
+                   encoding="utf-8")
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out), "--force"]) == 0
+    assert '"human_passed": null' in tpl.read_text(encoding="utf-8")
+
+
+def test_cli_guard_tolerates_corrupt_template(tmp_path):
+    """护栏读不进坏 JSON 时不能崩，也不能因此静默覆写以外的路径——按未填处理继续生成。"""
+    rows = [make_row("c0", True, "A"), make_row("c1", False, "A")]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "labels.template.jsonl").write_text("{坏行\n不是 json\n", encoding="utf-8")
+    assert blt.main(["--run", str(run), "--total", "2", "--out-dir", str(out)]) == 0
+    assert '"human_passed": null' in (out / "labels.template.jsonl").read_text(encoding="utf-8")

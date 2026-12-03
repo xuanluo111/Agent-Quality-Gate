@@ -2,10 +2,12 @@
 from types import SimpleNamespace
 
 from scripts.verify import (
+    BILINGUAL_FACT_PAIRS,
     COUNT_CLAIM_ANCHORS,
     REQUIRED_CAPABILITY_TAGS,
     REQUIRED_SECTIONS,
     REQUIRED_SUMMARY_KEYS,
+    find_bilingual_fact_drift,
     missing_capability_tags,
     missing_report_sections,
     missing_summary_fields,
@@ -251,6 +253,102 @@ def test_step_test_count_claim_red_when_collect_output_unparsable(tmp_path, monk
 
     assert step.ok is False
     assert "collect" in step.detail
+
+
+# ---------------------------------------------------------------------------
+# T48：README 中英事实一致性。词表自身腐烂（两边同时缺）也必须红。
+# ---------------------------------------------------------------------------
+def _write_bilingual_readmes(tmp_path, pairs=BILINGUAL_FACT_PAIRS):
+    (tmp_path / "README.md").write_text("\n".join(cn for cn, _ in pairs) + "\n", encoding="utf-8")
+    (tmp_path / "README.en.md").write_text("\n".join(en for _, en in pairs) + "\n", encoding="utf-8")
+
+
+def test_registered_bilingual_facts_exist_in_real_readmes():
+    """真仓基线：词表里每一条都必须在两份 README 同时找得到。"""
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    cn = (Path(verify.ROOT) / "README.md").read_text(encoding="utf-8")
+    en = (Path(verify.ROOT) / "README.en.md").read_text(encoding="utf-8")
+    assert find_bilingual_fact_drift(cn, en) == []
+
+
+def test_bilingual_fact_drift_detects_cn_only():
+    issues = find_bilingual_fact_drift("中文事实", "", pairs=(("中文事实", "English fact"),))
+    assert issues == [
+        {
+            "cn": "中文事实",
+            "en": "English fact",
+            "cn_present": True,
+            "en_present": False,
+            "kind": "one_sided",
+        }
+    ]
+
+
+def test_bilingual_fact_drift_detects_en_only():
+    issues = find_bilingual_fact_drift("", "English fact", pairs=(("中文事实", "English fact"),))
+    assert issues[0]["kind"] == "one_sided"
+    assert issues[0]["cn_present"] is False and issues[0]["en_present"] is True
+
+
+def test_bilingual_fact_drift_red_when_registered_pair_is_missing_from_both():
+    """两边一起删也会红：否则词表烂掉后这条门禁会假绿。"""
+    issues = find_bilingual_fact_drift("none", "none", pairs=(("中文事实", "English fact"),))
+    assert issues[0]["kind"] == "missing_both"
+    assert issues[0]["cn_present"] is False and issues[0]["en_present"] is False
+
+
+def test_step_bilingual_fact_parity_green_when_all_pairs_exist(tmp_path, monkeypatch):
+    import scripts.verify as verify
+
+    _write_bilingual_readmes(tmp_path)
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+
+    step = verify.step_bilingual_fact_parity()
+
+    assert step.ok is True, step.detail
+    assert f"{len(BILINGUAL_FACT_PAIRS)} 组" in step.detail
+
+
+def test_step_bilingual_fact_parity_red_when_one_side_drifts(tmp_path, monkeypatch):
+    import scripts.verify as verify
+
+    _write_bilingual_readmes(tmp_path)
+    en_path = tmp_path / "README.en.md"
+    en_path.write_text(en_path.read_text(encoding="utf-8").replace(BILINGUAL_FACT_PAIRS[0][1], "removed"), encoding="utf-8")
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+
+    step = verify.step_bilingual_fact_parity()
+
+    assert step.ok is False
+    assert "EN 单侧缺失" in step.detail and BILINGUAL_FACT_PAIRS[0][1] in step.detail
+
+
+def test_step_bilingual_fact_parity_red_when_readme_missing(tmp_path, monkeypatch):
+    import scripts.verify as verify
+
+    _write_bilingual_readmes(tmp_path)
+    (tmp_path / "README.en.md").unlink()
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+
+    step = verify.step_bilingual_fact_parity()
+
+    assert step.ok is False
+    assert "缺少 README.en.md" in step.detail
+
+
+def test_step_bilingual_fact_parity_is_registered_in_offline_layer():
+    """写出来但没进 main() 的 steps，等于一条永远不跑的自检。"""
+    import re
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    source = (Path(verify.ROOT) / "scripts" / "verify.py").read_text(encoding="utf-8")
+    block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
+    assert "step_bilingual_fact_parity()" in block
 
 
 # ---- 入库件本机身份扫描（T19 的验收式变成自检项）------------------------------

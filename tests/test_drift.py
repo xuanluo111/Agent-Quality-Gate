@@ -14,6 +14,12 @@ def _summary(**over):
         "total_cases": 120,
         "standard_pass": 109,
         "strict_pass": 95,
+        # C08：只有确认同一运行期 harness 的两批才可作统计比较。
+        "harness_fingerprint": {
+            "schema_version": 1,
+            **{field: {"digest": "sha256:" + ("1" if field != "prompt" else "2") * 64}
+               for field in ("scaffold", "prompt", "tools", "retry_policy", "model_version")},
+        },
     }
     base.update(over)
     return base
@@ -33,9 +39,32 @@ def test_significant_regression_flagged():
     strict = report["metrics"]["strict"]
     assert strict["direction"] == "down"
     assert strict["significant"] is True
+    assert strict["p_raw"] == strict["p"]
+    assert strict["p_holm"] < report["alpha"]
+    assert strict["effect_size_pp"] < 0
+    assert strict["cohen_h"] < 0
+    assert strict["noise_band_pp"] > 0
+    assert strict["grade"] == "A"
+    assert report["correction_method"] == "holm_bonferroni"
+    assert report["comparison_count"] == 2
     assert report["verdict"] == "显著劣化"
     assert report["action_required"] is True
-    assert any("显著劣化" in s for s in report["signals"])
+    assert any("p_holm=" in s and "显著劣化" in s for s in report["signals"])
+
+
+def test_raw_significance_flipped_by_holm_is_only_a_lead():
+    # 95/120 → 81/120 的原始 p≈0.041；两项 Holm 校正后≈0.082，不能触发处置。
+    report = compare(_summary(), _summary(run_id="run-B", strict_pass=81))
+    strict = report["metrics"]["strict"]
+    assert strict["p_raw"] < report["alpha"]
+    assert strict["p_holm"] >= report["alpha"]
+    assert strict["correction_flipped"] is True
+    assert strict["significant"] is False
+    assert strict["grade"] == "B"
+    assert report["verdict"] == "统计稳定"
+    assert report["action_required"] is False
+    assert not any("显著劣化" in s for s in report["signals"])
+    assert any("校正后未证实" in s and "不触发漂移处置" in s for s in report["signals"])
 
 
 def test_small_wobble_not_significant():
@@ -74,8 +103,19 @@ def test_main_exit_code_and_json(tmp_path):
     current = tmp_path / "b.json"
     baseline.write_text(json.dumps(_summary()), encoding="utf-8")
     current.write_text(json.dumps(_summary(strict_pass=95)), encoding="utf-8")
-    # 稳定：退出 0
+    # 稳定：退出 0；文本同时披露校正前后与效应量，不只报原始 p。
     assert main(["--baseline", str(baseline), "--current", str(current)]) == 0
     # 劣化：退出 1
     current.write_text(json.dumps(_summary(strict_pass=70)), encoding="utf-8")
     assert main(["--baseline", str(baseline), "--current", str(current), "--json"]) == 1
+
+
+def test_text_output_shows_corrected_evidence(monkeypatch, capsys):
+    import drift_check
+
+    monkeypatch.setattr(drift_check, "load_summary", lambda path: _summary())
+    assert main(["--baseline", "a.json", "--current", "b.json"]) == 0
+    output = capsys.readouterr().out
+    assert "p_raw=1.0 p_holm=1.0" in output
+    assert "效应=+0.00pp 噪声带=" in output
+    assert "强度=C" in output

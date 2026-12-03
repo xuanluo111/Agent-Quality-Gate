@@ -26,7 +26,7 @@ make oracle-selfcheck  # C01 判据自检：题目本身可不可信（0 成本�
 | # | 纪律 | 出处 |
 |---|---|---|
 | 1 | **禁止为过门禁放宽断言**。新增判据只能让门禁更严或持平；让 `verify` 或判据自检"变绿"不是修改用例的理由 | `CONTRIBUTING.md`「评测用例与切代」 |
-| 2 | **绝不为单项改动单独开切代窗口**。改题面/断言会动 `dataset_sha256` → 切代，必须打包进同一窗口 | `CONTRIBUTING.md`；当前代际 `deff7501007cff61` |
+| 2 | **绝不为单项改动单独开切代窗口**。改题面/断言会动 `dataset_sha256` → 切代，必须打包进同一窗口 | `CONTRIBUTING.md`；当前代际 `3d1afcb71bb78c99` |
 | 3 | **环境类故障不是模型失败**。网关拦截、截断、超时、fixture 写不进、沙箱起不来都记 `precondition_failed` / `UNKNOWN`，剔出分母；能力类判据才受 κ 授权约束 | `src/engine/failure_class.py`、`src/engine/gate.py` |
 | 4 | **改 README 的事实性内容（数字、能力、判据、限制）必须同提交更新 `README.en.md`**；来不及就显式写滞后声明，不允许静默漂移 | `CONTRIBUTING.md`「双语文档」 |
 | 5 | **含业务逻辑的代码必须配套单元测试**；文档里的 mermaid 须过校验（≤8.8.3、`classDef`、禁 ASCII 图），没跑解析器不许说"图没问题" | `CONTRIBUTING.md`「提交前检查」 |

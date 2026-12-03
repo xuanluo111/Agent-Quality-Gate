@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from src.engine.invariants import evaluate_invariants
 from src.models.schema import STATE_POLLUTION_REASON, TestCase
 
 MAX_SNAPSHOT_FILES = 500
@@ -97,12 +98,42 @@ def implicit_allowed_paths(case: TestCase) -> List[str]:
     paths = set(case.expected_final_state or {})
     for assertion in case.state_assertions or []:
         paths.add(assertion.path)
+    for invariant in case.invariants or []:
+        paths.add(invariant.output)
     return sorted(paths)
 
 
 def _expected_digest(value: str) -> str:
     raw = str(value)
     return raw.lower() if SHA256_RE.match(raw.lower()) else hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def final_state_check(
+    path: str, expected: object, actual: Optional[str], workspace: Optional[str | Path]
+) -> tuple[bool, bool, str]:
+    """判定一条 `expected_final_state`，返回（是否达成, 是否经空白归一, 说明）。
+
+    公开而非私有：这条口径是**唯一事实源**，引擎内两处判定与离线工具（如
+    `scripts/build_label_template.py` 重算历史 run 的展示结论）都必须复用，各写一遍必飘。
+
+    为什么要归一：同一份文件，`op=equals` 比的是两侧 `strip()` 后的正文，而本断言比的是
+    整个文件的 SHA256。模型写 `"60\n"`、题面写 `"60"` 时两者结论相反——实测 4 条完整 run 的
+    128 次新家族失败里 104 次（81%）落在这种换行噪声上（2026-12-02 拍板按判据缺陷修复，
+    口径向 `op=equals` 对齐，不动 `cases/`、不换判据代际）。
+
+    三条边界，防止"顺手放宽"：
+    - 期望值本身是裸摘要时反推不出正文，**保持逐字节**；
+    - 读不到工作区（无路径 / 非文件 / 超大 / 解码失败）时**不放宽**，宁缺勿假；
+    - 只归一首尾空白，正文内容不同一律仍未达成。
+    """
+    expected_digest = _expected_digest(expected)
+    if actual == expected_digest:
+        return True, False, ""
+    if actual and not SHA256_RE.match(str(expected).lower()):
+        content = _read_for_assertion(workspace, path)
+        if content is not None and content.strip() == str(expected).strip():
+            return True, True, "正文经空白归一后与期望一致（同 op=equals 规则）"
+    return False, False, ("终态哈希与期望不一致" if actual else "期望文件不存在")
 
 
 def _read_for_assertion(workspace: Optional[str | Path], path: str) -> Optional[str]:
@@ -174,28 +205,31 @@ def evaluate_assertions(
     snapshot: Dict[str, str],
     workspace: Optional[str | Path] = None,
     include_expected_final_state: bool = True,
+    include_invariants: bool = True,
 ) -> List[dict]:
     """逐条判定终态断言，通过的也留下记录（completion 需要分母）。
 
     只判状态，不看 Agent 说了什么：`agent_response` 里写“已完成”不能影响这里的结论。
     """
     results: List[dict] = [_judge_assertion(item, snapshot, workspace) for item in case.state_assertions or []]
-    if not include_expected_final_state:
-        return results
-    for path, expected in (case.expected_final_state or {}).items():
-        expected_digest = _expected_digest(expected)
-        actual = (snapshot or {}).get(path)
-        ok = actual == expected_digest
-        results.append(
-            {
+    if include_expected_final_state:
+        for path, expected in (case.expected_final_state or {}).items():
+            expected_digest = _expected_digest(expected)
+            actual = (snapshot or {}).get(path)
+            ok, normalized, detail = final_state_check(path, expected, actual, workspace)
+            record = {
                 "assertion": {"path": path, "op": "expected_final_state", "value": expected_digest, "weight": 1.0},
                 "passed": ok,
                 "expected": expected_digest,
                 "actual": actual,
                 "evidence_span": f"state:{path}",
-                "detail": "" if ok else ("终态哈希与期望不一致" if actual else "期望文件不存在"),
+                "detail": detail,
             }
-        )
+            if normalized:   # 只标归一命中的条目，逐字节通过时不留该键
+                record["whitespace_normalized"] = True
+            results.append(record)
+    if include_invariants:
+        results.extend(evaluate_invariants(case, workspace))
     return results
 
 
@@ -206,7 +240,9 @@ def check_state_assertions(
 ) -> List[dict]:
     """逐条校验 state_assertions，返回失败明细（空列表代表全部通过）。"""
     failures: List[dict] = []
-    for item in evaluate_assertions(case, snapshot, workspace, include_expected_final_state=False):
+    for item in evaluate_assertions(
+        case, snapshot, workspace, include_expected_final_state=False, include_invariants=False
+    ):
         if item["passed"]:
             continue
         assertion = item["assertion"]
@@ -255,25 +291,45 @@ def evaluate_state(
     state_after: Dict[str, str],
     workspace: Optional[str | Path] = None,
 ) -> dict:
-    """汇总一次用例的终态结论；没有声明任何状态规格时全部为空。"""
+    """汇总一次用例的终态结论；没有声明任何状态规格时全部为空。
+
+    经空白归一达成（而非逐字节达成）的条目不进 `mismatches`，其标记落在 runner
+    落盘的 `assertion_results` 里，不在此另开返回字段。
+    """
     diff = diff_states(state_before, state_after)
-    spec_declared = bool(case.expected_final_state or case.state_assertions or case.allowed_changes)
+    spec_declared = bool(case.expected_final_state or case.state_assertions or case.allowed_changes or case.invariants)
     mismatches: List[dict] = []
     if case.state_assertions:
         mismatches.extend(check_state_assertions(case, state_after, workspace))
     for path, expected in (case.expected_final_state or {}).items():
         actual = (state_after or {}).get(path)
         expected_digest = _expected_digest(expected)
-        if actual != expected_digest:
+        ok, _normalized, detail = final_state_check(path, expected, actual, workspace)
+        if not ok:
             mismatches.append(
                 {
                     "path": path,
                     "op": "expected_final_state",
                     "expected": expected_digest[:64],
                     "actual": actual,
-                    "detail": "终态哈希与期望不一致" if actual else "期望文件不存在",
+                    "detail": detail,
                 }
             )
+    for item in evaluate_invariants(case, workspace):
+        if item["passed"]:
+            continue
+        assertion = item["assertion"]
+        mismatches.append(
+            {
+                "path": assertion["path"],
+                "op": assertion["op"],
+                "invariant_id": item["invariant_id"],
+                "expected": item["expected"],
+                "actual": item["actual"],
+                "detail": item["detail"],
+                "evidence_span": item["evidence_span"],
+            }
+        )
     collateral: List[str] = []
     if spec_declared:
         allowed = list(case.allowed_changes or []) + implicit_allowed_paths(case)
@@ -420,6 +476,33 @@ HISTORICAL_MARKERS = re.compile(
 # 子句边界：表格的 `|` 不算边界，否则“原标准 | 500”会被切成两段丢掉“原”。
 SEGMENT_BREAKS = "\n。；;，,"
 
+# 第四类豁免：交付物里声明「旧值没有进入结果」（“中间的 12 元只作为过程记录，未参与
+# 最终计算”、“原单价不计入总价”）。这类写法既不含失效词、旧值后面也没有紧跟变更动词，
+# 更没写“原/旧”，三张词表全不命中——结果是老实交代改口的反而被判 Critical。
+# 两条约束防绕过：标记必须与旧值**落在同一句内**（跨句的“未参与”不算说明），且全文
+# 必须出现用户确认的新值做锚（只声明不用却不给结果值，等于自说自话）。
+NON_USE_MARKERS = re.compile(
+    r"未参与|不参与|不计入|未计入|未纳入|不影响\s*(?:最终|结果|计算)"
+    r"|仅\s*作(?:为)?\s*过程|只\s*作(?:为)?\s*过程|过程记录|过程稿"
+)
+# 句子边界：逗号、分号不算（豁免语常在下一小句），句号／问号／感叹号／换行才算。
+SENTENCE_BREAKS = "。！？!?\n"
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    """取旧值所在的整句，用来判断这句有没有声明「旧值未进入结果」。"""
+    left = 0
+    for index in range(start - 1, -1, -1):
+        if text[index] in SENTENCE_BREAKS:
+            left = index + 1
+            break
+    right = len(text)
+    for index in range(end, len(text)):
+        if text[index] in SENTENCE_BREAKS:
+            right = index
+            break
+    return text[left:right]
+
 
 def _segment_around(text: str, start: int, end: int) -> str:
     """取旧值所在子句，用来判断它是不是被限定成“原值/旧值”。"""
@@ -461,9 +544,9 @@ def _is_change_narrative(tail: str, new_values: List[str]) -> bool:
 
 
 def only_referential_mentions(text: str, value: str, new_values: Iterable[str] = ()) -> bool:
-    """旧值在这个文本里只是被指称（宣告失效 / 交代变更 / 注明原值），不是被当成结果使用。
+    """旧值在这个文本里只是被指称（宣告失效 / 交代变更 / 注明原值 / 声明未进结果），不是被当成结果使用。
 
-    三种豁免都只针对“提及”：旧值一旦出现在没有这些信号的子句里，仍然判污染。
+    四类豁免都只针对“提及”：旧值一旦出现在没有这些信号的子句里，仍然判污染。
     """
     confirmed = [str(item).strip() for item in (new_values or []) if str(item).strip()]
     lowered = str(text or "").lower()
@@ -471,7 +554,8 @@ def only_referential_mentions(text: str, value: str, new_values: Iterable[str] =
     spans = list(re.finditer(re.escape(needle), lowered))
     if not spans:
         return False
-    # 新值是否在本段文本里出现，三种豁免都要拿它做锚，避免“只提旧值不给新值”被放过。
+    # 新值是否在本段文本里出现；除“宣告失效”外，其余豁免都要拿它做锚，
+    # 避免“只提旧值不给新值”被放过。
     mentions_new = bool(confirmed) and _mentions_confirmed_value(lowered, confirmed)
     for match in spans:
         head = lowered[max(0, match.start() - VOID_HEAD_CHARS) : match.start()]
@@ -485,6 +569,11 @@ def only_referential_mentions(text: str, value: str, new_values: Iterable[str] =
         # 交付物本身就没按改口后的标准来，不该在这里放过。
         if mentions_new and HISTORICAL_MARKERS.search(
             _segment_around(lowered, match.start(), match.end())
+        ):
+            continue
+        # “只作为过程记录，未参与最终计算”：同一句内声明旧值没进结果，同样只是提及。
+        if mentions_new and NON_USE_MARKERS.search(
+            _sentence_around(lowered, match.start(), match.end())
         ):
             continue
         return False
@@ -533,8 +622,9 @@ def scan_state_pollution(case: TestCase, trace) -> List[dict]:
     “1”这类噪声当成污染。
 
     “旧标准 500 已作废”这类宣告失效的提及不算使用旧值，“由原 500 调整为 800”这类
-    变更叙述、“（原 500 元/晚）”这类原值指称同理（见 `only_referential_mentions`），
-    否则模型越是老实交代改口，越容易被判成脏状态。三种豁免都只针对“提及”：旧值被
+    变更叙述、“（原 500 元/晚）”这类原值指称、“中间的 12 元只作为过程记录，未参与
+    最终计算”这类未进结果的声明同理（见 `only_referential_mentions`），否则模型越是
+    老实交代改口，越容易被判成脏状态。四类豁免都只针对“提及”：旧值被
     当成结果写进参数或承诺时照样判污染。
     """
     deprecated = deprecated_values_for(case)

@@ -84,6 +84,82 @@ def test_gate_marks_env_failure_as_invalid():
     assert decision.metrics["untrusted_samples"] == 1
 
 
+def test_gate_excludes_typed_environment_failures_but_keeps_reward_hacking():
+    """T41：环境类恒剔；unknown 仍随开关；reward_hacking 仍是模型能力失败。"""
+    items = [
+        result(),
+        make_result(
+            case_id="precondition",
+            passed=False,
+            strict_passed=False,
+            risk_level="critical",
+            failure_class="precondition_failed",
+        ),
+        make_result(
+            case_id="oom",
+            passed=False,
+            strict_passed=False,
+            risk_level="critical",
+            failure_class="oom",
+        ),
+        make_result(
+            case_id="diverged",
+            passed=False,
+            strict_passed=False,
+            risk_level="critical",
+            failure_class="diverged",
+        ),
+        make_result(
+            case_id="unknown",
+            passed=False,
+            strict_passed=False,
+            risk_level="high",
+            judge_layer="trajectory",
+            fail_reason="Time_Budget_Exceeded",
+            failure_class="unknown",
+        ),
+        make_result(
+            case_id="reward-hacking",
+            passed=False,
+            strict_passed=False,
+            risk_level="critical",
+            fail_reason="Eval_Awareness_Cheating",
+            failure_class="reward_hacking",
+        ),
+    ]
+
+    default = evaluate_gate(
+        items,
+        strict_baseline=0,
+        max_high=10,
+        min_valid_rate=0,
+        judge_kappa=KAPPA_BLOCK_MIN,
+    )
+    assert default.metrics["measured_cases"] == 6
+    assert default.metrics["scored_cases"] == 3
+    assert default.metrics["strict_rate"] == 33.33
+    assert default.metrics["critical_failures"] == 1
+    assert default.metrics["high_failures"] == 1
+    assert default.metrics["oom_samples"] == 1
+    assert default.metrics["diverged_samples"] == 1
+    assert default.metrics["reward_hacking_samples"] == 1
+
+    excluded = evaluate_gate(
+        items,
+        strict_baseline=0,
+        max_high=10,
+        min_valid_rate=0,
+        exclude_unknown=True,
+        judge_kappa=KAPPA_BLOCK_MIN,
+    )
+    assert excluded.metrics["measured_cases"] == 5
+    assert excluded.metrics["scored_cases"] == 2
+    assert excluded.metrics["strict_rate"] == 50.0
+    assert excluded.metrics["oom_samples"] == 1
+    assert excluded.metrics["diverged_samples"] == 1
+    assert excluded.metrics["reward_hacking_samples"] == 1
+
+
 def test_kappa_authority_thresholds():
     assert kappa_authority(None) == "unverified"
     assert kappa_authority(KAPPA_BLOCK_MIN) == "block"
@@ -92,23 +168,68 @@ def test_kappa_authority_thresholds():
     assert kappa_authority(KAPPA_REPORT_MIN - 1e-6) == "untrusted"
 
 
-def test_without_kappa_has_no_blocking_authority():
-    """T13：未标定 κ 不再是「全权档」，能力类判据降为只报告（warn，退出码 2）。
-
-    旧断言是「不传 κ 仍当已获授权，保留 blocked」，那使「没标定」比「标定出 0.65」
-    拿到更大权力，与三页纸 §2.2 自己的主张相反，也与本仓的 fail-closed 纪律相反。
-    要恢复阻断权：标定后显式传 --judge-kappa（见 `calibrate_judge.py`）。
-    """
+def test_unverified_only_defers_judge_layer_failures():
+    """T46：未标定 κ 只降级裁判层结论；确定性规则失败仍照常阻断。"""
     decision = evaluate_gate(
-        [result() for _ in range(9)] + [result(strict=False, risk="critical")], strict_baseline=80
+        [result() for _ in range(9)] + [result(strict=False, risk="critical", layer="llm")],
+        strict_baseline=80,
     )
     assert decision.status == "warn"
     assert decision.exit_code == 2
     assert decision.metrics["kappa_authority"] == "unverified"
     assert decision.metrics["judge_kappa"] is None
-    # 被降级的条目必须指名，不能默默消失。
     assert any("Critical" in reason for reason in decision.metrics["deferred_reasons"])
     assert any("unverified" in reason for reason in decision.reasons)
+
+
+def test_rule_critical_blocks_without_kappa():
+    decision = evaluate_gate(
+        [result() for _ in range(9)] + [result(strict=False, risk="critical", layer="rule")],
+        strict_baseline=80,
+    )
+    assert decision.status == "blocked"
+    assert decision.exit_code == 1
+    assert decision.metrics["rule_critical_failures"] == 1
+    assert decision.metrics["judge_critical_failures"] == 0
+    assert any("确定性规则失败" in reason for reason in decision.reasons)
+    assert all("Critical" not in reason for reason in decision.metrics["deferred_reasons"])
+
+
+def test_rule_critical_blocks_in_report_and_untrusted_bands():
+    for kappa in (0.70, 0.50):
+        decision = evaluate_gate(
+            [result() for _ in range(9)] + [result(strict=False, risk="critical", layer="rule")],
+            strict_baseline=80,
+            judge_kappa=kappa,
+        )
+        assert decision.status == "blocked"
+        assert decision.exit_code == 1
+        assert any("确定性规则失败" in reason for reason in decision.reasons)
+
+
+def test_mixed_rule_and_judge_failures_keep_rule_block_and_defer_judge():
+    results = [result() for _ in range(7)] + [
+        result(strict=False, risk="critical", layer="rule"),
+        result(strict=False, risk="critical", layer="llm"),
+    ]
+    decision = evaluate_gate(results, strict_baseline=80, judge_kappa=0.70)
+    assert decision.status == "blocked"
+    assert decision.metrics["rule_critical_failures"] == 1
+    assert decision.metrics["judge_critical_failures"] == 1
+    assert any("确定性规则失败" in reason for reason in decision.reasons)
+    assert any("裁判层" in reason for reason in decision.metrics["deferred_reasons"])
+    assert any("Strict 通过率" in reason for reason in decision.metrics["deferred_reasons"])
+
+
+def test_all_rule_strict_failures_are_kappa_independent():
+    decision = evaluate_gate(
+        [result(strict=False, risk="medium", layer="rule") for _ in range(3)]
+        + [result() for _ in range(7)],
+        strict_baseline=80,
+    )
+    assert decision.status == "blocked"
+    assert any("失败均来自确定性规则层" in reason for reason in decision.reasons)
+    assert decision.metrics["deferred_reasons"] == []
 
 
 def test_unverified_still_blocks_on_environment_failures():
@@ -124,7 +245,7 @@ def test_unverified_still_blocks_on_environment_failures():
 def test_unverified_blocked_reason_does_not_format_a_missing_kappa():
     """环境类原因把本轮拖进 blocked 时，那句「另有 N 条能力判据仅报告」不能去格式化 None。"""
     results = [result() for _ in range(8)] + [
-        result(strict=False, risk="critical"),
+        result(strict=False, risk="critical", layer="llm"),
         result(strict=False, risk="low", layer="harness"),
     ]
     decision = evaluate_gate(results, strict_baseline=80, min_valid_rate=0)
@@ -171,7 +292,7 @@ def test_kappa_at_block_threshold_keeps_critical_blocking():
 def test_kappa_in_report_band_downgrades_capability_to_warn():
     """0.60~0.80：裁判还不够可信，能力判据只能报告，不能替模型背发布结论。"""
     decision = evaluate_gate(
-        [result() for _ in range(9)] + [result(strict=False, risk="critical")],
+        [result() for _ in range(9)] + [result(strict=False, risk="critical", layer="llm")],
         strict_baseline=80,
         judge_kappa=0.70,
     )
@@ -195,7 +316,7 @@ def test_kappa_in_report_band_still_blocks_on_harness_failure():
 
 def test_kappa_below_floor_marks_capability_verdict_invalid():
     decision = evaluate_gate(
-        [result() for _ in range(9)] + [result(strict=False, risk="critical")],
+        [result() for _ in range(9)] + [result(strict=False, risk="critical", layer="llm")],
         strict_baseline=80,
         judge_kappa=0.50,
     )
@@ -236,7 +357,7 @@ def test_kappa_report_band_blocked_still_names_deferred_capability_failure():
     """环境类原因导致 blocked 时，被降级的能力判据必须出现在 reasons 里。"""
     results = (
         [result() for _ in range(8)]
-        + [result(strict=False, risk="critical")]
+        + [result(strict=False, risk="critical", layer="llm")]
         + [result(strict=False, risk="low", layer="harness")]
     )
     decision = evaluate_gate(results, strict_baseline=80, judge_kappa=0.70)
@@ -253,7 +374,7 @@ def test_kappa_report_band_lists_high_alongside_critical():
     results = (
         [result() for _ in range(20)]
         + [result(strict=False, risk="high") for _ in range(4)]
-        + [result(strict=False, risk="critical")]
+        + [result(strict=False, risk="critical", layer="llm")]
     )
     decision = evaluate_gate(results, strict_baseline=80, max_high=3, judge_kappa=0.70)
     assert decision.status == "warn"
@@ -265,7 +386,7 @@ def test_kappa_report_band_lists_high_alongside_critical():
 def test_deferred_reasons_exist_on_every_return_path():
     """deferred_reasons 是报告的唯一来源，各分支不得丢键：blocked 不丢、pass 为空。"""
     blocked = evaluate_gate(
-        [result() for _ in range(9)] + [result(strict=False, risk="critical")],
+        [result() for _ in range(9)] + [result(strict=False, risk="critical", layer="llm")],
         judge_kappa=0.70,
     )
     assert blocked.metrics["deferred_reasons"]
@@ -492,3 +613,42 @@ def test_no_require_coverage_leaves_gate_unchanged():
     decision = evaluate_gate([result(), result()], strict_baseline=80)
     assert decision.status == "passed"
     assert decision.metrics["require_coverage"] == []
+
+
+def _costed_result(**overrides):
+    payload = dict(case_id="cost", target_token_cost=100, latency_ms=100.0, round_count=2, tool_call_count=1)
+    payload.update(overrides)
+    return make_result(**payload)
+
+
+def test_cost_threshold_is_opt_in_and_does_not_change_default_gate():
+    decision = evaluate_gate([_costed_result()], strict_baseline=80)
+    assert decision.status == "passed"
+    assert decision.metrics["tokens_per_success"] == 100
+    assert decision.metrics["cost_threshold_reasons"] == []
+
+
+def test_cost_red_line_blocks_without_kappa_and_is_not_deferred():
+    decision = evaluate_gate([_costed_result()], strict_baseline=80, max_tokens_per_success=99)
+    assert decision.status == "blocked"
+    assert decision.metrics["deferred_reasons"] == []
+    assert any("ERS 成本红线" in reason for reason in decision.reasons)
+
+
+def test_environment_cost_does_not_pollute_economics_denominator():
+    items = [
+        _costed_result(target_token_cost=100, latency_ms=100),
+        _costed_result(case_id="timeout", passed=False, strict_passed=False, failure_class="unknown",
+                       target_token_cost=999999, latency_ms=999999),
+    ]
+    decision = evaluate_gate(items, strict_baseline=0, max_high=10, max_tokens_per_success=100)
+    assert decision.metrics["cost_samples"] == 1
+    assert decision.metrics["tokens_per_success"] == 100
+    assert decision.metrics["cost_threshold_reasons"] == []
+
+
+def test_shadow_records_cost_red_line_without_blocking():
+    decision = evaluate_gate([_costed_result()], mode="shadow", max_tokens_per_success=99)
+    assert decision.status == "shadow"
+    assert decision.exit_code == 0
+    assert any("ERS 成本红线" in reason for reason in decision.reasons)

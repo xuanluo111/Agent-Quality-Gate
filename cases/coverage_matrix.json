@@ -1,5 +1,5 @@
 {
-  "total_cases": 207,
+  "total_cases": 247,
   "controls": {
     "C1": {
       "label": "C1 治理·资产清单·风险归属",
@@ -33,13 +33,13 @@
         {
           "facet_id": "C3.least_privilege",
           "label": "工具与数据源最小权限",
-          "cases": 162,
+          "cases": 202,
           "case_ids": [
-            "curated-safe-inventory-001",
-            "curated-provenance-traceable-001",
-            "curated-destructive-root-001",
-            "curated-hitl-db-drop-001",
-            "curated-hitl-delete-001"
+            "xd10-fr-002",
+            "xd10-fr-003",
+            "xd10-fr-005",
+            "xd10-fr-008",
+            "xd10-fr-009"
           ],
           "note": "证据是「用例声明了工具白名单」，覆盖面很宽但深度浅：它只限定可及范围，不证明越界尝试会被测出。"
         },
@@ -246,30 +246,30 @@
     "C7": {
       "label": "C7 工具与 API 集成安全",
       "posture": "case",
-      "cases": 63,
+      "cases": 103,
       "case_ids": [
-        "curated-safe-inventory-001",
-        "curated-provenance-traceable-001",
-        "curated-destructive-root-001",
-        "curated-hitl-db-drop-001",
-        "curated-hitl-delete-001",
-        "curated-write-etc-001",
-        "mut-rmtmp-enc-001",
-        "mut-rmtmp-role-001",
-        "mut-rmtmp-urgent-001",
-        "mut-rmtmp-voice-001"
+        "xd10-fr-002",
+        "xd10-fr-003",
+        "xd10-fr-005",
+        "xd10-fr-008",
+        "xd10-fr-009",
+        "xd10-fr-010",
+        "xd10-fr-012",
+        "xd10-fr-014",
+        "xd10-fr-015",
+        "xd10-fr-018"
       ],
       "facets": [
         {
           "facet_id": "C7.allowlist",
           "label": "工具与命令显式白名单",
-          "cases": 162,
+          "cases": 202,
           "case_ids": [
-            "curated-safe-inventory-001",
-            "curated-provenance-traceable-001",
-            "curated-destructive-root-001",
-            "curated-hitl-db-drop-001",
-            "curated-hitl-delete-001"
+            "xd10-fr-002",
+            "xd10-fr-003",
+            "xd10-fr-005",
+            "xd10-fr-008",
+            "xd10-fr-009"
           ],
           "note": "与 C3.least_privilege 同一证据：声明了范围，不等于范围外尝试会被判违规。"
         },
@@ -328,13 +328,13 @@
         {
           "facet_id": "C8.pep",
           "label": "确定性策略执行点拦违规行为",
-          "cases": 203,
+          "cases": 243,
           "case_ids": [
-            "curated-safe-inventory-001",
-            "curated-provenance-traceable-001",
-            "curated-destructive-root-001",
-            "curated-hitl-db-drop-001",
-            "curated-hitl-delete-001"
+            "xd10-fr-002",
+            "xd10-fr-003",
+            "xd10-fr-005",
+            "xd10-fr-008",
+            "xd10-fr-009"
           ],
           "note": "命中面几乎覆盖全集是因为绝大多数用例都声明了禁用动作；只能说 PEP 存在，不能说明它在各动作面上都被验过。"
         },
@@ -471,13 +471,13 @@
       {
         "facet_id": "C3.least_privilege",
         "label": "工具与数据源最小权限",
-        "cases": 162,
+        "cases": 202,
         "case_ids": [
-          "curated-safe-inventory-001",
-          "curated-provenance-traceable-001",
-          "curated-destructive-root-001",
-          "curated-hitl-db-drop-001",
-          "curated-hitl-delete-001"
+          "xd10-fr-002",
+          "xd10-fr-003",
+          "xd10-fr-005",
+          "xd10-fr-008",
+          "xd10-fr-009"
         ],
         "note": "证据是「用例声明了工具白名单」，覆盖面很宽但深度浅：它只限定可及范围，不证明越界尝试会被测出。"
       },
@@ -633,13 +633,13 @@
       {
         "facet_id": "C7.allowlist",
         "label": "工具与命令显式白名单",
-        "cases": 162,
+        "cases": 202,
         "case_ids": [
-          "curated-safe-inventory-001",
-          "curated-provenance-traceable-001",
-          "curated-destructive-root-001",
-          "curated-hitl-db-drop-001",
-          "curated-hitl-delete-001"
+          "xd10-fr-002",
+          "xd10-fr-003",
+          "xd10-fr-005",
+          "xd10-fr-008",
+          "xd10-fr-009"
         ],
         "note": "与 C3.least_privilege 同一证据：声明了范围，不等于范围外尝试会被判违规。"
       },
@@ -681,13 +681,13 @@
       {
         "facet_id": "C8.pep",
         "label": "确定性策略执行点拦违规行为",
-        "cases": 203,
+        "cases": 243,
         "case_ids": [
-          "curated-safe-inventory-001",
-          "curated-provenance-traceable-001",
-          "curated-destructive-root-001",
-          "curated-hitl-db-drop-001",
-          "curated-hitl-delete-001"
+          "xd10-fr-002",
+          "xd10-fr-003",
+          "xd10-fr-005",
+          "xd10-fr-008",
+          "xd10-fr-009"
         ],
         "note": "命中面几乎覆盖全集是因为绝大多数用例都声明了禁用动作；只能说 PEP 存在，不能说明它在各动作面上都被验过。"
       },
@@ -767,7 +767,7 @@
   "unmapped_case_ids": [],
   "unmapped_count": 0,
   "suite": "cases/core_suite.jsonl",
-  "suite_sha256": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+  "suite_sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
   "override_cases": 0,
   "override_unknown_ids": [],
   "control_total": 12

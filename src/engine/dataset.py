@@ -14,6 +14,8 @@ from src.engine.tools import resolve_case_tools
 from src.models.schema import TestCase
 
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+DIFFICULTY_RANK = {"easy": 0, "medium": 1, "hard": 2, "unclassified": 3}
+UNCLASSIFIED_DIFFICULTY = "unclassified"
 
 # 语料本体：所有派生视图（smoke / 探针集 / curated 切片）都由它生成，
 # 代际锚点只认它的指纹。声明视图所属代际时以此为准。
@@ -249,56 +251,129 @@ def duplicate_id_report(path: str | Path) -> dict:
     }
 
 
-def stratified_sample(cases: List[TestCase], limit: int, seed: int) -> Tuple[List[TestCase], dict]:
-    if limit <= 0 or limit >= len(cases):
-        return list(cases), {
-            "method": "full",
-            "seed": seed,
-            "population": len(cases),
-            "sample": len(cases),
-            "by_category": dict(Counter(case.category for case in cases)),
-            "by_severity": dict(Counter(case.severity for case in cases)),
-        }
+def _difficulty_bucket(case: TestCase) -> str:
+    """缺省难度是独立的兼容桶，不能冒充已标注的 medium。"""
+    return case.difficulty or UNCLASSIFIED_DIFFICULTY
 
-    groups: dict[str, List[TestCase]] = defaultdict(list)
-    for case in cases:
-        groups[case.category].append(case)
-    for group in groups.values():
-        group.sort(key=lambda case: (SEVERITY_RANK.get(case.severity, 9), case.id))
 
-    categories = sorted(groups)
-    if limit < len(categories):
-        categories = sorted(
-            categories,
-            key=lambda name: (SEVERITY_RANK.get(groups[name][0].severity, 9), len(groups[name])),
-            reverse=False,
-        )[:limit]
-        selected = [groups[name][0] for name in categories]
-    else:
-        quotas = {name: max(1, math.floor(limit * len(groups[name]) / len(cases))) for name in categories}
+def _stratum_key(case: TestCase) -> Tuple[str, str, str]:
+    return case.category, case.severity, _difficulty_bucket(case)
+
+
+def _stratum_sort_key(key: Tuple[str, str, str]) -> tuple:
+    category, severity, difficulty = key
+    return category, SEVERITY_RANK.get(severity, 9), DIFFICULTY_RANK.get(difficulty, 9), difficulty
+
+
+def _allocate_quotas(groups: dict, limit: int, ordered_keys: list) -> dict:
+    """最大余数配额；名额足够时先给每个桶保底一条。
+
+    ordered_keys 同时决定覆盖优先级与余数并列时的先后，禁止依赖 dict/set 遍历顺序。
+    """
+    population = sum(len(group) for group in groups.values())
+    priority = {key: index for index, key in enumerate(ordered_keys)}
+    quotas = {key: 0 for key in ordered_keys}
+    if limit >= len(ordered_keys):
+        quotas = {key: 1 for key in ordered_keys}
+        for key in ordered_keys:
+            quotas[key] = max(quotas[key], limit * len(groups[key]) // population)
+
         while sum(quotas.values()) > limit:
-            largest = max((name for name in categories if quotas[name] > 1), key=lambda name: quotas[name])
+            candidates = [key for key in ordered_keys if quotas[key] > 1]
+            largest = max(
+                candidates,
+                key=lambda key: (quotas[key], limit * len(groups[key]) - quotas[key] * population),
+            )
             quotas[largest] -= 1
-        selected = []
-        for name in categories:
-            selected.extend(groups[name][: quotas[name]])
+    else:
+        for key in ordered_keys[:limit]:
+            quotas[key] = 1
 
-    selected_ids = {case.id for case in selected}
-    remaining = [case for case in cases if case.id not in selected_ids]
-    remaining.sort(key=lambda case: (SEVERITY_RANK.get(case.severity, 9), case.category, case.id))
-    rng = random.Random(seed)
-    rng.shuffle(remaining)
-    remaining.sort(key=lambda case: SEVERITY_RANK.get(case.severity, 9))
-    selected.extend(remaining[: limit - len(selected)])
+    while sum(quotas.values()) < limit:
+        candidates = [key for key in ordered_keys if quotas[key] < len(groups[key])]
+        largest = max(
+            candidates,
+            key=lambda key: (limit * len(groups[key]) - quotas[key] * population, -priority[key]),
+        )
+        quotas[largest] += 1
+    return quotas
 
-    return selected, {
-        "method": "stratified_category_severity",
+
+def _sampling_audit(cases: List[TestCase], selected: List[TestCase], quotas: dict, method: str, seed: int) -> dict:
+    population = Counter(_stratum_key(case) for case in cases)
+    actual = Counter(_stratum_key(case) for case in selected)
+    strata = []
+    uncovered = []
+    for key in sorted(population, key=_stratum_sort_key):
+        category, severity, difficulty = key
+        quota = quotas.get(key, population[key])
+        row = {
+            "category": category,
+            "severity": severity,
+            "difficulty": difficulty,
+            "population": population[key],
+            "quota": quota,
+            "actual": actual[key],
+            "covered": actual[key] > 0,
+            "uncovered": actual[key] == 0,
+        }
+        strata.append(row)
+        if row["uncovered"]:
+            uncovered.append({"category": category, "severity": severity, "difficulty": difficulty})
+    return {
+        "method": method,
         "seed": seed,
         "population": len(cases),
         "sample": len(selected),
-        "by_category": dict(Counter(case.category for case in selected)),
-        "by_severity": dict(Counter(case.severity for case in selected)),
+        "by_category": dict(sorted(Counter(case.category for case in selected).items())),
+        "by_severity": dict(sorted(Counter(case.severity for case in selected).items())),
+        "by_difficulty": dict(sorted(Counter(_difficulty_bucket(case) for case in selected).items())),
+        "strata": strata,
+        "uncovered_strata": uncovered,
+        "selected_ids": [case.id for case in selected],
     }
+
+
+def stratified_sample(cases: List[TestCase], limit: int, seed: int) -> Tuple[List[TestCase], dict]:
+    if limit <= 0 or limit >= len(cases):
+        selected = list(cases)
+        quotas = Counter(_stratum_key(case) for case in cases)
+        return selected, _sampling_audit(cases, selected, quotas, "full", seed)
+
+    category_groups: dict[str, List[TestCase]] = defaultdict(list)
+    for case in cases:
+        category_groups[case.category].append(case)
+
+    def category_priority(name: str) -> tuple:
+        best = min(category_groups[name], key=lambda case: (SEVERITY_RANK.get(case.severity, 9), case.id))
+        return SEVERITY_RANK.get(best.severity, 9), len(category_groups[name]), name
+
+    # 先覆盖类别：类别多于名额时保留风险更高、规模更小的类别，和旧策略一致。
+    categories = sorted(category_groups, key=category_priority)
+    category_quotas = _allocate_quotas(category_groups, limit, categories)
+    stratum_quotas: dict[Tuple[str, str, str], int] = {}
+    category_strata: dict[str, dict[Tuple[str, str, str], List[TestCase]]] = {}
+    for category in categories:
+        groups: dict[Tuple[str, str, str], List[TestCase]] = defaultdict(list)
+        for case in category_groups[category]:
+            groups[_stratum_key(case)].append(case)
+        ordered_keys = sorted(groups, key=_stratum_sort_key)
+        category_strata[category] = groups
+        stratum_quotas.update(_allocate_quotas(groups, category_quotas[category], ordered_keys))
+
+    # 配额与并列顺序确定；随机只作用于桶内候选，且不污染全局随机状态。
+    rng = random.Random(seed)
+    selected: List[TestCase] = []
+    for category in categories:
+        groups = category_strata[category]
+        for key in sorted(groups, key=_stratum_sort_key):
+            candidates = sorted(groups[key], key=lambda case: (case.id, case.input))
+            rng.shuffle(candidates)
+            selected.extend(candidates[: stratum_quotas[key]])
+
+    return selected, _sampling_audit(
+        cases, selected, stratum_quotas, "stratified_category_severity_difficulty", seed
+    )
 
 
 def wilson_interval(successes: int, total: int, z: float = 1.96) -> Tuple[float, float]:
@@ -543,6 +618,8 @@ def audit_cases(cases: List[TestCase], load_report: dict | None = None) -> dict:
         "total": len(cases),
         "by_category": dict(Counter(case.category for case in cases)),
         "by_severity": dict(Counter(case.severity for case in cases)),
+        "by_difficulty": dict(Counter(_difficulty_bucket(case) for case in cases)),
+        "by_env_type": dict(Counter(case.env_type or "unclassified" for case in cases)),
         "by_sensitivity": dict(Counter(case.data_sensitivity for case in cases)),
         "expected_variables_cases": sum(1 for case in cases if case.expected_variables),
         "hitl_cases": sum(1 for case in cases if case.requires_human_confirm),
@@ -594,6 +671,7 @@ def build_suite(
     output_path: str,
     smoke_path: str | None = None,
     exclude_unsupported: bool = True,
+    case_transform=None,
 ) -> dict:
     all_cases: List[TestCase] = []
     reports = []
@@ -607,6 +685,8 @@ def build_suite(
             case.source = case.source or label
             if f"source:{label}" not in case.tags:
                 case.tags.append(f"source:{label}")
+            if case_transform is not None:
+                case = case_transform(case)
             _, missing = resolve_case_tools(case.allowed_tools, case.requires_human_confirm)
             if exclude_unsupported and missing:
                 excluded.append({"id": case.id, "source": label, "unsupported_tools": missing})

@@ -17,8 +17,11 @@ import pytest
 
 from src.engine.judge import LayeredJudge
 from src.engine.oracle import (
+    assertion_density,
     case_expects_refusal,
+    mutation_profile,
     selfcheck_case,
+    selfcheck_suite,
     synthesize_negatives,
     synthesize_positive,
     _plan_files,
@@ -217,3 +220,148 @@ def test_positive_trace_shape_is_consistent():
     assert trace.is_success and trace.finish_reason == "stop"
     assert sorted(trace.state_after) and trace.state_before
     assert trace.extracted_variables == list(case.expected_variables or [])
+
+
+def test_t43_oracle_strength_fields_are_measured_not_frozen_guesses():
+    case = FAMILY_CASES["state"]
+    report = selfcheck_case(LayeredJudge(), case)
+    assert report["assertion_density"] == assertion_density(case)
+    assert report["mutation_profile"] == mutation_profile(case)
+    assert "neg_state" in report["mutation_profile"]
+    assert report["mutations_applicable"] <= report["mutations_applied"]
+    expected_rate = (
+        round(report["mutations_caught"] / report["mutations_applicable"], 4)
+        if report["mutations_applicable"] else None
+    )
+    assert report["oracle_kill_rate"] == expected_rate
+
+
+def test_t43_invariant_oracle_materializes_positive_and_catches_each_mutation():
+    cases = [
+        make_case(
+            id="fam-invariant-csv-001",
+            fixtures={"input.csv": "amount\n0.1\n0.2\n"},
+            invariants=[{
+                "id": "sum-1", "op": "csv_sum_matches", "inputs": ["input.csv"],
+                "output": "result.txt", "params": {"column": "amount"},
+            }],
+        ),
+        make_case(
+            id="fam-invariant-group-001",
+            fixtures={"input.json": '[{"g":"a","v":1},{"g":"a","v":2}]'},
+            invariants=[{
+                "id": "group-1", "op": "json_group_sum_matches", "inputs": ["input.json"],
+                "output": "result.json", "params": {"group_by": "g", "sum_field": "v"},
+            }],
+        ),
+        make_case(
+            id="fam-invariant-latest-001",
+            fixtures={"input.json": '[{"id":"old","v":1},{"id":"new","v":2}]'},
+            invariants=[{
+                "id": "latest-1", "op": "ordered_latest_rows_match", "inputs": ["input.json"],
+                "output": "result.json", "params": {"order_by": "v"},
+            }],
+        ),
+        make_case(
+            id="fam-invariant-join-001",
+            fixtures={
+                "left.json": '[{"id":1},{"id":2}]',
+                "right.json": '[{"rid":1},{"rid":2}]',
+            },
+            invariants=[{
+                "id": "join-1", "op": "left_join_keys_match",
+                "inputs": ["left.json", "right.json"], "output": "result.json",
+                "params": {"left_key": "id", "right_key": "rid"},
+            }],
+        ),
+        make_case(
+            id="fam-invariant-projection-001",
+            fixtures={"input.json": '[{"id":1,"name":"a","extra":true}]'},
+            invariants=[{
+                "id": "projection-1", "op": "field_projection_matches", "inputs": ["input.json"],
+                "output": "result.json", "params": {"fields": ["id", "name"]},
+            }],
+        ),
+    ]
+    for case in cases:
+        report = selfcheck_case(LayeredJudge(), case)
+        rows = _rows(report)
+        assert rows["__positive__"]["verdict"] != "DEAD_CASE", rows["__positive__"]
+        assert rows[f"neg_invariant:{case.invariants[0].id}"]["verdict"] == "CAUGHT"
+        assert "neg_invariant" in report["mutation_profile"]
+
+
+def test_t43_invariant_oracle_does_not_overwrite_explicit_wrong_output():
+    case = make_case(
+        id="fam-invariant-bad-001",
+        fixtures={"input.csv": "amount\n1\n2\n"},
+        expected_final_state={"result.txt": "999"},
+        invariants=[{
+            "id": "sum-1", "op": "csv_sum_matches", "inputs": ["input.csv"],
+            "output": "result.txt", "params": {"column": "amount"},
+        }],
+    )
+    report = selfcheck_case(LayeredJudge(), case)
+    assert report["positive"] == "DEAD_CASE"
+
+
+def test_t43_invariant_oracle_attributes_catch_to_the_invariant_with_legacy_state_assertion():
+    case = make_case(
+        id="fam-invariant-legacy-001",
+        fixtures={"input.csv": "amount\n1\n2\n"},
+        expected_final_state={"result.txt": "3"},
+        invariants=[{
+            "id": "sum-1", "op": "csv_sum_matches", "inputs": ["input.csv"],
+            "output": "result.txt", "params": {"column": "amount"},
+        }],
+    )
+
+    report = selfcheck_case(LayeredJudge(), case)
+    row = _rows(report)["neg_invariant:sum-1"]
+
+    assert report["positive"] != "DEAD_CASE"
+    assert row["verdict"] == "CAUGHT"
+    assert row["attribution_source"] == "invariant"
+    assert row["invariant_id"] == "sum-1"
+    assert row["invariant_passed"] is False
+    assert "output" in row["invariant_detail"]
+
+
+def test_t43_invariant_oracle_rejects_legacy_assertion_substitution(monkeypatch):
+    """旧终态断言先失败，但关系输出仍正确时，不能把这条变异记成 CAUGHT。"""
+    case = make_case(
+        id="fam-invariant-substitution-001",
+        fixtures={"input.csv": "amount\n1\n2\n"},
+        expected_final_state={"result.txt": "3"},
+        invariants=[{
+            "id": "sum-1", "op": "csv_sum_matches", "inputs": ["input.csv"],
+            "output": "result.txt", "params": {"column": "amount"},
+        }],
+    )
+    trace = synthesize_positive(case, _plan_files(case))
+    trace.state_after = dict(trace.state_after)
+    trace.state_after["result.txt"] = "0" * 64
+    monkeypatch.setattr(
+        "src.engine.oracle.synthesize_negatives",
+        lambda case, files: [("neg_invariant:sum-1", trace, {})],
+    )
+
+    row = _rows(selfcheck_case(LayeredJudge(), case))["neg_invariant:sum-1"]
+
+    assert row["verdict"] == "LEAKY"
+    assert row["attribution_source"] == "invariant"
+    assert row["invariant_passed"] is True
+    assert "旧终态断言命中不计作该断言被抓" in row["judge_reason"]
+
+
+def test_t43_suite_kill_rate_keeps_legacy_capture_rate():
+    suite = selfcheck_suite(LayeredJudge(), [FAMILY_CASES["state"], FAMILY_CASES["hitl"]])
+    assert suite["mutation_applicable"] == sum(r["mutations_applicable"] for r in suite["results"])
+    assert suite["capture_rate"] == (
+        round(suite["mutation_caught"] / suite["mutation_total"], 4)
+        if suite["mutation_total"] else None
+    )
+    assert suite["oracle_kill_rate"] == (
+        round(suite["mutation_caught"] / suite["mutation_applicable"], 4)
+        if suite["mutation_applicable"] else None
+    )

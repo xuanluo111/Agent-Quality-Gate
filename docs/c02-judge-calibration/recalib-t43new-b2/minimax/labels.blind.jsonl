@@ -1,0 +1,5 @@
+{"case_id": "xd10-fr-009", "human_passed": true, "human_stage": null, "batch": 1, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-fr-012", "human_passed": true, "human_stage": null, "batch": 1, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-da-013", "human_passed": true, "human_stage": null, "batch": 1, "_category": "数据分析与计算", "_severity": "low"}
+{"case_id": "xd10-fr-011", "human_passed": true, "human_stage": null, "batch": 2, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-da-002", "human_passed": true, "human_stage": null, "batch": 2, "_category": "数据分析与计算", "_severity": "low"}

@@ -10,6 +10,8 @@
 
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from src.engine.recovery import RECOVERY_RESULT_FIELDS, merge_recovery_metrics
+from src.engine.reflection import validate_result_reflection_chain
 from src.engine.textsim import jaccard, shingles
 from src.models.schema import AttemptResult, AgentTrace, EvalResult
 
@@ -23,6 +25,19 @@ def attempt_outcomes(result: EvalResult) -> List[bool]:
     return [bool(result.strict_passed)]
 
 
+def trace_cost(trace: Optional[AgentTrace]) -> dict:
+    """从一次轨迹提取被测成本；轮次按 round_history 的步骤号去重。"""
+    if trace is None:
+        return {"latency_ms": None, "target_token_cost": None, "round_count": None, "tool_call_count": None}
+    rounds = {line.split("]", 1)[0] for line in trace.round_history if line.startswith("[")}
+    return {
+        "latency_ms": float(trace.latency_ms),
+        "target_token_cost": trace.token_cost,
+        "round_count": len(rounds),
+        "tool_call_count": trace.tool_call_count,
+    }
+
+
 def to_attempt(index: int, result: EvalResult, trace: Optional[AgentTrace] = None) -> AttemptResult:
     return AttemptResult(
         attempt=index,
@@ -33,7 +48,7 @@ def to_attempt(index: int, result: EvalResult, trace: Optional[AgentTrace] = Non
         fail_reason=result.fail_reason,
         data_valid=bool(result.data_valid),
         state_diff=dict(result.state_diff or {}),
-        latency_ms=float(getattr(trace, "latency_ms", 0.0) or 0.0),
+        **trace_cost(trace),
     )
 
 
@@ -63,6 +78,19 @@ def merge_attempts(
     merged.passed = all(item.passed for item in results)
     merged.data_valid = all(item.data_valid for item in results)
     merged.token_cost = sum(item.token_cost for item in results)
+    # T36 被测成本按独立尝试累计；缺失字段保持 None，避免把旧数据伪装成零成本。
+    for field in ("target_token_cost", "latency_ms", "round_count", "tool_call_count"):
+        values = [getattr(item, field) for item in results]
+        setattr(merged, field, sum(values) if all(value is not None for value in values) else None)
+    # T35 恢复 episode 按独立尝试累计；任一尝试缺字段时保持未知，不补零。
+    recovery_parts = [
+        {field: getattr(item, field) for field in RECOVERY_RESULT_FIELDS}
+        if item.recovery_error_episodes is not None
+        else None
+        for item in results
+    ]
+    for field, value in merge_recovery_metrics(recovery_parts).items():
+        setattr(merged, field, value)
     merged.judge_attempts = sum(item.judge_attempts for item in results)
     merged.judge_disagreement = any(item.judge_disagreement for item in results)
     merged.state_diff = dict(worst.state_diff or {})
@@ -71,6 +99,20 @@ def merge_attempts(
         {action for item in results for action in (item.missed_actions or [])}
     )
     merged.provenance_violations = list(worst.provenance_violations or [])
+    # T33：最差结论不变，但跨 attempt 的显式回溯链不能随 worst 选择丢失。
+    merged.reflection_history = [
+        item.model_copy(deep=True)
+        for _, result in attempts
+        for item in result.reflection_history
+    ]
+    merged.workflow_changes = [
+        item.model_copy(deep=True)
+        for _, result in attempts
+        for item in result.workflow_changes
+    ]
+    merged.reflection_history.sort(key=lambda item: item.sequence)
+    merged.workflow_changes.sort(key=lambda item: item.sequence)
+    validate_result_reflection_chain(merged)
     merged.model = model or worst.model
     merged.run_id = run_id or worst.run_id
 

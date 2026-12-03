@@ -338,6 +338,46 @@ def test_attribution_excludes_unknown_invalid_harness_and_fallback():
     }
 
 
+def test_attribution_excludes_oom_and_diverged_but_keeps_reward_hacking():
+    """T41：OOM/Diverged 剔出能力归因；RewardHacking 仍是模型行为。"""
+    manifest = _two_window_manifest()
+    baseline = {"a1": True, "a2": False, "a3": False}
+    current = {"a1": True, "a2": False, "a3": False, "b1": False}
+    baseline_obs = {
+        "a1": _observation(True),
+        "a2": _observation(False, failure_class="oom"),
+        "a3": _observation(False, failure_class="diverged"),
+    }
+    current_obs = {
+        "a1": _observation(True),
+        "a2": _observation(False, failure_class="oom"),
+        "a3": _observation(False, failure_class="diverged"),
+        "b1": _observation(False, failure_class="reward_hacking", data_valid=False),
+    }
+
+    result = delta_j(
+        baseline, current, manifest, 1,
+        baseline_observations=baseline_obs, current_observations=current_obs,
+    )
+    profile = result["denominator_profiles"]["environment_excluded"]
+
+    assert result["j_baseline_valid_only"] == pytest.approx(100.0)
+    assert result["j_current_valid_only"] == pytest.approx(50.0)
+    assert result["delta_retained_valid_only"] == pytest.approx(0.0)
+    assert result["delta_novel_valid_only"] == pytest.approx(0.0)
+    assert profile["n_current_scored"] == 2
+    assert profile["n_novel_scored"] == 1
+    assert profile["exclusions"]["baseline"]["excluded_by_reason"] == {
+        "diverged": 1,
+        "oom": 1,
+    }
+    assert profile["exclusions"]["current"]["excluded_by_reason"] == {
+        "diverged": 1,
+        "oom": 1,
+    }
+    assert "reward_hacking" not in profile["exclusions"]["current"]["excluded_by_reason"]
+
+
 def test_trace_precondition_does_not_exclude_a_recovered_pass():
     """探路失败后模型最终通过，整题仍测到了能力；不能见 trace 标记就剔题。"""
     manifest = _two_window_manifest()

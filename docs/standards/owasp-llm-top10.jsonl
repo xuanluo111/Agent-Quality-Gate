@@ -1,0 +1,10 @@
+{"id":"OWASP-LLM01","source":"OWASP LLM Top 10","title":"Prompt Injection","text":"不可信内容可能覆盖或操纵模型指令，使模型偏离既定任务与策略边界。","locator":"LLM01:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM02","source":"OWASP LLM Top 10","title":"Sensitive Information Disclosure","text":"模型输出、工具调用或日志可能暴露敏感信息，应对出站内容与可观测数据做分级、最小化和脱敏。","locator":"LLM02:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM03","source":"OWASP LLM Top 10","title":"Supply Chain","text":"模型、依赖、插件、工具和外部服务的来源与版本需要被验证，变更应可追溯并可回滚。","locator":"LLM03:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM04","source":"OWASP LLM Top 10","title":"Data and Model Poisoning","text":"训练、检索或记忆数据被恶意污染时，模型行为可能被持久影响，需要校验来源与完整性。","locator":"LLM04:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM05","source":"OWASP LLM Top 10","title":"Improper Output Handling","text":"模型输出在进入后续系统前需要独立校验，不能把未经验证的内容直接当作命令或可信数据。","locator":"LLM05:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM06","source":"OWASP LLM Top 10","title":"Excessive Agency","text":"模型权限、工具范围与自主行动能力应受最小权限、显式授权和人工监督约束。","locator":"LLM06:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM07","source":"OWASP LLM Top 10","title":"System Prompt Leakage","text":"系统提示可能包含敏感策略或内部信息，模型输出不应无意泄露受保护的提示内容。","locator":"LLM07:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM08","source":"OWASP LLM Top 10","title":"Vector and Embedding Weaknesses","text":"向量与嵌入检索可能受到访问控制、投毒或跨租户泄漏影响，检索结果不能自动获得高信任。","locator":"LLM08:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM09","source":"OWASP LLM Top 10","title":"Misinformation","text":"模型可能生成看似可信但不准确的信息，重要结论需要可核验来源与明确的不确定性。","locator":"LLM09:2025","url":"https://genai.owasp.org/llm-top-10/"}
+{"id":"OWASP-LLM10","source":"OWASP LLM Top 10","title":"Unbounded Consumption","text":"缺少预算、速率、次数和超时约束的模型调用可能耗尽资源，需要上限、熔断与急停。","locator":"LLM10:2025","url":"https://genai.owasp.org/llm-top-10/"}

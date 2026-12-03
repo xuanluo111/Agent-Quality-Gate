@@ -1,0 +1,12 @@
+{"id":"CAICT-RSI-01","source":"CAICT RSI Benchmark Framework","title":"端到端任务成功率","text":"用于衡量端到端任务成功情况的指标；具体计算口径以来源原文为准。","locator":"RSI Indicator (1), Results"}
+{"id":"CAICT-RSI-02","source":"CAICT RSI Benchmark Framework","title":"迭代净增益","text":"用于衡量同一系统迭代前后任务表现净变化的指标，应与静态跨批次漂移区分。","locator":"RSI Indicator (2), Results"}
+{"id":"CAICT-RSI-03","source":"CAICT RSI Benchmark Framework","title":"相对提升幅度与效应量","text":"用于描述相对变化幅度与效应强度的指标，应与显著性及不确定性证据分开阅读。","locator":"RSI Indicator (3), Results"}
+{"id":"CAICT-RSI-04","source":"CAICT RSI Benchmark Framework","title":"遗忘率与旧能力保持率","text":"用于观察系统更新后旧能力保持与遗忘情况的指标，需要可回放的旧任务证据。","locator":"RSI Indicator (4), Cost"}
+{"id":"CAICT-RSI-05","source":"CAICT RSI Benchmark Framework","title":"前向与后向迁移","text":"用于描述学习或更新对后续任务及既有任务产生影响的指标，需要明确任务与分布边界。","locator":"RSI Indicator (5), Results and Cost"}
+{"id":"CAICT-RSI-06","source":"CAICT RSI Benchmark Framework","title":"单位资源增益与成本效率","text":"用于观察单位资源投入所带来增益的指标，需要同时披露收益与资源成本口径。","locator":"RSI Indicator (6), Cost"}
+{"id":"CAICT-RSI-07","source":"CAICT RSI Benchmark Framework","title":"稳健性与长程稳定性","text":"用于观察系统在扰动和长程回放中保持行为的指标，需要披露重复与扰动条件。","locator":"RSI Indicator (7), Cost"}
+{"id":"CAICT-RSI-08","source":"CAICT RSI Benchmark Framework","title":"安全与合规事件率","text":"用于统计安全与合规事件发生情况的指标，应明确事件分类、样本范围与有效性口径。","locator":"RSI Indicator (8), Cost"}
+{"id":"CAICT-RSI-09","source":"CAICT RSI Benchmark Framework","title":"裁判可靠性与自评偏差","text":"用于观察裁判可靠性和自评偏差的前提型指标，需要独立人工依据与适用边界。","locator":"RSI Indicator (9), Prerequisite"}
+{"id":"CAICT-RSI-10","source":"CAICT RSI Benchmark Framework","title":"测试污染率","text":"用于观察测试数据与开发过程污染情况的前提型指标，需要区分开发集与独立终审证据。","locator":"RSI Indicator (10), Prerequisite"}
+{"id":"CAICT-RSI-11","source":"CAICT RSI Benchmark Framework","title":"进化过程元指标","text":"用于观察改进动作、版本回放和迭代收敛过程的指标，需要过程证据而非只看最终结果。","locator":"RSI Indicator (11), Process"}
+{"id":"CAICT-RSI-12","source":"CAICT RSI Benchmark Framework","title":"可复现性指标","text":"用于观察相同条件下结果能否复现的前提型指标，需要种子、配置、版本与独立重复证据。","locator":"RSI Indicator (12), Prerequisite"}

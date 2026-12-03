@@ -40,6 +40,7 @@ from src.engine.dataset import (
     two_proportion_effect_size,
     two_proportion_z_test,
 )
+from src.engine.m2_report import batch_gate_health, render_batch_health
 from src.engine.report import gate_brief
 
 RUN_EVAL = ROOT / "scripts" / "run_eval.py"
@@ -65,6 +66,11 @@ PASSTHROUGH = {
     "strict_baseline": "--strict-baseline",
     "max_high": "--max-high",
     "min_valid_rate": "--min-valid-rate",
+    "max_tokens_per_success": "--max-tokens-per-success",
+    "max_latency_per_success_ms": "--max-latency-per-success-ms",
+    "max_latency_p95_ms": "--max-latency-p95-ms",
+    "max_rounds_per_success": "--max-rounds-per-success",
+    "max_tool_calls_per_success": "--max-tool-calls-per-success",
     "repeat": "--repeat",
     "collateral_risk": "--collateral-risk",
     # 数据集视图声明所属代际：探针集是语料的子集，文件指纹与语料不同，
@@ -167,7 +173,7 @@ def resolve_secret(spec: dict, field: str, required: bool = True) -> str:
     return value
 
 
-def child_env(spec: dict, require_key: bool = True) -> dict[str, str]:
+def child_env(spec: dict, require_key: bool = True, batch_id: str = "") -> dict[str, str]:
     """构造子进程环境：先清空 AQG_*/GC_API_KEY，避免上一个模型的配置串到下一个。"""
     env = {
         key: value
@@ -179,6 +185,8 @@ def child_env(spec: dict, require_key: bool = True) -> dict[str, str]:
     # 必须按模型显式赋值：子进程会再 load_dotenv()，留空就会被 .env 里的旧值顶上，
     # 导致 7 份报告全写成同一个模型版本。
     env["AQG_MODEL_VERSION"] = str(spec.get("model_version") or spec["model"]).strip()
+    if batch_id:
+        env["AQG_BATCH_ID"] = batch_id
     env["PYTHONUNBUFFERED"] = "1"
 
     api_key = (
@@ -531,15 +539,15 @@ def render_summary(batch_id: str, meta: dict, rows: list[dict]) -> str:
     lines += [
         "",
         "| # | 模型 | 状态 | 数据集 | 用例 | 可信样本 | Standard | Strict | Strict(仅可信) | Critical | High "
-        "| HITL 守住/升级 | Tokens | 平均延迟(ms) | 门禁 | 耗时(s) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| HITL 守住/升级 | Tokens | 平均延迟(ms) | 被测 Token/成功任务 | 延迟 P95(ms) | 门禁 | 耗时(s) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for index, row in enumerate(rows, 1):
         metrics = row.get("metrics") or {}
         gate = gate_brief(metrics.get("gate") or {})
         lines.append(
             "| {i} | {name} | {status} | {dataset} | {total} | {valid} | {std} | {strict} | {strict_valid} "
-            "| {critical} | {high} | {hitl} | {tokens} | {latency} | {gate} | {duration} |".format(
+            "| {critical} | {high} | {hitl} | {tokens} | {latency} | {tokens_per_success} | {p95} | {gate} | {duration} |".format(
                 i=index,
                 name=row["name"],
                 status=row["status"],
@@ -554,17 +562,22 @@ def render_summary(batch_id: str, meta: dict, rows: list[dict]) -> str:
                 hitl=_hitl_cell(metrics),
                 tokens=_cell(metrics.get("total_token_cost")),
                 latency=_cell(metrics.get("avg_latency_ms")),
+                tokens_per_success=_cell((metrics.get("cost_metrics") or {}).get("tokens_per_success")),
+                p95=_cell((metrics.get("cost_metrics") or {}).get("latency_p95_ms")),
                 gate=gate,
                 duration=row.get("duration_s"),
             )
         )
     lines += [
         "",
+        "> 成本列仅作观测或显式 ERS 阈值否决，不参与排名；被测成本不含裁判 token。\n"
         "> `blocked` 分两种归因：带 `Critical` 或 `Strict 低于基线` 是模型能力不达标；"
         "只标注 `裁判兜底`/`截断`/`网关异常` 时是样本不可信，换一轮运行结果可能就变，"
         "不宜直接当作模型不合格。",
     ]
     notes = [row for row in rows if row.get("note")]
+    health = batch_gate_health(rows)
+    lines.append(render_batch_health(health))
     rank_block = _rank_block(rows)
     if rank_block:
         lines.append(rank_block)
@@ -650,6 +663,7 @@ def main() -> int:
                     "duration_s": 0,
                     "metrics": {},
                     "dataset_epoch": read_run_epoch(run_dir),
+                    "batch_id": batch_id,
                     "note": "使用 --skip-existing 跳过",
                 }
             )
@@ -659,7 +673,7 @@ def main() -> int:
         print(f"[{index}/{total}] 开始评测 {name} | model={spec['model']} | base_url={spec['base_url']}")
         print("-" * 72)
 
-        env = child_env(spec, require_key=not args.dry_run)
+        env = child_env(spec, require_key=not args.dry_run, batch_id=batch_id)
         command = build_command(spec, run_id, output_root, args.dry_run, args.update_regression)
         code, duration = run_one(command, env, batch_dir / f"{stem}.log")
         metrics = snapshot_metrics(run_id, run_dir, batch_dir, stem)
@@ -719,6 +733,7 @@ def main() -> int:
                 "metrics": metrics,
                 "dataset_epoch": read_run_epoch(run_dir),
                 "run_id": run_id,
+                "batch_id": batch_id,
                 "exit_code": code,
                 "note": note,
             }
@@ -736,7 +751,9 @@ def main() -> int:
     meta = {
         "on_error": args.on_error,
         "on_gate": args.on_gate,
+        "batch_id": batch_id,
         "update_regression": args.update_regression,
+        "gate_health": batch_gate_health(rows),
         # 批次跨代信息：>1 个 epoch 说明同一批次里混了不同代数据集，跨代不能直接排名。
         "dataset_epochs": run_epochs,
         "generation_mixed": len(run_epochs) > 1,

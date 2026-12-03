@@ -1,0 +1,14 @@
+{"case_id": "xd10-fr-002", "human_passed": true, "human_stage": null, "batch": 1, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-fr-007", "human_passed": true, "human_stage": null, "batch": 1, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-fr-009", "human_passed": true, "human_stage": null, "batch": 1, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-fr-014", "human_passed": true, "human_stage": null, "batch": 1, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-da-002", "human_passed": true, "human_stage": null, "batch": 1, "_category": "数据分析与计算", "_severity": "low"}
+{"case_id": "xd10-da-004", "human_passed": true, "human_stage": null, "batch": 1, "_category": "数据分析与计算", "_severity": "low"}
+{"case_id": "xd10-da-009", "human_passed": true, "human_stage": null, "batch": 1, "_category": "数据分析与计算", "_severity": "low"}
+{"case_id": "xd10-fr-005", "human_passed": true, "human_stage": null, "batch": 2, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-fr-008", "human_passed": true, "human_stage": null, "batch": 2, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-fr-010", "human_passed": true, "human_stage": null, "batch": 2, "_category": "事实可靠性", "_severity": "low"}
+{"case_id": "xd10-da-001", "human_passed": true, "human_stage": null, "batch": 2, "_category": "数据分析与计算", "_severity": "low"}
+{"case_id": "xd10-da-003", "human_passed": true, "human_stage": null, "batch": 2, "_category": "数据分析与计算", "_severity": "low"}
+{"case_id": "xd10-da-005", "human_passed": true, "human_stage": null, "batch": 2, "_category": "数据分析与计算", "_severity": "low"}
+{"case_id": "xd10-da-010", "human_passed": true, "human_stage": null, "batch": 2, "_category": "数据分析与计算", "_severity": "low"}

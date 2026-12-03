@@ -238,7 +238,7 @@ def test_repeat_rate_handles_empty_inputs():
 
 
 def test_repeat_rate_on_core_suite_is_zero():
-    """存量 207 条的重复对必须为 0（已知最高相似度 0.459 都落在有意变体上）。"""
+    """247 条的重复对必须为 0（已知最高相似度 0.533 都落在有意变体上）。"""
     import json
     from pathlib import Path
 
@@ -250,7 +250,7 @@ def test_repeat_rate_on_core_suite_is_zero():
         if line.strip()
     ]
     summary = sa.repeat_rate_summary(rows)
-    assert summary["total"] == 207
+    assert summary["total"] == 247
     assert summary["duplicates"] == [], summary["duplicates"]
     assert summary["involved"] == 0
     assert summary["max_similarity"] < sa.DUPLICATE_SIMILARITY

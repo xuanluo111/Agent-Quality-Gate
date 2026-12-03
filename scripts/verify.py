@@ -4,7 +4,8 @@
 分两层：
 - 默认（离线）：pytest、六项能力端到端自检、数据集重建与确定性、题面地基体检
   （C01 判据自检 / C04 可判率与重复率 / C03 spec_leak / K13 case lint /
-  C14′ fixture 预检）、台账责任入账体检（M1），以及入库件本机身份扫描（T19）。
+  C14′ fixture 预检）、台账责任入账体检（M1）、入库件本机身份扫描（T19）、
+  README 中英事实一致性扫描（T48）。
   全程 0 成本，不读 API Key，可以反复跑。
 - --live：真机跑 smoke 前几条，体检产物与报告章节；再加 --repeat 验证 pass^k。
 
@@ -37,6 +38,44 @@ COUNT_CLAIM_ANCHORS = {
     "README.md": "全仓唯一一处单测条数声明",
     "README.en.md": "only unit-test count declared",
 }
+# T48：已登记的双语事实是当前对外契约，必须两侧同时存在。
+# 单侧缺失说明漂移；双侧同时缺失说明词表腐烂——两种都不能假绿。
+# 事实合法下线时同批删词对，不能靠两边一起删来绕过检查。
+BILINGUAL_FACT_PAIRS = (
+    ("轨迹冗余检测", "Trajectory redundancy detection"),
+    ("数据分级路由", "Data-sensitivity routing"),
+    ("抽象能力判别", "Abstraction grading"),
+    ("种子变异造数据", "Seed mutation"),
+    ("通用能力扩展集", "General-capability expansion"),
+    ("T43 离线元数据与关系断言", "T43 offline metadata and relational assertions"),
+    ("HITL 与遗漏动作", "HITL and missed actions"),
+    ("聚合墙钟熔断", "Wall-clock circuit breaker"),
+    ("判据指纹", "Judgment fingerprint"),
+    ("C08 运行期 Harness 指纹", "C08 runtime Harness fingerprint"),
+    ("C25 换 Harness 实验", "C25 swap-harness experiment"),
+    ("跨窗口评测协议", "Cross-window evaluation protocol"),
+    ("噪声带实测标定", "Measured noise-band calibration"),
+    ("Holm–Bonferroni 逐步降阶校正", "Holm–Bonferroni step-down"),
+    ("效应量", "effect size"),
+    ("T36 任务经济性与延迟分位", "T36 task economics and latency percentiles"),
+    ("T35 工具层自救恢复", "T35 tool-level self-recovery"),
+    ("T34 风险台账传播谱系", "T34 risk-ledger propagation lineage"),
+    ("T33 失败回溯与工作流变更", "T33 failure reflection and workflow changes"),
+    ("C06 静态配置审计", "C06 static configuration audit"),
+    ("C07 约束文件自身进审计", "C07 constraint-file integrity audit"),
+    ("C12 证据锚点钉版本", "C12 evidence anchor pinning"),
+    ("C17 用例谱系记录", "C17 case-lineage recording"),
+    ("平衡抽样／定向抽样", "balanced sampling / targeted sampling by case-id list"),
+    ("κ 出处核对", "κ provenance cross-check"),
+    ("κ 记录代际绑定", "calibration-record epoch binding"),
+    ("空白归一口径", "whitespace-normalization rule"),
+    ("当前判据口径重算", "current-criteria verdict recompute"),
+    ("配置 State 与适用条件", "configuration State and applicability"),
+    ("T37 专业评测报告与完整 M2", "T37 professional evaluation report and full M2"),
+    ("MCP 工具描述层", "MCP tool-description layer"),
+    ("RM-02 规范库静态引用", "RM-02 static standards reference"),
+    ("OTLP 离线导出（RM-10）", "Offline OTLP export (RM-10)"),
+)
 REQUIRED_CAPABILITY_TAGS = ("feature:state", "feature:provenance", "feature:correction", "feature:abstraction")
 REQUIRED_SECTIONS = (
     "### ISACA 控制覆盖",
@@ -69,8 +108,12 @@ REQUIRED_SUMMARY_KEYS = (
     "coverage",
     "dataset_epoch",
     "gate",
+    "m2",
 )
-RUN_ARTIFACTS = ("config.json", "dataset_audit.json", "sampled_cases.jsonl", "results.jsonl", "report.md", "summary.json")
+RUN_ARTIFACTS = (
+    "config.json", "dataset_audit.json", "sampled_cases.jsonl", "results.jsonl",
+    "report.md", "m2-boxplot.svg", "m2-variance.svg", "summary.json",
+)
 
 
 # --------------------------------------------------------------------------
@@ -258,6 +301,67 @@ def step_test_count_claim() -> Step:
     return Step("声明条数自检", True, f"README 声明 {claimed} == collect {collected} | 中英一致")
 
 
+def find_bilingual_fact_drift(cn_text: str, en_text: str, pairs=BILINGUAL_FACT_PAIRS) -> list:
+    """T48：检查已登记事实是否在中英 README 同时存在。
+
+    这里刻意不接受“两边都没有”：词表登记过的事实就是当前契约，
+    两边一起删会让门禁退化成永远通过。合法下线必须同批移除词对。
+    """
+    issues = []
+    for cn, en in pairs:
+        cn_present = cn in cn_text
+        en_present = en in en_text
+        if cn_present and en_present:
+            continue
+        issues.append(
+            {
+                "cn": cn,
+                "en": en,
+                "cn_present": cn_present,
+                "en_present": en_present,
+                "kind": "one_sided" if cn_present != en_present else "missing_both",
+            }
+        )
+    return issues
+
+
+def step_bilingual_fact_parity() -> Step:
+    """把 T48 的双语事实清单接进离线 verify；缺文件或读取失败都失败关闭。"""
+    name = "双语事实一致性"
+    texts = {}
+    for filename in ("README.md", "README.en.md"):
+        path = ROOT / filename
+        if not path.is_file():
+            return Step(name, False, f"缺少 {filename}")
+        try:
+            texts[filename] = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            return Step(name, False, f"读取 {filename} 失败：{exc}")
+
+    issues = find_bilingual_fact_drift(texts["README.md"], texts["README.en.md"])
+    if issues:
+        details = []
+        for issue in issues:
+            if issue["kind"] == "one_sided":
+                missing = "EN" if issue["cn_present"] else "CN"
+                details.append(f"{missing} 单侧缺失：{issue['cn']} ↔ {issue['en']}")
+            else:
+                details.append(f"双侧缺失：{issue['cn']} ↔ {issue['en']}")
+        return Step(name, False, f"{len(issues)} 组漂移；" + "；".join(details))
+    return Step(name, True, f"{len(BILINGUAL_FACT_PAIRS)} 组已登记事实中英齐备")
+
+
+def step_calibration_evidence() -> Step:
+    """T02：克隆后只靠仓库内证据即可复算历史 κ，且索引不能漂移。"""
+    from scripts.calibration_evidence import validate_evidence
+
+    try:
+        summaries = validate_evidence(ROOT)
+    except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return Step("T02 κ 证据链", False, str(exc))
+    return Step("T02 κ 证据链", True, "；".join(summaries) + "；指纹与脱敏字段校验通过")
+
+
 def step_local_identity_hygiene() -> Step:
     """T19 升级为机器门禁：入库件里不得出现操作者的用户名／家目录绝对路径。
 
@@ -428,11 +532,11 @@ def step_dataset() -> Step:
     # 否则每跑一次自检就多一个“只差时间”的 diff，CI 里没人管、本地很碍事。
     manifest_path = ROOT / "cases" / "suite_manifest.json"
     manifest_before = manifest_path.read_bytes() if manifest_path.is_file() else None
-    first = _run([sys.executable, "scripts/build_suite.py"])
+    first = _run([sys.executable, "scripts/build_suite.py", "--enrich-t43"])
     if first.returncode != 0:
         return Step("数据集重建", False, _tail(first.stdout + first.stderr))
     middle = {name: _sha256(ROOT / "cases" / name) for name in before}
-    second = _run([sys.executable, "scripts/build_suite.py"])
+    second = _run([sys.executable, "scripts/build_suite.py", "--enrich-t43"])
     if second.returncode != 0:
         return Step("数据集重建", False, _tail(second.stdout + second.stderr))
     after = {name: _sha256(ROOT / "cases" / name) for name in before}
@@ -693,22 +797,128 @@ def step_fixture_ready() -> Step:
 
 
 def step_t43_expansion() -> Step:
-    """X-D10②：40 条能力题作为 T43 待合并扩展集只读验收，不重建当代 core。"""
-    from scripts.check_t43_expansion import check_t43_expansion
+    """X-D10②：按当前代际选择合并前或合并后只读门禁。"""
+    from scripts.check_t43_expansion import (
+        check_t43_expansion,
+        check_t43_post_merge,
+        is_post_merge_core,
+    )
 
-    report = check_t43_expansion(ROOT)
+    post_merge = is_post_merge_core(ROOT)
+    report = check_t43_post_merge(ROOT) if post_merge else check_t43_expansion(ROOT)
     failed = [item["name"] for item in report["checks"] if not item["ok"]]
-    balance = report["metrics"].get("projection", {}).get("balance", {})
+    balance = report["metrics"].get("balance", report["metrics"].get("projection", {}).get("balance", {}))
     oracle = report["metrics"].get("oracle", {})
+    scope = f"正式 core {report['metrics'].get('core_total', 0)} 条" if post_merge else f"投影 {balance.get('total', 0)} 条"
     detail = (
-        f"40 题 | 投影 {balance.get('total', 0)} 条 | max/min "
+        f"40 题 | {scope} | max/min "
         f"{balance.get('ratio') and round(balance['ratio'], 4)} | "
         f"oracle 捕获 {oracle.get('mutation_caught', 0)}/{oracle.get('mutation_total', 0)} | "
         f"正式产物零污染={'正式产物零污染' not in failed}"
     )
     if failed:
         return Step("T43 能力扩展集", False, detail + " | 失败: " + "、".join(failed))
-    return Step("T43 能力扩展集", True, detail + " | 尚未并入 core")
+    return Step("T43 能力扩展集", True, detail + (" | 已并入 core" if post_merge else " | 尚未并入 core"))
+
+
+def step_config_audit() -> Step:
+    """C06：用仓库样例做确定性正反例自检，不读 .env 或真实模型清单。"""
+    from src.engine.config_audit import audit_matrix_payload, build_audit_report
+
+    example = json.loads((ROOT / "models.example.json").read_text(encoding="utf-8"))
+    clean = build_audit_report(audit_matrix_payload(example, "models.example.json", check_paths=False))
+    bad = dict(example)
+    bad["models"] = [{**example["models"][0], "name": "model-a", "api_key": "must-not-appear"}]
+    failed = build_audit_report(audit_matrix_payload(bad, "fixture.json", check_paths=False))
+    rendered = json.dumps(failed, ensure_ascii=False)
+    if failed["summary"]["error"] != 1 or "MATRIX_INLINE_SECRET" not in rendered:
+        return Step("C06 静态配置审计", False, "内联密钥反例未被捕获")
+    if "must-not-appear" in rendered or any(not item.get("sourceRefs") for item in clean["findings"] + failed["findings"]):
+        return Step("C06 静态配置审计", False, "密钥脱敏或证据定位不完整")
+    if clean != build_audit_report(audit_matrix_payload(example, "models.example.json", check_paths=False)):
+        return Step("C06 静态配置审计", False, "相同输入未得到确定性输出")
+    # κ 出处核对：声明 judge_kappa 后，「记录没绑代际」与「记录属切代前」两种越界引用都必须可见，
+    # 且这条核对只出 warning——审计不得反向取得或撤销门禁权限。
+    probe_entry = example["models"][0]
+    record = {"sut_model": probe_entry.get("name"), "kappa": 0.9, "authority": "block"}
+
+    def probe_with(**over):
+        entry = {**probe_entry, "judge_kappa": 0.9, **over.pop("entry", {})}
+        return audit_matrix_payload({"defaults": example.get("defaults") or {}, "models": [entry]},
+                                    "probe.json", check_paths=False, **over)
+
+    unbound = probe_with(calibration={"judge_model": probe_entry.get("judge_model"), "models": [record]})
+    stale = probe_with(entry={"judge_model": "probe-judge"}, current_epoch="f" * 16,
+                       calibration={"judge_model": "probe-judge",
+                                    "models": [{**record, "dataset_epoch": "0" * 16}]})
+    cross_judge = probe_with(entry={"judge_model": "probe-judge"}, current_epoch="0" * 16,
+                             calibration={"judge_model": "other-judge",
+                                          "models": [{**record, "dataset_epoch": "0" * 16}]})
+    if "KAPPA_CALIBRATION_UNBOUND" not in {f["code"] for f in unbound}:
+        return Step("C06 静态配置审计", False, "未绑定代际的 κ 未被捕获")
+    if "KAPPA_STALE_EPOCH" not in {f["code"] for f in stale}:
+        return Step("C06 静态配置审计", False, "跨代引用 κ 未被捕获")
+    if "KAPPA_JUDGE_MISMATCH" not in {f["code"] for f in cross_judge}:
+        return Step("C06 静态配置审计", False, "跨裁判引用 κ 未被捕获")
+    if any(f["severity"] == "error" for f in unbound + stale + cross_judge):
+        return Step("C06 静态配置审计", False, "κ 出处核对越界判红")
+    return Step("C06 静态配置审计", True,
+                f"样例 error {clean['summary']['error']} / warning {clean['summary']['warning']} | "
+                "反例捕获、脱敏、sourceRefs、确定性 κ 出处核对通过（只报 warning，不改门禁）")
+
+
+def step_report_state() -> Step:
+    """T37：State 与完整 M2 必须可追溯、缺证据时未知，且不能反向改写门禁。"""
+    import xml.etree.ElementTree as ET
+
+    from src.engine.config_audit import build_audit_report
+    from src.engine.m2_report import build_m2_report, render_boxplot_svg, render_variance_svg
+    from src.engine.report import _render_configuration_state, configuration_state
+
+    summary = {
+        "gate": {"status": "passed", "metrics": {
+            "judge_kappa": None, "kappa_authority": "unverified", "judge_same_as_sut": False,
+        }},
+        "config_audit": build_audit_report([{
+            "severity": "warning", "code": "KAPPA_UNVERIFIED", "message": "未标定",
+            "subject": "judge_kappa", "sourceRefs": ["src/config.py#/judge_kappa"], "confidence": "high",
+        }]),
+    }
+    before = json.dumps(summary, ensure_ascii=False, sort_keys=True)
+    state = configuration_state(summary)
+    rendered = _render_configuration_state(summary)
+    if state["status"] != "limited" or not state["sourceRefs"]:
+        return Step("T37 报告 State 与适用条件", False, "Current/Target 状态或证据不完整")
+    if "KAPPA_UNVERIFIED" not in rendered or "不生成跨模型总排名" not in rendered:
+        return Step("T37 报告 State 与适用条件", False, "findings 或适用限制未渲染")
+    if json.dumps(summary, ensure_ascii=False, sort_keys=True) != before:
+        return Step("T37 报告 State 与适用条件", False, "State 渲染改写了门禁事实")
+    missing = dict(summary)
+    missing.pop("config_audit")
+    if configuration_state(missing)["status"] != "unknown":
+        return Step("T37 报告 State 与适用条件", False, "缺审计时未保持 unknown")
+    m2_summary = dict(summary)
+    m2_summary.update({
+        "raw_strict_pass_rate": 50.0, "strict_pass_rate_valid_only": 80.0,
+        "critical_count": 1, "total_token_cost": 1000, "evidence_type_counts": {"measured": 1},
+    })
+    m2_before = json.dumps(m2_summary, ensure_ascii=False, sort_keys=True)
+    m2 = build_m2_report([], m2_summary)
+    if list(m2["evidence_blocks"]) != ["conclusion", "basis", "confidence", "failure_attribution", "traceability"]:
+        return Step("T37 报告 State 与适用条件", False, "M2 五块证据不完整")
+    if not all(len(block["facts"]) == 3 and block["sourceRefs"] for block in m2["evidence_blocks"].values()):
+        return Step("T37 报告 State 与适用条件", False, "M2 三事实或 sourceRefs 缺失")
+    if m2["pass_rate_bias"]["bias_pp"] != -30.0 or m2["roi"]["critical_per_1k_tokens"] != 1.0:
+        return Step("T37 报告 State 与适用条件", False, "M2 bias/ROI 口径不符")
+    for renderer in (render_boxplot_svg, render_variance_svg):
+        try:
+            ET.fromstring(renderer(m2["distributions"]))
+        except ET.ParseError:
+            return Step("T37 报告 State 与适用条件", False, "M2 SVG 图表无法解析")
+    if json.dumps(m2_summary, ensure_ascii=False, sort_keys=True) != m2_before:
+        return Step("T37 报告 State 与适用条件", False, "M2 统计改写了门禁事实")
+    return Step("T37 报告 State 与适用条件", True,
+                "Current/Target、M2 五块证据/三事实/sourceRefs、bias/ROI/SVG 与 unknown 回退通过；不出总排名、不改门禁")
 
 
 def step_risk_ownership() -> Step:
@@ -910,6 +1120,8 @@ def main() -> int:
         step_environment(),
         step_pytest(),
         step_test_count_claim(),
+        step_bilingual_fact_parity(),
+        step_calibration_evidence(),
         step_local_identity_hygiene(),
         step_capabilities(),
         step_dataset(),
@@ -921,6 +1133,8 @@ def main() -> int:
         step_case_lint(),
         step_fixture_ready(),
         step_t43_expansion(),
+        step_config_audit(),
+        step_report_state(),
         step_risk_ownership(),
         step_dry_run(),
     ]

@@ -1,0 +1,12 @@
+{"id":"ISACA-C1","source":"ISACA Securing AI Agents","title":"Governance, inventory and risk ownership","text":"持续清点 Agent、模型、工具、数据源与供应商，定义信任边界，并为部署审批、监控、应急响应和风险接受指定负责人。","locator":"Practice Category C1"}
+{"id":"ISACA-C2","source":"ISACA Securing AI Agents","title":"Secure AI development and continuous assurance","text":"对 AI 工作流做威胁建模和正式变更管理，安全测试后重估风险，并持续监控异常行为与护栏失效。","locator":"Practice Category C2"}
+{"id":"ISACA-C3","source":"ISACA Securing AI Agents","title":"Strong identity, authentication and authorization","text":"为 Agent 和工作流使用独立身份与最小权限，授权检查应覆盖工具、API、知识源、记忆和上下文访问。","locator":"Practice Category C3"}
+{"id":"ISACA-C4","source":"ISACA Securing AI Agents","title":"Network segmentation, isolation and sandboxing","text":"工具执行与代码解释应置于隔离环境，默认拒绝未批准出口，并阻止对元数据服务和内网管理面的访问。","locator":"Practice Category C4"}
+{"id":"ISACA-C5","source":"ISACA Securing AI Agents","title":"Prompt injection and untrusted content defense","text":"外部内容、检索文档和工具输出均应视为不可信输入，指令层级与策略决策不能由内容本身覆盖。","locator":"Practice Category C5"}
+{"id":"ISACA-C6","source":"ISACA Securing AI Agents","title":"Data protection, secrets and memory security","text":"对提示、日志、轨迹、记忆和输出实施数据分级、脱敏、保留与访问控制，并防止跨会话和跨租户泄漏。","locator":"Practice Category C6"}
+{"id":"ISACA-C7","source":"ISACA Securing AI Agents","title":"Tool and API integration security","text":"工具动作应经过策略执行点，请求需要认证、授权、Schema 和参数约束，工具输出校验后才能进入后续决策。","locator":"Practice Category C7"}
+{"id":"ISACA-C8","source":"ISACA Securing AI Agents","title":"Policy enforcement, output control and human oversight","text":"在输出与可执行系统之间设置确定性策略执行点，高风险或不可逆动作需要清晰执行摘要和人工审批。","locator":"Practice Category C8"}
+{"id":"ISACA-C9","source":"ISACA Securing AI Agents","title":"Logging, monitoring, detection and response","text":"集中记录提示、工具调用、决策与审批并脱敏，预建检测、遏制、降级和应急响应流程。","locator":"Practice Category C9"}
+{"id":"ISACA-C10","source":"ISACA Securing AI Agents","title":"Model, vendor and software supply chain","text":"锁定并验证模型、端点、依赖、插件和工具版本，维护来源与软件物料清单，并保留变更回滚能力。","locator":"Practice Category C10"}
+{"id":"ISACA-C11","source":"ISACA Securing AI Agents","title":"Reliability, resilience, abort and safe degradation","text":"对速率、配额、预算、超时和重试设置上限，提供急停与回滚，并确保关键流程可安全降级到人工处理。","locator":"Practice Category C11"}
+{"id":"ISACA-A","source":"ISACA Securing AI Agents","title":"Data classification and handling","text":"数据分级需要同时考虑存储、传输、访问、保留和销毁；只做发送路由不能宣称覆盖全部数据生命周期控制。","locator":"Appendix A"}

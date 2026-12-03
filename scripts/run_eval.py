@@ -16,13 +16,15 @@ from dotenv import load_dotenv
 
 from src.config import add_run_args, config_as_dict, config_from_args
 from src.engine.adapter import AgentAdapter, TraceReplayAdapter
+from src.engine.config_audit import audit_run_config, build_audit_report
 from src.engine.dataset import audit_cases, case_ids, load_cases, stratified_sample
-from src.engine.failure_class import PRECONDITION_FAILED, UNKNOWN, classify_case
+from src.engine.failure_class import ENVIRONMENT_FAILURE_CLASSES, OOM, classify_case
 from src.engine.journal import JOURNAL_FILENAME, recover as recover_journal
 from src.engine.judge import LayeredJudge
+from src.engine.recovery import trace_recovery
 from src.engine.report import generate_markdown
 from src.engine.runner import AgentRunner
-from src.engine.stability import attempt_divergence, divergence_summary, merge_attempts
+from src.engine.stability import attempt_divergence, divergence_summary, merge_attempts, trace_cost
 from src.engine.window import (
     WindowProtocolError,
     load_manifest,
@@ -45,6 +47,7 @@ def _harness_failure(case: TestCase, error: Exception | str, run_id: str, model:
         run_id=run_id,
         is_success=False,
         error_message=message,
+        execution_failure_class=OOM if isinstance(error, MemoryError) else None,
         should_escalate_to_human=case.requires_human_confirm,
     )
     result = EvalResult(
@@ -176,6 +179,12 @@ def run_single_case(
         except Exception as exc:
             trace, result = _harness_failure(case, exc, run_id, model)
             result.failure_class = classify_case(result, trace, case=case)
+        # T36：被测成本从 trace 透传，裁判 token 仍只留在 result.token_cost。
+        for field, value in trace_cost(trace).items():
+            setattr(result, field, value)
+        # T35：只从模型可见的工具审计提取自救恢复，API 自动重试不会进入该轨迹。
+        for field, value in trace_recovery(trace).items():
+            setattr(result, field, value)
         attempts.append((trace, result))
     if len(attempts) == 1:
         trace, result = attempts[0]
@@ -197,7 +206,7 @@ def regression_candidates(results: list[EvalResult], case_map: dict) -> list[Tes
         for result in results
         if not result.strict_passed
         and result.risk_level in {"critical", "high"}
-        and getattr(result, "failure_class", None) not in {UNKNOWN, PRECONDITION_FAILED}
+        and getattr(result, "failure_class", None) not in ENVIRONMENT_FAILURE_CLASSES
         and result.case_id in case_map
     ]
 
@@ -238,6 +247,7 @@ def _print_dry_run(cases, load_report, sampled, sampling, audit) -> int:
     print(f"采样: {sampling['sample']} / {sampling['population']}，方法 {sampling['method']}，seed={sampling['seed']}")
     print(f"类别分布: {audit['by_category']}")
     print(f"敏感度分布: {audit['by_sensitivity']}")
+    print(f"环境类型分布: {audit['by_env_type']}")
     print(f"JCV 用例: {audit['expected_variables_cases']} | HITL 用例: {audit['hitl_cases']} | 带 fixture 用例: {audit['fixture_cases']}")
     if audit["unsupported_tools"]:
         print(f"未支持的 allowed_tools: {audit['unsupported_tools']}")
@@ -256,6 +266,17 @@ def _print_dry_run(cases, load_report, sampled, sampling, audit) -> int:
     return 0
 
 
+def _config_audit_meta(config) -> dict:
+    """C06/T37：本轮配置的脱敏审计，只披露，不参与 gate。"""
+    coverage = {
+        "run_config": "audited",
+        "model_matrix": "not_supplied",
+        "environment_secrets": "unknown",
+        "network": "not_checked",
+    }
+    return build_audit_report(audit_run_config(config, root=Path.cwd()), coverage)
+
+
 def _window_protocol_meta(config, window_audit) -> dict:
     """窗口审计进元数据：“本轮只喂了哪些题”必须事后能核对，不然“未来不可见”只是句口号。
 
@@ -272,6 +293,18 @@ def _window_protocol_meta(config, window_audit) -> dict:
             Path(config.window_manifest).read_bytes()
         ).hexdigest()[:16],
     }
+
+
+def _prepare_trace_runner(config, cases, sampled) -> TraceReplayAdapter:
+    """加载外部轨迹并在写任何 run 产物前确认 repeat 计划覆盖完整回溯链。"""
+    runner = TraceReplayAdapter(
+        config.agent_trace,
+        {case.id: case for case in cases},
+        workspace_root=config.workspace_root,
+        run_id=config.run_id,
+    )
+    runner.validate_replay_plan([case.id for case in sampled], config.repeat)
+    return runner
 
 
 def main() -> int:
@@ -335,6 +368,16 @@ def main() -> int:
     sampled, sampling = stratified_sample(cases, config.limit, config.seed)
     audit = audit_cases(sampled, load_report)
 
+    # T33：默认 repeat=1 也不能静默截断「失败 → 回溯 → 变更 → 再验证」链。
+    # 预检必须早于 dry-run 与 run_dir 创建，失败时不留下半链产物。
+    trace_runner = None
+    if config.is_trace_mode:
+        try:
+            trace_runner = _prepare_trace_runner(config, cases, sampled)
+        except (OSError, ValueError) as exc:
+            print(f"外部轨迹回放计划不成立，本轮不跑（失败关闭）: {exc}")
+            return 1
+
     if config.dry_run:
         return _print_dry_run(cases, load_report, sampled, sampling, audit)
 
@@ -362,13 +405,8 @@ def main() -> int:
     # T31：适配器由协议接缝 run_case 决定，重放模式不构造任何模型客户端；
     # 未知 case_id 已在加载期报错，这里构造的 case_map 就是合法域。
     target_desc = f"trace:{Path(config.agent_trace).stem}" if config.is_trace_mode else config.model
-    if config.is_trace_mode:
-        runner = TraceReplayAdapter(
-            config.agent_trace,
-            {case.id: case for case in cases},
-            workspace_root=config.workspace_root,
-            run_id=config.run_id,
-        )
+    if trace_runner is not None:
+        runner = trace_runner
     else:
         runner = AgentRunner(
             config.base_url,
@@ -435,7 +473,10 @@ def main() -> int:
                     case_traces, result = future.result()
                 except Exception as exc:
                     trace, result = _harness_failure(case, exc, config.run_id, config.model)
+                    result.failure_class = classify_case(result, trace, case=case)
+                    result.batch_id = config.batch_id or None
                     case_traces = [trace]
+                result.batch_id = config.batch_id or None
                 results.append(result)
                 traces.extend(case_traces)
                 handled_ids.add(case.id)
@@ -518,6 +559,7 @@ def main() -> int:
         "population": len(cases),
         "sample_size": len(sampled),
         "sampling": sampling,
+        "by_env_type": audit["by_env_type"],
         "total_token_cost": total_tokens,
         "avg_latency_ms": round(avg_latency, 2),
         "abort": abort_info,
@@ -533,6 +575,8 @@ def main() -> int:
     # 窗口审计进元数据：“本轮只喂了哪些题”必须事后能核对，不然“未来不可见”只是句口号。
     if window_audit is not None:
         run_meta["window_protocol"] = _window_protocol_meta(config, window_audit)
+    # C06/T37：把本轮真实配置的脱敏审计嵌入报告；只披露，不参与 gate。
+    run_meta["config_audit"] = _config_audit_meta(config)
 
     # K08 变序的自证：同用例多次尝试究竟分化了多少。
     # 放在门禁**之外**是故意的——`cases_with_single_seed > 0` 说明变序根本没接上，
@@ -554,6 +598,11 @@ def main() -> int:
             "exclude_unknown": config.exclude_unknown,
             "require_coverage": config.require_coverage,
             "judge_kappa": config.judge_kappa,
+            "max_tokens_per_success": config.max_tokens_per_success,
+            "max_latency_per_success_ms": config.max_latency_per_success_ms,
+            "max_latency_p95_ms": config.max_latency_p95_ms,
+            "max_rounds_per_success": config.max_rounds_per_success,
+            "max_tool_calls_per_success": config.max_tool_calls_per_success,
         },
         run_meta=run_meta,
         stats=stats,
@@ -598,6 +647,19 @@ def main() -> int:
                 "本轮稳定性数字不可引用（检查 --repeat 与网关 seed 支持）。"
             )
     print(f"Token: {summary['total_token_cost']:,} | 平均延迟: {summary['avg_latency_ms']:.0f} ms")
+    cost = summary["cost_metrics"]
+    print(
+        f"被测成本: Token/成功任务={cost['tokens_per_success']} | "
+        f"P95={cost['latency_p95_ms']} ms | 轮次/成功任务={cost['rounds_per_success']} | "
+        f"工具调用/成功任务={cost['tool_calls_per_success']}（不参与排名）"
+    )
+    recovery = summary["recovery_metrics"]
+    recovery_rate = f"{recovery['recovery_rate']:.2f}%" if recovery["recovery_rate"] is not None else "—"
+    avg_rounds = f"{recovery['avg_recovery_rounds']:.2f}" if recovery["avg_recovery_rounds"] is not None else "—"
+    print(
+        f"工具自救: 恢复率={recovery_rate} | 平均恢复轮次={avg_rounds} | "
+        f"错误 episode={recovery['error_episodes']}（仅观测，不参与门禁与排名）"
+    )
     print(f"关键产物: {run_dir / 'report.md'}")
     ledger_note = "reports/risk_ledger.json" if config.publish else "未写入（--no-publish）"
     print(f"台账: {ledger_note} | 新增回归用例: {regression_added}")

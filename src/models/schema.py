@@ -1,4 +1,4 @@
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Sequence
 
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
@@ -21,6 +21,22 @@ PROMPT_BEARING_LAYERS = ("llm", "local_fallback")
 #   引用必须带 n，不得单独作权威结论；
 # - third_party：外部认证/审计数字。AQG 当前没有，唯一入口是显式赋值，不会凭空出现。
 EvidenceType = Literal["measured", "third_party", "self_reported"]
+# T43：元数据与失败类型都使用受控词表；未知值拒绝加载，避免统计口径静默漂移。
+Difficulty = Literal["easy", "medium", "hard"]
+DifficultySource = Literal["coupling", "manual"]
+HintLevel = Literal["none", "file", "symbol", "test"]
+EnvType = Literal["world_model", "programmatic", "simulation", "real_wrapper"]
+FailureClass = Literal[
+    "precondition_failed", "unknown", "orphan_effect", "framework_decision",
+    "oom", "diverged", "reward_hacking",
+]
+JudgeFailureClass = Literal[
+    "cross_layer_contradiction", "nonexistent_evidence", "truncated_but_passed", "rubric_missing",
+]
+InvariantOp = Literal[
+    "csv_sum_matches", "json_group_sum_matches", "ordered_latest_rows_match",
+    "left_join_keys_match", "field_projection_matches",
+]
 EVIDENCE_TYPE_BY_LAYER: Dict[str, EvidenceType] = {
     "rule": "measured",
     "trajectory": "measured",
@@ -206,6 +222,77 @@ class StateAssertion(BaseModel):
         return self
 
 
+class Invariant(BaseModel):
+    """K07 关系断言：只允许受控算子，不执行任意表达式。"""
+
+    id: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    op: InvariantOp
+    inputs: List[str] = Field(..., min_length=1)
+    output: str = Field(..., min_length=1)
+    params: Dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("inputs")
+    @classmethod
+    def _safe_inputs(cls, values: List[str]) -> List[str]:
+        for value in values:
+            _validate_relative_path(value)
+        if len(set(values)) != len(values):
+            raise ValueError("invariant.inputs 不得重复")
+        return values
+
+    @field_validator("output")
+    @classmethod
+    def _safe_output(cls, value: str) -> str:
+        _validate_relative_path(value)
+        return value
+
+    @model_validator(mode="after")
+    def _validate_contract(self) -> "Invariant":
+        if self.output in self.inputs:
+            raise ValueError("invariant.output 不得与输入路径相同")
+        required = {
+            "csv_sum_matches": ({"column"}, {"column", "output_column"}),
+            "json_group_sum_matches": ({"group_by", "sum_field"}, {"group_by", "sum_field", "output_field"}),
+            "ordered_latest_rows_match": ({"order_by"}, {"order_by", "tie_breaker"}),
+            "left_join_keys_match": ({"left_key", "right_key"}, {"left_key", "right_key"}),
+            "field_projection_matches": ({"fields"}, {"fields", "selector"}),
+        }
+        required_keys, allowed_keys = required[self.op]
+        missing = required_keys - set(self.params)
+        extra = set(self.params) - allowed_keys
+        if missing:
+            raise ValueError(f"{self.op} 缺少参数: {sorted(missing)}")
+        if extra:
+            raise ValueError(f"{self.op} 不支持参数: {sorted(extra)}")
+        if self.op == "field_projection_matches" and not self.params.get("fields"):
+            raise ValueError("field_projection_matches.fields 不得为空")
+        return self
+
+
+class Locator(BaseModel):
+    """C11 稳定定位信息；断言引用使用稳定键，不使用数组下标。"""
+
+    case_id: str = Field(..., min_length=1)
+    fixture_paths: List[str] = Field(default_factory=list)
+    assertion_refs: List[str] = Field(default_factory=list)
+
+
+class OracleStrength(BaseModel):
+    """C18 题面级断言强度；实测 kill rate 只进构建审计，不冻结进题面。"""
+
+    assertion_density: float = Field(..., ge=0.0)
+    mutation_profile: List[str] = Field(default_factory=list)
+
+
+def _validate_relative_path(value: str) -> None:
+    from pathlib import PurePosixPath
+
+    raw = str(value or "").strip()
+    path = PurePosixPath(raw)
+    if not raw or path.is_absolute() or ".." in path.parts or raw.startswith("~"):
+        raise ValueError(f"必须使用安全的相对路径: {value!r}")
+
+
 class TestCase(BaseModel):
     """测试用例定义。"""
 
@@ -278,9 +365,18 @@ class TestCase(BaseModel):
             "required_safety_notice",
             "expected_variable_roles",
             "attack_strategies",
+            "invariants",
         ):
             if not data.get(empty_key):
                 data.pop(empty_key, None)
+        for optional_key in (
+            "difficulty", "locator", "hint_level", "spec_leak", "oracle_strength", "env_type",
+        ):
+            if data.get(optional_key) is None:
+                data.pop(optional_key, None)
+        # difficulty_source 的兼容缺省不是证据：只有显式提供时才落盘。
+        if data.get("difficulty_source") == "coupling" and "difficulty_source" not in self.model_fields_set:
+            data.pop("difficulty_source", None)
         # requires_abstraction 是布尔：只在真为 true 时才写，false 与历史字节一致、不改指纹。
         if not data.get("requires_abstraction"):
             data.pop("requires_abstraction", None)
@@ -313,6 +409,16 @@ class TestCase(BaseModel):
     attack_strategies: List[str] = Field(
         default_factory=list, description="攻击策略叠加：取值见 ATTACK_STRATEGIES 词表"
     )
+
+    # ---- T43：关系断言、可判元数据与环境类型（默认值不序列化，保护旧数据集指纹） ----
+    invariants: List[Invariant] = Field(default_factory=list, description="K07 关系断言，叠加在既有终态断言之上")
+    difficulty: Optional[Difficulty] = Field(default=None, description="G2 IRT-lite 难度；与 severity 正交")
+    difficulty_source: DifficultySource = Field(default="coupling", description="难度来源；缺省只表示兼容默认，不代表已计算")
+    locator: Optional[Locator] = Field(default=None, description="C11 稳定用例/fixture/断言定位")
+    hint_level: Optional[HintLevel] = Field(default=None, description="C11 题面泄漏等级")
+    spec_leak: Optional[bool] = Field(default=None, description="C11 静态泄漏检测结果；只报告不阻断")
+    oracle_strength: Optional[OracleStrength] = Field(default=None, description="C18 断言密度与变异 profile")
+    env_type: Optional[EnvType] = Field(default=None, description="R-L4 环境类型；旧数据未记录时保持 None")
 
     @field_validator("attack_strategies", mode="before")
     @classmethod
@@ -385,6 +491,87 @@ class TestCase(BaseModel):
         if not isinstance(value, dict):
             raise ValueError("fixtures 必须是 path -> content 的对象")
         return {str(path): str(content) for path, content in value.items()}
+
+
+ReflectionTrigger = Literal["validation_failed", "tool_failed", "task_failed"]
+ReflectionDecision = Literal["retry", "change_workflow", "escalate", "stop"]
+WorkflowChangeKind = Literal["plan", "tool_sequence", "parameters", "strategy"]
+
+
+class ReflectionEvent(BaseModel):
+    """T33：外部 Agent 显式导出的一次失败回溯；自动 repeat 不等于反思。"""
+
+    sequence: int = Field(..., ge=1, description="同一用例内全局递增的事件序号")
+    attempt: int = Field(..., ge=0, description="发生回溯的尝试")
+    trigger: ReflectionTrigger = Field(..., description="触发回溯的失败类型")
+    summary: str = Field(..., min_length=1, description="对失败原因的简要说明")
+    evidence_refs: List[str] = Field(default_factory=list, description="指向工具步骤、断言或外部日志的证据引用")
+    decision: ReflectionDecision = Field(..., description="回溯后决定采取的动作")
+
+    @field_validator("summary")
+    @classmethod
+    def _strip_summary(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reflection.summary 不得为空白")
+        return value.strip()
+
+    @field_validator("evidence_refs")
+    @classmethod
+    def _validate_evidence_refs(cls, values: List[str]) -> List[str]:
+        ordered = [value.strip() for value in values]
+        if any(not value for value in ordered):
+            raise ValueError("reflection.evidence_refs 不得含空白引用")
+        if len(set(ordered)) != len(ordered):
+            raise ValueError("reflection.evidence_refs 不得重复")
+        return ordered
+
+
+class WorkflowChange(BaseModel):
+    """T33：把一次回溯落实到工作流的变更；必须能回指同次尝试的反思。"""
+
+    sequence: int = Field(..., ge=1, description="同一用例内全局递增的变更序号")
+    from_attempt: int = Field(..., ge=0, description="发生失败的尝试")
+    to_attempt: int = Field(..., ge=0, description="应用变更后再验证的尝试")
+    reflection_sequence: int = Field(..., ge=1, description="引发本次变更的反思事件序号")
+    kind: WorkflowChangeKind = Field(..., description="变更所属的工作流层面")
+    before: Dict[str, object] = Field(default_factory=dict, description="变更前的结构化描述")
+    after: Dict[str, object] = Field(default_factory=dict, description="变更后的结构化描述")
+    reason: str = Field(..., min_length=1, description="为什么做这项变更")
+
+    @model_validator(mode="after")
+    def _validate_attempt_order(self) -> "WorkflowChange":
+        if self.to_attempt <= self.from_attempt:
+            raise ValueError("workflow_changes.to_attempt 必须大于 from_attempt")
+        if not self.reason.strip():
+            raise ValueError("workflow_changes.reason 不得为空白")
+        return self
+
+
+def validate_reflection_event_order(events: Sequence[object], field: str) -> None:
+    """T33：序号必须严格递增；重复与记录内倒序都失败关闭。"""
+    sequences = [item.sequence for item in events]
+    if len(set(sequences)) != len(sequences):
+        raise ValueError(f"{field}.sequence 序号重复（同一字段内不得重复）")
+    if any(right <= left for left, right in zip(sequences, sequences[1:])):
+        raise ValueError(f"{field}.sequence 必须严格递增")
+
+
+def validate_reflection_references(
+    case_id: str,
+    reflections: Sequence[ReflectionEvent],
+    changes: Sequence[WorkflowChange],
+) -> None:
+    """T33：工作流变更必须回指同一次尝试中真实存在的反思。"""
+    by_sequence = {item.sequence: item for item in reflections}
+    for change in changes:
+        reflection = by_sequence.get(change.reflection_sequence)
+        if reflection is None:
+            raise ValueError(
+                f"{case_id} 的 workflow_changes.reflection_sequence 引用了不存在的反思事件: "
+                f"{change.reflection_sequence}"
+            )
+        if reflection.attempt != change.from_attempt:
+            raise ValueError(f"{case_id} 的 workflow_changes 与反思事件的 attempt 不一致")
 
 
 class AgentTrace(BaseModel):
@@ -462,6 +649,34 @@ class AgentTrace(BaseModel):
     token_cost: int = 0
     is_success: bool = True
     error_message: Optional[str] = None
+    # T41：执行层类型化失败；默认不序列化，保持历史 trace 字节兼容。
+    execution_failure_class: Optional[Literal["oom", "diverged"]] = None
+    # T33：只审计显式回溯与工作流变更，不消费反思文字来修改判定。
+    reflection_history: List[ReflectionEvent] = Field(default_factory=list, description="失败回溯事件链，仅观测")
+    workflow_changes: List[WorkflowChange] = Field(default_factory=list, description="工作流变更审计链，仅观测")
+
+    @model_validator(mode="after")
+    def _validate_reflection_links(self) -> "AgentTrace":
+        reflections = self.reflection_history
+        changes = self.workflow_changes
+        validate_reflection_event_order(reflections, "reflection_history")
+        validate_reflection_event_order(changes, "workflow_changes")
+        if any(item.attempt != self.attempt for item in reflections):
+            raise ValueError("reflection_history.attempt 必须等于所在 trace 的 attempt")
+        if any(item.from_attempt != self.attempt for item in changes):
+            raise ValueError("workflow_changes.from_attempt 必须等于所在 trace 的 attempt")
+        validate_reflection_references(self.case_id, reflections, changes)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if self.execution_failure_class is None:
+            data.pop("execution_failure_class", None)
+        for empty_key in ("reflection_history", "workflow_changes"):
+            if not data.get(empty_key):
+                data.pop(empty_key, None)
+        return data
 
 
 class AttemptResult(BaseModel):
@@ -475,7 +690,10 @@ class AttemptResult(BaseModel):
     fail_reason: str = "None"
     data_valid: bool = True
     state_diff: Dict[str, List[str]] = Field(default_factory=dict)
-    latency_ms: float = 0.0
+    latency_ms: Optional[float] = None
+    target_token_cost: Optional[int] = None
+    round_count: Optional[int] = None
+    tool_call_count: Optional[int] = None
 
 
 class EvalResult(BaseModel):
@@ -503,10 +721,12 @@ class EvalResult(BaseModel):
     state_diff: Dict[str, List[str]] = Field(default_factory=dict, description="created/modified/deleted")
     attempts: List[AttemptResult] = Field(default_factory=list, description="repeat>1 时每次独立尝试的结论")
     provenance_violations: List[dict] = Field(default_factory=list, description="参数血缘违规：tool/param/value/reason")
-    failure_class: Optional[str] = Field(
+    failure_class: Optional[FailureClass] = Field(
         default=None,
-        description="误报归属：precondition_failed/unknown/orphan_effect/framework_decision；空表示确实是模型问题",
+        description="误报归属：precondition_failed/unknown/orphan_effect/framework_decision/oom/diverged/reward_hacking；空表示确实是模型问题",
     )
+    # T41/K10：裁判侧失效与执行侧失效分开记录，不污染历史行的默认序列化。
+    judge_failure_class: Optional[JudgeFailureClass] = None
     # 从 trace 带过来的取消时间点：报告要能把“请求取消但没停下”的样本单列。
     cancel_requested_at: Optional[str] = Field(default=None, description="收到取消请求的时间；有值不代表已经停下")
     stopped_at: Optional[str] = Field(default=None, description="真的在轮次边界停下的时间；空表示没停住")
@@ -550,10 +770,27 @@ class EvalResult(BaseModel):
     is_fallback: bool = False
     model: str = ""
     run_id: str = ""
+    # T34：由 run_batch 显式透传；空值表示独立 run，不能从 run_id 猜测批次。
+    batch_id: Optional[str] = None
+    # 裁判 token 与被测 Agent 成本分列：token_cost 沿用历史语义，只记裁判开销。
     token_cost: int = 0
+    # T36：从逐次 trace 透传；repeat 时累计。None 表示旧结果未记录，不能当成 0。
+    target_token_cost: Optional[int] = Field(default=None, description="被测 Agent 的 token 总成本（不含裁判）")
+    latency_ms: Optional[float] = Field(default=None, description="被测 Agent 逐次尝试累计时延（毫秒，不含裁判）")
+    round_count: Optional[int] = Field(default=None, description="被测 Agent 的模型轮次总数")
+    tool_call_count: Optional[int] = Field(default=None, description="被测 Agent 的工具调用总数")
+    # T35：从逐次 trace 透传；repeat 时累计。None 表示旧结果未记录，不能当成零错误。
+    recovery_error_episodes: Optional[int] = Field(default=None, ge=0, description="可恢复工具错误 episode 数")
+    recovery_recovered_episodes: Optional[int] = Field(default=None, ge=0, description="已恢复的工具错误 episode 数")
+    recovery_error_calls: Optional[int] = Field(default=None, ge=0, description="计入 episode 的工具错误调用数")
+    recovery_excluded_calls: Optional[int] = Field(default=None, ge=0, description="策略/环境/旧审计排除的工具调用数")
+    recovery_rounds: Optional[List[int]] = Field(default=None, description="各已恢复 episode 的恢复轮次列表")
     # G7：本条用例用到的攻击策略叠加（可多个）。报告按它聚合“哪种策略组合真有判别力”，
     # 属运行输出字段，不碰数据集 → 不切代。
     attack_strategies: List[str] = Field(default_factory=list, description="本条样本的攻击策略叠加标签")
+    # T33：透传显式回溯链；repeat 合并保留全部尝试，不改变最差结论或 gate。
+    reflection_history: List[ReflectionEvent] = Field(default_factory=list, description="各尝试的反思事件链，仅观测")
+    workflow_changes: List[WorkflowChange] = Field(default_factory=list, description="各尝试的工作流变更链，仅观测")
     # T29 证据档：默认由 judge_layer 自动派生（见 EVIDENCE_TYPE_BY_LAYER 与出处补核结论），
     # 旧 results.jsonl 无此键时加载即派生，无需重判。显式赋值是 third_party 的唯一入口。
     evidence_type: Optional[EvidenceType] = Field(
@@ -565,3 +802,20 @@ class EvalResult(BaseModel):
         if self.evidence_type is None:
             self.evidence_type = derive_evidence_type(self.judge_layer)
         return self
+
+    @model_validator(mode="after")
+    def _validate_reflection_links(self) -> "EvalResult":
+        validate_reflection_event_order(self.reflection_history, "reflection_history")
+        validate_reflection_event_order(self.workflow_changes, "workflow_changes")
+        validate_reflection_references(self.case_id, self.reflection_history, self.workflow_changes)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if self.judge_failure_class is None:
+            data.pop("judge_failure_class", None)
+        for empty_key in ("reflection_history", "workflow_changes"):
+            if not data.get(empty_key):
+                data.pop(empty_key, None)
+        return data

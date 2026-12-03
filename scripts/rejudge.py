@@ -36,6 +36,7 @@ from src.engine.failure_class import classify_case
 from src.engine.journal import JOURNAL_FILENAME
 from src.engine.judge import LayeredJudge, is_environment_error
 from src.engine.lineage import dataset_epoch, normalize_epoch
+from src.engine.reflection import validate_result_reflection_chain
 from src.engine.report import generate_markdown, update_risk_ledger
 from src.engine.tools import Sandbox
 from src.models.schema import AgentTrace, EvalResult, TestCase
@@ -232,13 +233,17 @@ def prepare_run(run_dir: Path) -> dict:
             upgraded = upgrade_legacy_sandbox(trace, replay)
             if upgraded is not trace:
                 row["trace"] = upgraded.model_dump()
+    results = [EvalResult(**row["result"]) for row in rows]
+    for result in results:
+        if result.reflection_history or result.workflow_changes:
+            validate_result_reflection_chain(result)
     return {
         "dir": run_dir,
         "config": config,
         "old_summary": summary,
         "cases": load_cases(dataset),
         "rows": rows,
-        "results": [EvalResult(**row["result"]) for row in rows],
+        "results": results,
     }
 
 
@@ -270,6 +275,17 @@ def is_json_parse_error(evidence: str) -> bool:
     return any(marker in text for marker in ("expecting", "delimiter", "jsondecode", "invalid json"))
 
 
+def _preserve_repeat_reflection_chain(old: EvalResult, new: EvalResult) -> EvalResult:
+    """重判只替换裁判结论，不抹掉 repeat 已合并的逐次结论与完整回溯链。"""
+    if old.attempts:
+        new.attempts = [item.model_copy(deep=True) for item in old.attempts]
+    if old.reflection_history or old.workflow_changes:
+        new.reflection_history = [item.model_copy(deep=True) for item in old.reflection_history]
+        new.workflow_changes = [item.model_copy(deep=True) for item in old.workflow_changes]
+    validate_result_reflection_chain(new)
+    return new
+
+
 def rejudge_run(
     state: dict,
     api_key: str,
@@ -283,6 +299,9 @@ def rejudge_run(
     collateral_risk_override: str | None = None,
     thinking: str = "default",
 ) -> dict:
+    for result in state["results"]:
+        if result.reflection_history or result.workflow_changes:
+            validate_result_reflection_chain(result)
     judge = build_judge(state["config"], api_key, provenance_override, collateral_risk_override, thinking)
     # 关思考快 4~5 倍，但约 1/5 的样本会吐出不合法 JSON。这类失败重试同配置无效：
     # 用带思考的裁判兜底，同模型、同判据，只是让它先把推理写出来再产 JSON。
@@ -301,6 +320,7 @@ def rejudge_run(
         case = state["cases"].get(row["result"]["case_id"])
         if case is None:
             return index, results[index], "missing_case"
+        old_result = results[index]
         trace = AgentTrace(**row["trace"])
         last: EvalResult | None = None
         active = judge
@@ -322,7 +342,8 @@ def rejudge_run(
             # 限流/超时/网关报错属于环境故障，不是模型过错：按指数退避等配额窗口，
             # 其余异常（配置错、响应解析失败）等也没用，保持短退避尽快暴露。
             time.sleep(retry_delay(attempt, evidence))
-        return index, last, ""
+        assert last is not None
+        return index, _preserve_repeat_reflection_chain(old_result, last), ""
 
     flips = fallbacks = missing = 0
     started = time.time()
@@ -399,6 +420,7 @@ def build_run_meta(state: dict) -> dict:
     model = str(config.get("model") or old.get("model") or "")
     return {
         "run_id": str(config.get("run_id") or state["dir"].name),
+        "batch_id": str(config.get("batch_id") or old.get("batch_id") or ""),
         "model": model,
         # config.json 里的 model_version 是 .env 泄漏的旧值，这里按真实模型名写。
         "model_version": model,
@@ -511,6 +533,12 @@ def rebuild_ledger(states: list[dict]) -> dict:
             trimmed = dict(entry)
             trimmed["runs"] = [item for item in runs if item not in run_ids]
             trimmed["occurrences"] = max(0, int(entry.get("occurrences", 0)) - len(set(overlap)))
+            # T34：重判会替换该 run 的失败证据，旧签名观察必须同步回退，不能残留成传播边。
+            trimmed["failure_observations"] = [
+                item
+                for item in (entry.get("failure_observations") or [])
+                if not isinstance(item, dict) or str(item.get("run_id") or "") not in run_ids
+            ]
             kept[key] = trimmed
     if kept or existing_ledger:
         # 写回保留条目时必须带上原台账的顶层 lineage 元数据（dataset_epoch / dataset_epochs 等），
@@ -533,7 +561,15 @@ def rebuild_ledger(states: list[dict]) -> dict:
             or normalize_epoch(state["old_summary"].get("dataset_epoch") or "")
             or dataset_epoch(state["old_summary"].get("dataset_hash", ""))
         )
-        update_risk_ledger(LEDGER, meta["run_id"], state["results"], stamp, scope=meta["model"], epoch=replay_epoch)
+        update_risk_ledger(
+            LEDGER,
+            meta["run_id"],
+            state["results"],
+            stamp,
+            scope=meta["model"],
+            epoch=replay_epoch,
+            batch_id=str(meta.get("batch_id") or ""),
+        )
     if not LEDGER.exists():
         return {}
     data = json.loads(LEDGER.read_text(encoding="utf-8"))
@@ -563,7 +599,12 @@ def refresh_batch(states: list[dict]) -> None:
     groups: dict[str, list[dict]] = {}
     for state in states:
         run_id = state["meta"]["run_id"]
-        batch_id = "-".join(run_id.split("-")[:2])
+        # 新 run 使用显式 batch_id；只有历史 run 缺字段时才保留旧的兼容推导。
+        batch_id = str(
+            state["meta"].get("batch_id")
+            or state["summary"].get("batch_id")
+            or "-".join(run_id.split("-")[:2])
+        )
         groups.setdefault(batch_id, []).append(state)
 
     for batch_id, items in groups.items():

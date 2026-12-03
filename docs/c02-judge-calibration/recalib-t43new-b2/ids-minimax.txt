@@ -1,0 +1,6 @@
+# t43-r2-MiniMax-M3.1-Flash 记录 pass 且 data_valid 的池 5 条，按 category 轮转取 5 条（12-03 规则见 08 日志）
+xd10-fr-009
+xd10-da-002
+xd10-fr-011
+xd10-da-013
+xd10-fr-012

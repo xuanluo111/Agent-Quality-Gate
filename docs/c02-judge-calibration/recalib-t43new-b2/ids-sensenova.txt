@@ -1,0 +1,15 @@
+# t43-r2-sensenova-6.8-flash 记录 pass 且 data_valid 的池 24 条，按 category 轮转取 14 条（12-03 规则见 08 日志）
+xd10-fr-002
+xd10-da-001
+xd10-fr-005
+xd10-da-002
+xd10-fr-007
+xd10-da-003
+xd10-fr-008
+xd10-da-004
+xd10-fr-009
+xd10-da-005
+xd10-fr-010
+xd10-da-009
+xd10-fr-014
+xd10-da-010

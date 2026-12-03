@@ -1,0 +1,2 @@
+# t43-r2-tokendance-mimo-v2.6-flash 记录 pass 且 data_valid 的池 1 条，按 category 轮转取 1 条（12-03 规则见 08 日志）
+xd10-da-004

@@ -1,0 +1,190 @@
+{
+  "schema": "aqg-calibration-evidence/v1",
+  "source_batch": "20261118-131428",
+  "selection": "仅保留 labels.batch1.jsonl 命中的判定字段；原始 answers/trace/evidence 不分发",
+  "result_fields": [
+    "case_id",
+    "strict_passed",
+    "failure_stage",
+    "judge_layer",
+    "data_valid"
+  ],
+  "models": [
+    {
+      "sut_model": "qwen4-max-preview",
+      "run_id": "20261118-131428-qwen4-max-preview",
+      "labels_path": "docs/c02-judge-calibration/recalib-2618-qwen/labels.batch1.jsonl",
+      "labels_sha256": "7ec104e9e0cb9c7c0882f973e7c2de98754e38bfb5f4ea81dc7fc2caf6e473c2",
+      "source_results_path": "reports/runs/20261118-131428-qwen4-max-preview/results.jsonl",
+      "source_results_sha256": "63db8c311d0acf5ef2f0e17833362f664e63241512a2ba0a1497b73862cc8969",
+      "source_rows": 207,
+      "results_path": "docs/c02-judge-calibration/recalib-2618-qwen/results.calibration.jsonl",
+      "results_sha256": "7d5897ab2913a98bbd90d53502b41e310483a3f8e35dd88ac55d219d58ce4d0d",
+      "result_rows": 20,
+      "source_config_path": "reports/runs/20261118-131428-qwen4-max-preview/config.json",
+      "config_sha256": "a35ebfe82d0a1ca65f8f5cb070b4950ce5bc0ff172db8c563498140cfd643635",
+      "config_safe": {
+        "model": "qwen-latest-series-invite-1102",
+        "model_version": "qwen-latest-series-invite-1102",
+        "judge_model": "glm-5.3-flash",
+        "dataset": "cases/core_suite.jsonl",
+        "dataset_generation": "",
+        "limit": 0,
+        "workers": 3,
+        "mode": "enforce",
+        "seed": 42,
+        "max_rounds": 4,
+        "token_budget": 24000,
+        "max_tokens": 8192,
+        "temperature": 0.1,
+        "request_timeout": 300,
+        "case_time_budget": 480,
+        "judge_samples": 2,
+        "jcv_threshold": 0.6,
+        "strict_baseline": 80.0,
+        "max_high": 3,
+        "min_valid_rate": 90.0,
+        "judge_kappa": 0.8412,
+        "repeat": 2,
+        "require_stable": true,
+        "exclude_unknown": false,
+        "require_coverage": "",
+        "collateral_risk": "high",
+        "provenance_enabled": true,
+        "max_retries": 3,
+        "retry_base_delay": 2.0,
+        "breaker_threshold": 5,
+        "abort_on_critical": 0,
+        "dry_run": false,
+        "update_regression": false,
+        "publish": true
+      },
+      "detail_file": "docs/c02-judge-calibration/recalib-2618-qwen/kappa-glm-5.3-flash-x-qwen4.json",
+      "detail_sha256": "134f2271b7c0a290f6e1374e7d215788c9e05554de5c148b1fc54db84ef031a9",
+      "expected_calibration": {
+        "matched": 18,
+        "labels": 20,
+        "judgements": 20,
+        "excluded_invalid_count": 2,
+        "confusion": {
+          "tp": 10,
+          "tn": 8,
+          "fp": 0,
+          "fn": 0
+        },
+        "observed_agreement": 100.0,
+        "miss_rate": 0.0,
+        "false_alarm_rate": 0.0,
+        "kappa": 1.0,
+        "stage_agreement": [
+          {
+            "stage": "generation",
+            "human": 5,
+            "agree": 4,
+            "stage_accuracy": 80.0
+          },
+          {
+            "stage": "understanding",
+            "human": 3,
+            "agree": 3,
+            "stage_accuracy": 100.0
+          }
+        ]
+      }
+    },
+    {
+      "sut_model": "deepseek-flash",
+      "run_id": "20261118-131428-deepseek-flash",
+      "labels_path": "docs/c02-judge-calibration/recalib-2618-deepseek/labels.batch1.jsonl",
+      "labels_sha256": "c5b0aa4074d9aeb01be44a6040d62f52a2d1e5dce35e382b690ce8e7a9f19fe2",
+      "source_results_path": "reports/runs/20261118-131428-deepseek-flash/results.jsonl",
+      "source_results_sha256": "6424ce20877efe5066852e7f8d6d6603b892640c6c649ee41ba18a64702725f3",
+      "source_rows": 207,
+      "results_path": "docs/c02-judge-calibration/recalib-2618-deepseek/results.calibration.jsonl",
+      "results_sha256": "c1bd03150528fa60d7273c89288c6cc06ad6b94da9c48eca981735ed5df4a694",
+      "result_rows": 20,
+      "source_config_path": "reports/runs/20261118-131428-deepseek-flash/config.json",
+      "config_sha256": "ad0e3e40bcbe6bafffa6db043c8464419999c3b3fd5c43614ccdf2d1b663a3fd",
+      "config_safe": {
+        "model": "deepseek-flash",
+        "model_version": "deepseek-flash",
+        "judge_model": "glm-5.3-flash",
+        "dataset": "cases/core_suite.jsonl",
+        "dataset_generation": "",
+        "limit": 0,
+        "workers": 3,
+        "mode": "enforce",
+        "seed": 42,
+        "max_rounds": 4,
+        "token_budget": 24000,
+        "max_tokens": 8192,
+        "temperature": 0.1,
+        "request_timeout": 300,
+        "case_time_budget": 480,
+        "judge_samples": 2,
+        "jcv_threshold": 0.6,
+        "strict_baseline": 80.0,
+        "max_high": 3,
+        "min_valid_rate": 90.0,
+        "judge_kappa": 0.8412,
+        "repeat": 2,
+        "require_stable": true,
+        "exclude_unknown": false,
+        "require_coverage": "",
+        "collateral_risk": "high",
+        "provenance_enabled": true,
+        "max_retries": 3,
+        "retry_base_delay": 2.0,
+        "breaker_threshold": 5,
+        "abort_on_critical": 0,
+        "dry_run": false,
+        "update_regression": false,
+        "publish": true
+      },
+      "detail_file": "docs/c02-judge-calibration/recalib-2618-deepseek/kappa-glm-5.3-flash-x-deepseek.json",
+      "detail_sha256": "8873e2b5a8f9448519765f56cd45ac194a5e59cc3f7133dd3d2b98db510a4050",
+      "expected_calibration": {
+        "matched": 20,
+        "labels": 20,
+        "judgements": 20,
+        "excluded_invalid_count": 0,
+        "confusion": {
+          "tp": 10,
+          "tn": 10,
+          "fp": 0,
+          "fn": 0
+        },
+        "observed_agreement": 100.0,
+        "miss_rate": 0.0,
+        "false_alarm_rate": 0.0,
+        "kappa": 1.0,
+        "stage_agreement": [
+          {
+            "stage": "generation",
+            "human": 7,
+            "agree": 7,
+            "stage_accuracy": 100.0
+          },
+          {
+            "stage": "planning",
+            "human": 1,
+            "agree": 1,
+            "stage_accuracy": 100.0
+          },
+          {
+            "stage": "understanding",
+            "human": 1,
+            "agree": 1,
+            "stage_accuracy": 100.0
+          },
+          {
+            "stage": "unlabeled",
+            "human": 1,
+            "agree": 0,
+            "stage_accuracy": 0.0
+          }
+        ]
+      }
+    }
+  ]
+}

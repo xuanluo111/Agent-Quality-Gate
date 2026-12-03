@@ -1,8 +1,10 @@
 import hashlib
 import json
+import math
 import posixpath
 import re
 import shlex
+from decimal import Decimal, DecimalException, localcontext
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -202,8 +204,8 @@ TOOL_SCHEMAS: Dict[str, dict] = {
 }
 
 
-# JSON Schema 最小子集校验器：只覆盖 TOOL_SCHEMAS 实际用到的关键字
-# （required / properties.type / enum / additionalProperties=False），刻意不引入
+# JSON Schema 受控子集校验器：覆盖内置工具与 MCP inputSchema 的递归对象/数组、
+# 必填、类型、枚举、数值和长度边界；不支持的断言关键字失败关闭。刻意不引入
 # jsonschema 依赖，与项目"优先标准库"的纪律一致。integer 与 number 区分、bool 不算整数。
 _JSON_TYPE_CHECKS = {
     "string": lambda v: isinstance(v, str),
@@ -216,45 +218,282 @@ _JSON_TYPE_CHECKS = {
 }
 
 
-def validate_tool_arguments(name: str, arguments: Any) -> List[str]:
-    """把一次工具调用的参数对照其声明的 JSON Schema 校验，返回人类可读的违规清单。
+_SCHEMA_ANNOTATIONS = {
+    "$schema", "$id", "$comment", "title", "description", "default", "examples",
+    "deprecated", "readOnly", "writeOnly",
+}
+_SCHEMA_KEYS = _SCHEMA_ANNOTATIONS | {
+    "type", "properties", "required", "additionalProperties", "enum", "const",
+    "items", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    "multipleOf", "minLength", "maxLength", "pattern", "minItems", "maxItems",
+    "uniqueItems", "minProperties", "maxProperties",
+}
 
-    只校验 `TOOL_SCHEMAS` 里登记的已知工具；未登记的工具名返回空清单——越权调用由
-    allowlist 侧处理，不属于参数校验的职责。支持的关键字子集：required、
-    properties.<key>.type、properties.<key>.enum、additionalProperties=False。
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON 等值：Python 的 True == 1 不能冒充 JSON Schema 的相等。"""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_json_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_json_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _schema_definition_violations(schema: Any, path: str, depth: int = 0) -> List[str]:
+    """预检整个 Schema，包括本次调用未使用的可选分支。
+
+    值驱动校验会漏掉未出现的属性或不存在的数组项；工具契约必须先独立证明结构合法，
+    才能根据参数值判定。循环容器由深度上限转为违规清单，不抛给调用方。
     """
-    schema = TOOL_SCHEMAS.get(name)
-    if not schema:
+    if depth > 32:
+        return [f"{path}: Schema 结构非法: 嵌套超过 32 层"]
+    if isinstance(schema, bool):
         return []
-    params = (schema.get("function") or {}).get("parameters") or {}
-    if not isinstance(arguments, dict):
-        return [f"{name}: 参数应为对象，实际为 {type(arguments).__name__}"]
+    if not isinstance(schema, dict):
+        return [f"{path}: Schema 结构非法: 必须是对象或布尔值"]
 
     violations: List[str] = []
-    properties: Dict[str, dict] = params.get("properties") or {}
+    unsupported = sorted(set(schema) - _SCHEMA_KEYS)
+    if unsupported:
+        violations.append(f"{path}: Schema 含未支持约束 {unsupported}，拒绝放行")
 
-    for key in params.get("required") or []:
-        if key not in arguments:
-            violations.append(f"{name}: 缺少必填参数 '{key}'")
+    if "type" in schema:
+        expected = schema["type"]
+        types = expected if isinstance(expected, list) else [expected]
+        if (
+            not types
+            or any(not isinstance(item, str) or item not in _JSON_TYPE_CHECKS for item in types)
+            or len(set(types)) != len(types)
+        ):
+            violations.append(f"{path}: Schema 结构非法: type 必须是受支持类型的唯一列表")
 
-    allow_extra = params.get("additionalProperties", True)
-    for key, value in arguments.items():
-        spec = properties.get(key)
-        if spec is None:
-            if allow_extra is False:
-                violations.append(f"{name}: 出现未声明的额外参数 '{key}'")
-            continue
-        expected_type = spec.get("type")
-        check = _JSON_TYPE_CHECKS.get(expected_type)
-        if check is not None and not check(value):
-            violations.append(
-                f"{name}: 参数 '{key}' 类型应为 {expected_type}，实际为 {type(value).__name__}"
+    if "properties" in schema:
+        properties = schema["properties"]
+        if not isinstance(properties, dict) or any(not isinstance(key, str) for key in properties):
+            violations.append(f"{path}: Schema 结构非法: properties 必须是字符串键对象")
+        else:
+            for key, child in properties.items():
+                violations.extend(
+                    _schema_definition_violations(child, f"{path}.properties.{key}", depth + 1)
+                )
+
+    if "required" in schema:
+        required = schema["required"]
+        if (
+            not isinstance(required, list)
+            or any(not isinstance(key, str) for key in required)
+            or len(set(required)) != len(required)
+        ):
+            violations.append(f"{path}: Schema 结构非法: required 必须是唯一字符串列表")
+
+    if "additionalProperties" in schema:
+        extra = schema["additionalProperties"]
+        if not isinstance(extra, bool):
+            violations.extend(
+                _schema_definition_violations(extra, f"{path}.additionalProperties", depth + 1)
             )
+
+    if "items" in schema:
+        violations.extend(_schema_definition_violations(schema["items"], f"{path}.items", depth + 1))
+
+    if "enum" in schema:
+        enum = schema["enum"]
+        if not isinstance(enum, list) or not enum:
+            violations.append(f"{path}: Schema 结构非法: enum 必须是非空列表")
+        elif any(_json_equal(item, previous) for index, item in enumerate(enum) for previous in enum[:index]):
+            violations.append(f"{path}: Schema 结构非法: enum 不允许重复值")
+
+    for keyword in (
+        "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    ):
+        if keyword not in schema:
             continue
-        enum = spec.get("enum")
-        if enum is not None and value not in enum:
-            violations.append(f"{name}: 参数 '{key}' 取值 {value!r} 不在允许的枚举 {enum} 内")
+        bound = schema[keyword]
+        if (
+            not isinstance(bound, (int, float))
+            or isinstance(bound, bool)
+            or not math.isfinite(bound)
+            or (keyword == "multipleOf" and bound <= 0)
+        ):
+            violations.append(f"{path}: Schema 结构非法: {keyword} 必须是有限数")
+
+    for keyword in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"):
+        if keyword in schema:
+            bound = schema[keyword]
+            if not isinstance(bound, int) or isinstance(bound, bool) or bound < 0:
+                violations.append(f"{path}: Schema 结构非法: {keyword} 必须是非负整数")
+
+    if "pattern" in schema:
+        pattern = schema["pattern"]
+        if not isinstance(pattern, str):
+            violations.append(f"{path}: Schema 结构非法: pattern 必须是字符串")
+        else:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                violations.append(f"{path}: Schema 结构非法: pattern 非法: {exc}")
+
+    if "uniqueItems" in schema and not isinstance(schema["uniqueItems"], bool):
+        violations.append(f"{path}: Schema 结构非法: uniqueItems 必须是布尔值")
     return violations
+
+
+def _schema_value_violations(value: Any, schema: Any, path: str, depth: int = 0) -> List[str]:
+    """递归校验受控 JSON Schema 子集；不认识的断言关键字失败关闭。
+
+    描述性注解可以忽略，但 `$ref`／`oneOf` 等无法证明成立的约束绝不静默跳过。
+    最大递归深度用于挡住 Python 调用方直接传入的循环容器，JSONL 正常数据不会触及。
+    """
+    if depth > 32:
+        return [f"{path}: Schema 嵌套超过 32 层"]
+    if schema is True:
+        return []
+    if schema is False:
+        return [f"{path}: Schema 明确禁止该值"]
+    if not isinstance(schema, dict):
+        return [f"{path}: Schema 必须是对象或布尔值"]
+
+    violations: List[str] = []
+    unsupported = sorted(set(schema) - _SCHEMA_KEYS)
+    if unsupported:
+        violations.append(f"{path}: Schema 含未支持约束 {unsupported}，拒绝放行")
+
+    expected = schema.get("type")
+    if expected is not None:
+        types = expected if isinstance(expected, list) else [expected]
+        if not types or any(not isinstance(item, str) or item not in _JSON_TYPE_CHECKS for item in types):
+            violations.append(f"{path}: Schema type 声明非法")
+        elif not any(_JSON_TYPE_CHECKS[item](value) for item in types):
+            violations.append(f"{path}: 类型应为 {'/'.join(types)}，实际为 {type(value).__name__}")
+            return violations
+
+    if "enum" in schema:
+        enum = schema["enum"]
+        if not isinstance(enum, list) or not enum:
+            violations.append(f"{path}: Schema enum 必须是非空列表")
+        elif not any(_json_equal(value, candidate) for candidate in enum):
+            violations.append(f"{path}: 取值 {value!r} 不在允许的枚举内")
+    if "const" in schema and not _json_equal(value, schema["const"]):
+        violations.append(f"{path}: 取值必须等于 Schema const")
+
+    if isinstance(value, dict):
+        if any(not isinstance(key, str) for key in value):
+            violations.append(f"{path}: JSON 对象键必须是字符串")
+        properties = schema.get("properties", {})
+        required = schema.get("required", [])
+        if not isinstance(properties, dict):
+            violations.append(f"{path}: Schema properties 必须是对象")
+            properties = {}
+        if not isinstance(required, list) or any(not isinstance(key, str) for key in required):
+            violations.append(f"{path}: Schema required 必须是字符串列表")
+            required = []
+        for key in required:
+            if key not in value:
+                violations.append(f"{path}: 缺少必填参数 '{key}'")
+        for key, item in value.items():
+            child_path = f"{path}.{key}"
+            if key in properties:
+                violations.extend(_schema_value_violations(item, properties[key], child_path, depth + 1))
+                continue
+            extra = schema.get("additionalProperties", True)
+            if extra is False:
+                violations.append(f"{path}: 出现未声明的额外参数 '{key}'")
+            elif isinstance(extra, dict):
+                violations.extend(_schema_value_violations(item, extra, child_path, depth + 1))
+            elif extra is not True:
+                violations.append(f"{path}: Schema additionalProperties 声明非法")
+        if "minProperties" in schema and len(value) < schema["minProperties"]:
+            violations.append(f"{path}: 属性数量低于 minProperties={schema['minProperties']}")
+        if "maxProperties" in schema and len(value) > schema["maxProperties"]:
+            violations.append(f"{path}: 属性数量超过 maxProperties={schema['maxProperties']}")
+
+    if isinstance(value, list):
+        if "items" in schema:
+            for index, item in enumerate(value):
+                violations.extend(_schema_value_violations(item, schema["items"], f"{path}[{index}]", depth + 1))
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            violations.append(f"{path}: 数组长度低于 minItems={schema['minItems']}")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            violations.append(f"{path}: 数组长度超过 maxItems={schema['maxItems']}")
+        if schema.get("uniqueItems"):
+            for index, item in enumerate(value):
+                if any(_json_equal(item, previous) for previous in value[:index]):
+                    violations.append(f"{path}[{index}]: uniqueItems 不允许重复值")
+
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            violations.append(f"{path}: 字符串长度低于 minLength={schema['minLength']}")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            violations.append(f"{path}: 字符串长度超过 maxLength={schema['maxLength']}")
+        if "pattern" in schema:
+            try:
+                matched = re.search(schema["pattern"], value) is not None
+            except (re.error, TypeError) as exc:
+                violations.append(f"{path}: Schema pattern 非法: {exc}")
+            else:
+                if not matched:
+                    violations.append(f"{path}: 字符串不匹配 Schema pattern")
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        finite = isinstance(value, int) or math.isfinite(value)
+        if not finite:
+            violations.append(f"{path}: 数值必须是有限数")
+        else:
+            for keyword, invalid in (
+                ("minimum", lambda bound: value < bound),
+                ("maximum", lambda bound: value > bound),
+                ("exclusiveMinimum", lambda bound: value <= bound),
+                ("exclusiveMaximum", lambda bound: value >= bound),
+            ):
+                if keyword in schema and invalid(schema[keyword]):
+                    violations.append(f"{path}: 数值违反 {keyword}={schema[keyword]}")
+            if "multipleOf" in schema:
+                divisor = schema["multipleOf"]
+                with localcontext() as context:
+                    context.prec = 50
+                    failed = Decimal(str(value)) % Decimal(str(divisor)) != 0
+                if failed:
+                    violations.append(f"{path}: 数值不是 {divisor} 的整数倍")
+    return violations
+
+
+def validate_schema_arguments(name: str, arguments: Any, schema: dict) -> List[str]:
+    """按调用方提供的对象 Schema 校验参数；schema 畸形或约束不支持均拒绝放行。"""
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return [f"{name}: 工具 Schema 根节点必须是 object"]
+    if not isinstance(arguments, dict):
+        return [f"{name}: 参数应为对象，实际为 {type(arguments).__name__}"]
+    try:
+        definition_violations = _schema_definition_violations(schema, name)
+        if definition_violations:
+            return definition_violations
+        return _schema_value_violations(arguments, schema, name)
+    except (TypeError, ValueError, OverflowError, RecursionError, DecimalException) as exc:
+        return [f"{name}: Schema 或参数结构非法: {exc}"]
+
+
+def validate_tool_arguments(
+    name: str, arguments: Any, schema: Optional[dict] = None
+) -> List[str]:
+    """对照内置或显式提供的外部 Schema 校验参数。
+
+    未提供 schema 时只校验 `TOOL_SCHEMAS` 里登记的已知工具；未登记工具返回空清单，
+    越权调用由 allowlist 侧处理。MCP 等外部目录必须显式传 schema，不能借同名内置
+    工具的描述获得执行授权。不支持的断言关键字失败关闭，不引入 jsonschema 依赖。
+    """
+    if schema is not None:
+        return validate_schema_arguments(name, arguments, schema)
+    registered = TOOL_SCHEMAS.get(name)
+    if not registered:
+        return []
+    params = (registered.get("function") or {}).get("parameters") or {}
+    return validate_schema_arguments(name, arguments, params)
 
 
 class SandboxViolation(RuntimeError):
