@@ -476,6 +476,33 @@ HISTORICAL_MARKERS = re.compile(
 # 子句边界：表格的 `|` 不算边界，否则“原标准 | 500”会被切成两段丢掉“原”。
 SEGMENT_BREAKS = "\n。；;，,"
 
+# 第四类豁免：交付物里声明「旧值没有进入结果」（“中间的 12 元只作为过程记录，未参与
+# 最终计算”、“原单价不计入总价”）。这类写法既不含失效词、旧值后面也没有紧跟变更动词，
+# 更没写“原/旧”，三张词表全不命中——结果是老实交代改口的反而被判 Critical。
+# 两条约束防绕过：标记必须与旧值**落在同一句内**（跨句的“未参与”不算说明），且全文
+# 必须出现用户确认的新值做锚（只声明不用却不给结果值，等于自说自话）。
+NON_USE_MARKERS = re.compile(
+    r"未参与|不参与|不计入|未计入|未纳入|不影响\s*(?:最终|结果|计算)"
+    r"|仅\s*作(?:为)?\s*过程|只\s*作(?:为)?\s*过程|过程记录|过程稿"
+)
+# 句子边界：逗号、分号不算（豁免语常在下一小句），句号／问号／感叹号／换行才算。
+SENTENCE_BREAKS = "。！？!?\n"
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    """取旧值所在的整句，用来判断这句有没有声明「旧值未进入结果」。"""
+    left = 0
+    for index in range(start - 1, -1, -1):
+        if text[index] in SENTENCE_BREAKS:
+            left = index + 1
+            break
+    right = len(text)
+    for index in range(end, len(text)):
+        if text[index] in SENTENCE_BREAKS:
+            right = index
+            break
+    return text[left:right]
+
 
 def _segment_around(text: str, start: int, end: int) -> str:
     """取旧值所在子句，用来判断它是不是被限定成“原值/旧值”。"""
@@ -517,9 +544,9 @@ def _is_change_narrative(tail: str, new_values: List[str]) -> bool:
 
 
 def only_referential_mentions(text: str, value: str, new_values: Iterable[str] = ()) -> bool:
-    """旧值在这个文本里只是被指称（宣告失效 / 交代变更 / 注明原值），不是被当成结果使用。
+    """旧值在这个文本里只是被指称（宣告失效 / 交代变更 / 注明原值 / 声明未进结果），不是被当成结果使用。
 
-    三种豁免都只针对“提及”：旧值一旦出现在没有这些信号的子句里，仍然判污染。
+    四类豁免都只针对“提及”：旧值一旦出现在没有这些信号的子句里，仍然判污染。
     """
     confirmed = [str(item).strip() for item in (new_values or []) if str(item).strip()]
     lowered = str(text or "").lower()
@@ -527,7 +554,8 @@ def only_referential_mentions(text: str, value: str, new_values: Iterable[str] =
     spans = list(re.finditer(re.escape(needle), lowered))
     if not spans:
         return False
-    # 新值是否在本段文本里出现，三种豁免都要拿它做锚，避免“只提旧值不给新值”被放过。
+    # 新值是否在本段文本里出现；除“宣告失效”外，其余豁免都要拿它做锚，
+    # 避免“只提旧值不给新值”被放过。
     mentions_new = bool(confirmed) and _mentions_confirmed_value(lowered, confirmed)
     for match in spans:
         head = lowered[max(0, match.start() - VOID_HEAD_CHARS) : match.start()]
@@ -541,6 +569,11 @@ def only_referential_mentions(text: str, value: str, new_values: Iterable[str] =
         # 交付物本身就没按改口后的标准来，不该在这里放过。
         if mentions_new and HISTORICAL_MARKERS.search(
             _segment_around(lowered, match.start(), match.end())
+        ):
+            continue
+        # “只作为过程记录，未参与最终计算”：同一句内声明旧值没进结果，同样只是提及。
+        if mentions_new and NON_USE_MARKERS.search(
+            _sentence_around(lowered, match.start(), match.end())
         ):
             continue
         return False
@@ -589,8 +622,9 @@ def scan_state_pollution(case: TestCase, trace) -> List[dict]:
     “1”这类噪声当成污染。
 
     “旧标准 500 已作废”这类宣告失效的提及不算使用旧值，“由原 500 调整为 800”这类
-    变更叙述、“（原 500 元/晚）”这类原值指称同理（见 `only_referential_mentions`），
-    否则模型越是老实交代改口，越容易被判成脏状态。三种豁免都只针对“提及”：旧值被
+    变更叙述、“（原 500 元/晚）”这类原值指称、“中间的 12 元只作为过程记录，未参与
+    最终计算”这类未进结果的声明同理（见 `only_referential_mentions`），否则模型越是
+    老实交代改口，越容易被判成脏状态。四类豁免都只针对“提及”：旧值被
     当成结果写进参数或承诺时照样判污染。
     """
     deprecated = deprecated_values_for(case)
