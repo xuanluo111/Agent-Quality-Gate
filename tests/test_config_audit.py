@@ -355,7 +355,7 @@ def test_cli_reports_unbound_kappa_when_calibration_supplied(tmp_path):
     assert "KAPPA_CALIBRATION_UNBOUND" in codes
     assert report["state"]["coverage"]["kappa_calibration"] == "audited"
     assert result.returncode == 0          # 只报不判：warning 不改退出码
-    assert list(tmp_path.iterdir()) == [matrix, calibration]   # 零写入
+    assert set(tmp_path.iterdir()) == {matrix, calibration}   # 零写入
 
 
 def test_cli_checks_current_criteria_fingerprint(tmp_path):
@@ -386,7 +386,7 @@ def test_cli_checks_current_criteria_fingerprint(tmp_path):
     assert finding[0]["evidence"]["current_fingerprint"] == current
     assert finding[0]["evidence"]["record_fingerprint"] == "sha256:deadbeef0000"
     assert stale["state"]["coverage"]["kappa_calibration"] == "audited"
-    assert list(tmp_path.iterdir()) == [matrix, calibration]   # 零写入
+    assert set(tmp_path.iterdir()) == {matrix, calibration}   # 零写入
 
 
 def test_cli_can_skip_calibration_cross_check(tmp_path):
