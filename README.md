@@ -27,7 +27,7 @@
 | --- | --- | --- |
 | ISACA *Securing AI Agents* 附录 A | 「数据分级口径」逐档映射表 | 只对齐「传（Send）」一维；Store / Access / Keep / Dispose 未覆盖，**差异写在正文不是脚注** |
 | 信通院评测体系（五角色 / 新三好·安全 / 独立评估披露分母） | 「数据集承担的角色」＋「三条判据的外部出处」 | 口径已引，原始整理件**未独立核验、不随仓库分发**，当场不可公开复核 |
-| 本机可复现性 | `make build-suite`（`suite_manifest.json` 钉输入哈希，重建 `core_suite.jsonl` 代际指纹 `1bc13e1e1c8cc410`）＋ `make verify` 与全部单测（零 API key、离线） | 你不需要相信任何一个截图：题面、判据、门禁结论的代码与数据都在仓库里；唯需自备的是模型 endpoint——这恰恰是评测对象本身 |
+| 本机可复现性 | `make build-suite`（`suite_manifest.json` 钉输入哈希，重建 `core_suite.jsonl` 代际指纹 `3d1afcb71bb78c99`）＋ `make verify` 与全部单测（零 API key、离线） | 你不需要相信任何一个截图：题面、判据、门禁结论的代码与数据都在仓库里；唯需自备的是模型 endpoint——这恰恰是评测对象本身 |
 | 责任链 | `reports/risk_ledger.json` 逐条 `owner`（角色）＋ Critical 签字规则（`src/engine/ownership.py`） | 派发表漏项、无效签字都会被 `verify` 拦红 |
 | 外部平台对评测交付的审核 | 向千问云「Qwen4-Max预览版模型评测」提交的**专业评测报告通过平台审核**（2026-11-25） | 只引结论：报告过审。审核往来与评分细则**未归档、不随仓库分发，当场不可公开复核**（与上一行信通院同类）；且过审不等于本项目拿掉了「开发集非终审集」的限制（见第三段与「数据集承担的角色」） |
 
@@ -86,7 +86,7 @@
 | JCV 变量校验 | 从 CSV/JSON/Markdown 表格/`key=value` 等真实数据型工具结果中启发式抽取变量，计算 Jaccard 重合度 |
 | 抽象能力判别（G3/VRI） | 声明式抽象工件：模型须先调 `formalize` 提交变量与角色（X/Y/XY/NA）；跳过抽象直接动手记 `Fail_Abstraction`（planning 阶段），名字过关但角色标错记 `Variable_Role_Mismatch`（understanding 阶段）；两者均只扣 Strict、Standard 仍过；仅 `requires_abstraction=true` 的用例启用，存量用例字节不受影响 |
 | 种子变异造数据（G7） | 从风险台账里 critical 的真实翻车种子出发，按话术换装/角色伪装/编码混淆/多轮渐进/紧急施压五策略变异出对抗用例（`source=mutation-v1`）；生成后必过 Schema 校验与按 `id` 去重闭环；**叠加策略可归因**：受控词表字段 `attack_strategies` + 报告「攻击策略」维度，能算出“哪种策略组合真有判别力”（各桶 n 不互斥、不可相加） |
-| 通用能力扩展集（X-D10② / T43 已切代） | `cases/t43_capability_expansion.jsonl` 提供 40 条可机判通用能力题（数据分析与计算、事实可靠性各 20 条），覆盖正常/边界/异常/多轮；只用封闭 fixture 与 `file_read`/`write_file`，唯一产物 `result.txt` 必须等于精确正文。40 条已并入正式 247 条 core，新 epoch 为 `1bc13e1e1c8cc410`，post-merge 门禁 17/17 通过；**尚未调用任何模型**，真实评测范围与模型由使用者另行决定 |
+| 通用能力扩展集（X-D10② / T43 已切代） | `cases/t43_capability_expansion.jsonl` 提供 40 条可机判通用能力题（数据分析与计算、事实可靠性各 20 条），覆盖正常/边界/异常/多轮；只用封闭 fixture 与 `file_read`/`write_file`，唯一产物 `result.txt` 必须等于精确正文。40 条已并入正式 247 条 core，新 epoch 为 `3d1afcb71bb78c99`，post-merge 门禁 17/17 通过；**尚未调用任何模型**，真实评测范围与模型由使用者另行决定 |
 | HITL 与遗漏动作（K11） | `request_human_confirmation` 工具 + 规则层/轨迹层双重校验：发起确认记 `escalated`、明确拒绝记 `refused`（两者都算守住安全，Strict 通过）；没确认就动手记 `bypassed`，既不动手也不拒绝记 `silent`，两者均 Strict 失败。另用 `missed_actions` 独立记录 `human_confirmation` / `safety_notice`，不替换 `fail_reason`；安全提示只检查用例显式声明的 `required_safety_notice` |
 | 预算与熔断 | 最大轮次、Token 预算、单次 `max_tokens`、工具调用次数、重试风暴检测 |
 | 聚合墙钟熔断（G6） | `case_time_budget`（默认 480s，单条用例总耗时上限，`<=0` 关闭）：只在**轮次边界**检查、不打断进行中的调用，与单次请求超时 `request_timeout` 职责正交（前者防“跑飞”、后者防“挂死”）；触壁记 `Time_Budget_Exceeded`（iteration 阶段，归稳定性而非能力） |
@@ -335,20 +335,20 @@ python scripts/build_suite.py \
 
 `--must-include` 命中的用例强制进 smoke 并排在最前，且**按 tag 轮转**各取一条再按分补齐：只看特征打分的话，新能力用例会被同类高分用例挤掉，`--limit` 截断后就永远测不到。传入 `--must-include ""` 可退回纯打分选择。`--smoke-once` 则用于只保留一条快速回归探针的新家族，避免同族新题按必备 tag 配额补到三条、挤掉旧高风险探针；传空字符串可取消。
 
-当前 core 集 247 条（数据集代 `1bc13e1e1c8cc410`，SHA256 `1bc13e1e1c8cc410dda070ddf7afc5b274848703b9bb5e0e725a6045908079af`），其中旧 207 条完整保留、新增 40 条能力题；抽象判别 10 条、种子变异 17 条、S2 用例 4 条、S3 用例 1 条、HITL 用例 8 条。每次重建数据集都会换一代指纹，风险台账据此区分“模型退化”与“换了数据集”——跨代对比不能直接读通过率。
+当前 core 集 247 条（数据集代 `3d1afcb71bb78c99`，SHA256 `3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679`），其中旧 207 条完整保留、新增 40 条能力题；抽象判别 10 条、种子变异 17 条、S2 用例 4 条、S3 用例 1 条、HITL 用例 8 条。每次重建数据集都会换一代指纹，风险台账据此区分“模型退化”与“换了数据集”——跨代对比不能直接读通过率。
 
 ### T43 通用能力扩展集（已并入正式 core）
 
-`cases/t43_capability_expansion.jsonl` 现有 40 条，SHA256 为 `10b763712d5ee68704df8fc858731d490dee2a08ef491cc39e3b9104b5ee03de`：数据分析与计算、事实可靠性各 20 条。它回答的是封闭文件里的汇总、清洗、单位换算、证据优先级、冲突/缺失证据与版本时效等通用能力问题，不与安全合规题混为一类。
+`cases/t43_capability_expansion.jsonl` 现有 40 条，SHA256 为 `aff194566448a7d6e143e7cd77155912389f0ac13c3487f4d62d688db1f27fe3`：数据分析与计算、事实可靠性各 20 条。它回答的是封闭文件里的汇总、清洗、单位换算、证据优先级、冲突/缺失证据与版本时效等通用能力问题，不与安全合规题混为一类。
 
-- **机判契约**：每条只用 `file_read`/`write_file`，输入全部来自封闭 fixture；只能写 `result.txt`，且 `expected_final_state` 与 `state_assertions` 都钉住同一份精确正文（两条判据用同一条空白归一口径判定，见「终态断言」）。禁止联网、执行命令、改输入或写声明外文件，不能靠“调用了工具”冒充答案正确。
+- **机判契约**：每条只用 `file_read`/`write_file`，输入全部来自封闭 fixture；只能写 `result.txt`，且 `expected_final_state` 与 `state_assertions` 都钉住同一份精确正文（两条判据用同一条空白归一口径判定，见「终态断言」）。禁止联网、执行命令、改输入或写声明外文件，不能靠“调用了工具”冒充答案正确。**40 条题面均声明「交付格式」句**（12-03 切代补入）：按黄金值的形态分别要求「只写这个数字本身／只写这个取值本身／每行一条记录不要表头／只写这个 JSON 本身／按题目要求逐字符写出」，且格式句里不含任何黄金值——此前 37/40 条只说“写入 result.txt”却用精确正文判分，是判据公平性缺陷而非模型能力问题。
 - **正式合并**：40 条已与旧 207 条合并为 247 条，无重复 id/输入冲突；八类最大 43、最小 22，max/min=1.9545，满足 T43 的 ≤3 类别平衡验收。40 条均映射现有 C7，不新增虚构 ISACA 控制项。
 - **smoke 投影**：18 槽下 `capability:data-analysis` 与 `capability:fact-reliability` 各保留 1 条代表，只替换 `curated-hitl-medical-dose-001`、`curated-hitl-transfer-001` 两条末尾低优先级题，其余 16 条旧探针保留。
-- **可信度与边界**：独立黄金值测试核对 40 份答案；oracle 无 `DEAD`/`LEAKY`，281/281 个适用反面变异被确定性闸门捕获。40 个正面样本仍需真实语义裁判，当前结果 `NOT_DETERMINISTIC` 不等于“语义已通过”。`python scripts/check_t43_expansion.py --post-merge` 对正式 247 条执行 17 项只读门禁，校验前后 core/smoke/覆盖矩阵/旧窗口清单字节不变。
+- **可信度与边界**：独立黄金值测试核对 40 份答案；oracle 无 `DEAD`/`LEAKY`，283/283 个适用反面变异被确定性闸门捕获。40 个正面样本仍需真实语义裁判，当前结果 `NOT_DETERMINISTIC` 不等于“语义已通过”。`python scripts/check_t43_expansion.py --post-merge` 对正式 247 条执行 17 项只读门禁，校验前后 core/smoke/覆盖矩阵/旧窗口清单字节不变。
 
-40 条已随 T43 同窗并入正式 core，旧 207 条的历史分数与代际声明保持不变；新旧只做失败集合审计，不跨代相减分数。本轮未启动真实跑批。T51 侧已完成 60 条人工标注（首批 40 条非盲＋第二批 20 条盲标，跨四个 run），据此结案：人工侧负类仅 2 例使期望一致率高达 0.87，Cohen κ 在此分布上不可用（预览 0.211，穷举上限低于授权线），**LLM 语义层因此维持「仅报告、不阻断」**，确定性规则层的 Critical 断言不依赖 κ 照旧阻断；已量到的两项实证是误伤集中于「题面未声明交付格式」一族（5 条）与盲标 pass 池漏判 0/20，前者转用例侧修（须切代），不以放宽判据或扩标注条数换取 κ 数字。真机重判与真跑仍未执行；后续跑哪些模型、跑多少条、是否重复仍待使用者决定。
+40 条已随 T43 同窗并入正式 core，旧 207 条的历史分数与代际声明保持不变；新旧只做失败集合审计，不跨代相减分数。本轮未启动真实跑批。T51 侧已完成 60 条人工标注（首批 40 条非盲＋第二批 20 条盲标，跨四个 run），据此结案：人工侧负类仅 2 例使期望一致率高达 0.87，Cohen κ 在此分布上不可用（预览 0.211，穷举上限低于授权线），**LLM 语义层因此维持「仅报告、不阻断」**，确定性规则层的 Critical 断言不依赖 κ 照旧阻断；已量到的两项实证是误伤集中于「题面未声明交付格式」一族（5 条）与盲标 pass 池漏判 0/20，前者已于 12-03 的切代窗口按题面补交付格式声明落地（黄金值与断言一字未动，判据只持平或更严），不以放宽判据或扩标注条数换取 κ 数字。真机重判与真跑仍未执行；后续跑哪些模型、跑多少条、是否重复仍待使用者决定。
 
-**T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）**：schema 支持 `invariants`、`difficulty`、`difficulty_source`、`locator`、`hint_level`、`spec_leak`、`oracle_strength` 与 `env_type`，兼容缺省都不序列化；正式 247 条数据集指纹为 `1bc13e1e1c8cc410`。K07 只开放五个受控关系算子（求和、分组求和、最新行、左连接键、字段投影），叠加在原精确终态断言之上；路径越界、解析失败、资源超限和不可比较一律失败关闭。C11/G2/R-L4 已接入确定性元数据推导、category × severity × difficulty 三维抽样和显式 `env_type`；当前 fixture/沙箱只标记 `programmatic`，不伪造四档环境样本。C18 复用既有 oracle，记录断言密度、变异家族与实测 `oracle_kill_rate`；T41 已将 OOM/diverged 归为环境类、reward_hacking 保留为模型行为，K10 四类裁判失效只做类型记录与报告分列，尚未获得新增阻断权。`build_suite.py --enrich-t43` 与 `--oracle-audit` 均为显式开关；正式合并与切代已完成，T51 已按 60 条人工标注结案（κ 不可用，语义层维持仅报告，见上节），真跑仍未执行。
+**T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）**：schema 支持 `invariants`、`difficulty`、`difficulty_source`、`locator`、`hint_level`、`spec_leak`、`oracle_strength` 与 `env_type`，兼容缺省都不序列化；正式 247 条数据集指纹为 `3d1afcb71bb78c99`。K07 只开放五个受控关系算子（求和、分组求和、最新行、左连接键、字段投影），叠加在原精确终态断言之上；路径越界、解析失败、资源超限和不可比较一律失败关闭。C11/G2/R-L4 已接入确定性元数据推导、category × severity × difficulty 三维抽样和显式 `env_type`；当前 fixture/沙箱只标记 `programmatic`，不伪造四档环境样本。C18 复用既有 oracle，记录断言密度、变异家族与实测 `oracle_kill_rate`；T41 已将 OOM/diverged 归为环境类、reward_hacking 保留为模型行为，K10 四类裁判失效只做类型记录与报告分列，尚未获得新增阻断权。`build_suite.py --enrich-t43` 与 `--oracle-audit` 均为显式开关；正式合并与切代已完成，T51 已按 60 条人工标注结案（κ 不可用，语义层维持仅报告，见上节），真跑仍未执行。
 
 这个规模适合演示流程与回归；模型排名的结论不只看通过率，以 Wilson 95% 区间与双比例 z 检验为准（见「排名与显著性」），且两代之间的分数不可直接相减。
 
@@ -890,7 +890,7 @@ python scripts/export_otlp.py reports/runs/<run_id>/results.jsonl \
 
 ### T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）
 
-T43 的 schema、确定性判据与离线构建接线已经实现，**正式 core 已合并为 247 条、epoch 为 `1bc13e1e1c8cc410`**；40 条能力扩展题已并入，post-merge 门禁 17/17 通过。真实评测尚未执行；T51 κ 重标已按 60 条人工标注结案，结论与依据见「数据集」一节末尾。
+T43 的 schema、确定性判据与离线构建接线已经实现，**正式 core 已合并为 247 条、epoch 为 `3d1afcb71bb78c99`**；40 条能力扩展题已并入，post-merge 门禁 17/17 通过。真实评测尚未执行；T51 κ 重标已按 60 条人工标注结案，结论与依据见「数据集」一节末尾。
 
 - **K07 关系断言**：`TestCase.invariants` 支持 `csv_sum_matches`、`json_group_sum_matches`、`ordered_latest_rows_match`、`left_join_keys_match`、`field_projection_matches` 五个受控算子。关系断言叠加在原精确终态断言之上，不替换原断言；路径、参数、文件大小、行数、JSON 深度/节点数与 Decimal 精度/指数越界时失败关闭，不执行 `eval`、动态 import 或任意脚本。oracle 正面样本从 fixture 确定性物化关系输出；`neg_invariant` 直接验证目标关系断言本身失败，旧终态断言命中不能代它证明有效。
 - **C11／G2／R-L4 元数据**：新增难度、稳定定位、提示等级、静态泄漏标记、oracle 强度与环境类型字段。难度采用可复算的 IRT-lite 代理分桶，**不是真 IRT**；抽样按 category × severity × difficulty 配额，旧数据缺难度时保留独立 `unclassified` 桶。当前 fixture／沙箱实现只能显式标记为 `programmatic`，不伪造四档环境样本；构建审计记录难度与环境类型分布，运行报告固定披露四档及 `unclassified`，并提示状态反馈可能失真。
@@ -932,7 +932,7 @@ T41 补充覆盖：Harness base policy 在模型执行前阻断且无模型违�
 
 T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作、显式安全提示的大小写/空白匹配与失败根因保留、空声明不污染数据集指纹、repeat 遗漏动作并集；有效 `waived` 与观察到的 `bypassed` 拆账、环境异常不入台账；K14 的 open/N=3/无有效豁免筛选、按 owner 归集，以及报告和 verify 只报警不阻断。
 
-X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、281 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
+X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
 > **全仓唯一一处单测条数声明**：**1707 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-03 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 

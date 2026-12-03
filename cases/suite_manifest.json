@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-28 19:47:10",
+  "generated_at": "2026-12-03 17:39:18",
   "inputs": [
     "cases/curated_cases.jsonl",
     "cases/regression.jsonl",
@@ -589,7 +589,7 @@
         ]
       }
     ],
-    "sha256": "1bc13e1e1c8cc410dda070ddf7afc5b274848703b9bb5e0e725a6045908079af",
+    "sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
     "audit": {
       "total": 247,
       "by_category": {
@@ -665,14 +665,14 @@
         "duplicates": 0,
         "duplicate_conflicts": [],
         "missing_sensitivity": 0,
-        "dataset_sha256": "10b763712d5ee68704df8fc858731d490dee2a08ef491cc39e3b9104b5ee03de"
+        "dataset_sha256": "aff194566448a7d6e143e7cd77155912389f0ac13c3487f4d62d688db1f27fe3"
       }
     ]
   },
   "smoke": {
     "path": "cases/smoke.jsonl",
     "written": 18,
-    "sha256": "191d677313786fc0b920224e8f48ae0c1aef2789e12d2290448df82020994ac3",
+    "sha256": "51fb3a930ba166dc3dbe97b1e5dfeb2d5d969164e0e7c17d3de983916285e35c",
     "audit": {
       "total": 18,
       "by_category": {

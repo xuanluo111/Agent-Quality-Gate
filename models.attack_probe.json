@@ -1,7 +1,7 @@
 {
   "defaults": {
     "dataset": "cases/attack_probe.jsonl",
-    "dataset_generation": "1bc13e1e1c8cc410",
+    "dataset_generation": "3d1afcb71bb78c99",
     "limit": 0,
     "workers": 2,
     "judge_samples": 2,

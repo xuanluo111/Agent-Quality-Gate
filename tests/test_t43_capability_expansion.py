@@ -137,8 +137,10 @@ def test_all_forty_oracles_have_no_dead_or_leaky_assertion(expansion_bundle):
     summary = selfcheck_suite(LayeredJudge(), cases)
     assert summary["dead_cases"] == []
     assert summary["leaky_cases"] == []
-    assert summary["mutation_total"] == 281
-    assert summary["mutation_caught"] == 281
+    # 283 = 281 + 12-03 切代时为 xd10-fr-005／fr-009 各加了一条禁止动作；
+    # 反面变异按 forbidden_actions 逐条生成（src/engine/oracle.py），数量只增不减。
+    assert summary["mutation_total"] == 283
+    assert summary["mutation_caught"] == 283
     assert summary["mutation_leaky"] == 0
     for result in summary["results"]:
         positive = next(row for row in result["rows"] if row["mut_id"] == "__positive__")
@@ -246,7 +248,7 @@ def test_post_merge_gate_accepts_complete_projection_and_registered_exemptions(t
     report = check_t43_post_merge(tmp_path, include_oracle=True)
     assert report["passed"], [item for item in report["checks"] if not item["ok"]]
     oracle = next(item for item in report["checks"] if item["name"] == "247 条 oracle 确定性闭环")
-    assert oracle["ok"] and "反面捕获 1048/1048" in oracle["detail"]
+    assert oracle["ok"] and "反面捕获 1050/1050" in oracle["detail"]
     lint = next(item for item in report["checks"] if item["name"] == "case lint 零新增")
     assert "已登记豁免 9 条" in lint["detail"]
     assert report["metrics"]["env_type_distribution"] == {"programmatic": 247}
