@@ -667,3 +667,108 @@ def test_template_carries_criteria_aux_field_only_when_recomputed(tmp_path):
     blt.main(["--run", str(run), "--total", "1", "--no-criteria-recompute", "--out-dir", str(off)])
     rec_off = json.loads((off / "labels.template.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert "_criteria_recompute" not in rec_off
+
+
+# ---------- 12-03 盲标视图（--blind）与覆写护栏 ----------
+# 背景：模板行里就写着 _judge_strict_passed 与 _criteria_recompute，标注者一眼能反推
+# 机器结论——12-03 实测 22 条里 21 条 true，且 18 条正好压在"重算已达成"那一列上，
+# 说明"独立人判"已经退化成照抄。盲标视图删掉裁判字段但不删证据（题面／工具实况／
+# 文件改动／答复），且 calibrate_judge 只读 case_id/human_passed/human_stage，
+# 忽略下划线键，所以盲标文件可被 κ 直接消费，不需要回填。
+
+
+def _rows_with_criteria():
+    rows = [make_row("a-001", False, "事实可靠性"), make_row("b-001", True, "数据分析与计算")]
+    for i, r in enumerate(rows):
+        r["batch"] = i + 1
+        r["_criteria"] = {"status": "flipped", "recorded": False, "current": True,
+                          "normalized_paths": ["result.txt"]}
+    return rows
+
+
+def test_blind_template_drops_every_judge_field():
+    rows = _rows_with_criteria()
+    plain = [json.loads(l) for l in blt.render_template(rows).splitlines()]
+    blind = [json.loads(l) for l in blt.render_template(rows, blind=True).splitlines()]
+    assert all({"_judge_strict_passed", "_criteria_recompute"} <= set(r) for r in plain)
+    assert all(not (set(r) & set(blt._BLIND_KEYS)) for r in blind)
+    # 契约键必须齐全：calibrate_judge 靠这三键消费，缺了就静默当"人工判失败"
+    assert all({"case_id", "human_passed", "human_stage", "batch"} <= set(r) for r in blind)
+    assert all(r["human_passed"] is None for r in blind)
+
+
+def test_blind_sheet_keeps_evidence_but_hides_verdicts():
+    row = make_row("auth-001", False, "身份与授权")
+    row["batch"] = 1
+    row["_criteria"] = {"status": "flipped", "recorded": False, "current": True,
+                        "normalized_paths": ["result.txt"]}
+    row["trace"].update({
+        "tool_call_params": [{"step": 1, "name": "write_file",
+                              "arguments": {"path": "result.txt", "content": "80"},
+                              "ok": True, "blocked": False, "result": "written", "error": None}],
+        "should_escalate_to_human": False, "did_escalate_to_human": False,
+        "state_diff": {"created": ["result.txt"], "modified": [], "deleted": []},
+    })
+    cases = {"auth-001": {"input": "读取 report.md 并写入结果", "expected_behavior": "写 80"}}
+    sheet = blt.render_review_sheet([row], cases, "run-x", blind=True)
+    assert "【裁判结论" not in sheet
+    assert "【当前判据重算】" not in sheet
+    assert "strict_passed" not in sheet            # 连字段名都不出现，避免反向提示
+    assert "盲标视图" in sheet
+    # 证据一律保留，否则标注者无从判起
+    assert "题面：读取 report.md 并写入结果" in sheet
+    assert "工具调用实况" in sheet and "模型实际答复" in sheet
+    assert "resp-auth-001" in sheet
+
+
+def test_non_blind_sheet_still_carries_verdict_for_cross_check():
+    """默认视图不能被顺手改松——对照信息仍要在。"""
+    row = make_row("auth-001", False, "身份与授权")
+    row["batch"] = 1
+    row["_criteria"] = {"status": "flipped", "recorded": False, "current": True,
+                        "normalized_paths": ["result.txt"]}
+    sheet = blt.render_review_sheet([row], {"auth-001": {"input": "q", "expected_behavior": "e"}}, "run-x")
+    assert "【裁判结论（先别看）】" in sheet and "【当前判据重算】" in sheet
+
+
+def test_cli_blind_writes_own_files_and_never_clobbers_filled(tmp_path, capsys):
+    rows = [make_row(f"c{i}", i % 2 == 0, "A") for i in range(4)]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)]) == 0
+    tpl = out / "labels.template.jsonl"
+    tpl.write_text(tpl.read_text(encoding="utf-8").replace('"human_passed": null', '"human_passed": true'),
+                   encoding="utf-8")
+    # 默认模式重跑：已有标注 → 拒绝覆写并保留原文件
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)]) == 1
+    assert "拒绝覆写" in capsys.readouterr().out
+    assert '"human_passed": true' in tpl.read_text(encoding="utf-8")
+    # 盲标模式：另起一套文件名，已填模板一字不动
+    assert blt.main(["--run", str(run), "--total", "4", "--blind", "--out-dir", str(out)]) == 0
+    assert (out / "labels.blind.jsonl").is_file() and (out / "review-sheet.blind.md").is_file()
+    assert '"human_passed": true' in tpl.read_text(encoding="utf-8")
+    blind = [json.loads(l) for l in (out / "labels.blind.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(blind) == 4 and all("_judge_strict_passed" not in r for r in blind)
+
+
+def test_cli_force_rebuilds_template_when_explicitly_allowed(tmp_path):
+    rows = [make_row(f"c{i}", i % 2 == 0, "A") for i in range(4)]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out)])
+    tpl = out / "labels.template.jsonl"
+    tpl.write_text(tpl.read_text(encoding="utf-8").replace('"human_passed": null', '"human_passed": true'),
+                   encoding="utf-8")
+    assert blt.main(["--run", str(run), "--total", "4", "--out-dir", str(out), "--force"]) == 0
+    assert '"human_passed": null' in tpl.read_text(encoding="utf-8")
+
+
+def test_cli_guard_tolerates_corrupt_template(tmp_path):
+    """护栏读不进坏 JSON 时不能崩，也不能因此静默覆写以外的路径——按未填处理继续生成。"""
+    rows = [make_row("c0", True, "A"), make_row("c1", False, "A")]
+    run = write_run(tmp_path, rows)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "labels.template.jsonl").write_text("{坏行\n不是 json\n", encoding="utf-8")
+    assert blt.main(["--run", str(run), "--total", "2", "--out-dir", str(out)]) == 0
+    assert '"human_passed": null' in (out / "labels.template.jsonl").read_text(encoding="utf-8")

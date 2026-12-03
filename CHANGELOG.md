@@ -14,6 +14,13 @@
 - **Added（同日，未发布）**：C06 配置审计新增 κ 出处核对（`KAPPA_CALIBRATION_UNMATCHED`／`_UNBOUND`／`KAPPA_STALE_EPOCH`／`KAPPA_STALE_FINGERPRINT`／`KAPPA_JUDGE_MISMATCH`，全 report-only）与 `calibration.json` 十条记录的代际绑定；`build_label_template.py` 新增 `--case-ids-file` 定向抽样，以及**当前判据口径重算**（默认开，`--no-criteria-recompute` 关）：对历史记录里「仅因终态哈希未达成而失败」的样本复用 `final_state_check()` 重判，只改出题分桶与复核表展示，**单向**（fail→pass）、越权不做、工作区不在不猜、`results.jsonl` 一律不回写。时点实测：`recalib-t43new` 正式 40 条表按新口径为 fail 6／pass 34（记录值 38／2），翻正 32 条、工作区不可用 0（详见 08 第五段）。
 - **已知缺口（登记待办，未修）**：程序化判据代码不在任何指纹覆盖内——`judge_prompt_fingerprint()` 自陈只覆盖裁判静态指令＋`temperature`＋`reasoning_effort`，`summary.json` 亦无判据代码字段，因此本次这类「改引擎即改判定」的变更目前只能靠文档留痕。补齐需扩 run 产物 schema，另行拍板。
 
+### 2026-12-03：标注抗锚定（`--blind` 盲标视图）与覆写护栏（不切代）
+
+- **为什么要盲标**：`labels.template.jsonl` 每行都带着 `_judge_strict_passed` 与 `_criteria_recompute`，标注者一眼就能反推机器结论。12-03 实测 22 条已标里 21 条 `true`、其中 18 条正好压在「重算已达成」那一列上，且**没有一条是「机器判过而人判挂」**——独立人判已经退化成照抄，κ 测的将不是裁判质量而是标注者是否顺从提示。
+- **Added**：`build_label_template.py --blind` 出盲标视图，模板与复核表一并剥掉裁判字段（`strict_passed`／`fail_reason`／`judge_layer`／重算列），证据全部保留（题面／期望行为／禁用动作／工具调用逐步参数／文件改动／模型答复）；产物改用独立文件名 `labels.blind.jsonl`＋`review-sheet.blind.md`，与已填模板永不同名。`calibrate_judge` 只读 `case_id`／`human_passed`／`human_stage`、忽略下划线键，故盲标文件可被 κ 直接消费，无需回填。
+- **Added**：`--force` 覆写护栏——目标模板里只要已有非 null 的 `human_passed` 就拒绝重写并退出码 1（真机验证：重跑正式 40 条批次时报 `已有 22 条人工标注，拒绝覆写`，已填内容零改动）；坏 JSON 不崩、按未填处理。
+- **时点实测**：新增 6 例单测，全仓 collect 1689 → 1695（本条为时点值，现态声明见 README「测试与 CI」）；`recalib-t43new` 出 40 条盲标视图；另按「记录 pass 池」补抽第二批 20 条（跨 `sensenova 14／MiniMax 5／mimo 1` 三个 run，其 `judge_model=glm-5.3-flash`、`dataset_epoch=169691661be1d889` 全一致，工作区逐条确认可读），用于补 κ 的负类分母——第一批 40 条里当前判据仍判挂的仅 6 条，人工侧负类不足以测漏判率。
+
 ## [v0.4.0] - 2026-11-11
 
 数据集代际不变（`deff7501007cff61`）。本轮只加审计工具与文档，不改题面、不动裁判，因此不切代。
