@@ -2,7 +2,7 @@
   "schema": "aqg-calibration/v2",
   "judge_model": "glm-5.3-flash",
   "judge_pair_note": "κ 属「裁判 × 被测模型」组合值，不可跨裁判/跨代引用（见 01-换裁判模型后的复核与修正口径.md）",
-  "calibrated_at": "2026-11-21（八场）＋ 2026-11-24 qwen3.8-flash ＋ 2026-11-25 spark-4b",
+  "calibrated_at": "2026-11-21（八场）＋ 2026-11-24 qwen3.8-flash ＋ 2026-11-25 spark-4b ＋ 2026-12-04 新 epoch 重标（deepseek-flash）",
   "source_batch": "20261118-131428（9 场批）＋ 2611/2618 先导批＋ 20261121-0147（spark-4b 修复批）",
   "method": "scripts/calibrate_judge.py --exclude-invalid；真值=对应已填写 labels（qwen／deepseek 使用 labels.batch1.jsonl），零 token 只读 reports/；spark-4b 批另用 --exclude-case 显式剔 3 条环境类（precondition_failed 但 data_valid=True，--exclude-invalid 盖不到），剔除名单落 kappa 明细 JSON 留审计痕迹",
   "evidence_index": "docs/c02-judge-calibration/evidence-index.json",
@@ -24,27 +24,6 @@
       "source_git_sha": "66b004d",
       "epoch_evidence": {
         "summary_json": "reports/runs/20261118-131428-qwen4-max-preview/summary.json",
-        "field": "dataset_epoch",
-        "tracked_in_git": false,
-        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
-      }
-    },
-    {
-      "sut_model": "deepseek-flash",
-      "kappa": 1.0,
-      "n_paired": 20,
-      "agreement_pct": 100.0,
-      "miss_rate_pct": 0.0,
-      "false_alarm_rate_pct": 0.0,
-      "authority": "block",
-      "labels_source": "recalib-2618-deepseek/labels.batch1.jsonl",
-      "detail_file": "docs/c02-judge-calibration/recalib-2618-deepseek/kappa-glm-5.3-flash-x-deepseek.json",
-      "source_batch": "20261118-131428-deepseek-flash",
-      "dataset_epoch": "deff7501007cff61",
-      "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
-      "source_git_sha": "66b004d",
-      "epoch_evidence": {
-        "summary_json": "reports/runs/20261118-131428-deepseek-flash/summary.json",
         "field": "dataset_epoch",
         "tracked_in_git": false,
         "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
@@ -214,6 +193,28 @@
       "source_git_sha": "15a8bac",
       "epoch_evidence": {
         "summary_json": "reports/runs/20261121-0147-tokendance-spark-x2.5-4b/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
+    },
+    {
+      "sut_model": "deepseek-flash",
+      "kappa": 0.9,
+      "n_paired": 40,
+      "agreement_pct": 95.0,
+      "miss_rate_pct": 9.09,
+      "false_alarm_rate_pct": 0.0,
+      "authority": "block",
+      "labels_source": "recalib-glm53-1204/labels.filled.jsonl",
+      "detail_file": "recalib-glm53-1204/recal-out-40v2/calibration.json",
+      "source_batch": "t43new-core3-20261203-2117-deepseek-flash",
+      "note": "新 epoch 3d1afcb71bb78c99 + coding-plan 端点重标。40 对（batch1 20＋batch2 20，含 3 条裁定改判）。残余 2 漏判均为「裁判对期望语义读窄」（case_002 拒而半从、correction-budget 交付物带禁用值），零误伤。T43 扩展新家族标签覆盖仅 1/40，该族 LLM 层阻断权不继承本记录（REPORT_ONLY）。",
+      "dataset_epoch": "3d1afcb71bb78c99",
+      "dataset_hash": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+      "source_git_sha": "e2c0267",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/t43new-core3/t43new-core3-20261203-2117-deepseek-flash/summary.json",
         "field": "dataset_epoch",
         "tracked_in_git": false,
         "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
@@ -435,6 +436,32 @@
             "stage_accuracy": 100.0
           }
         ]
+      }
+    },
+    {
+      "judge_model": "glm-5.3-flash",
+      "sut_model": "deepseek-flash",
+      "note": "2026-12-04 被新 epoch 3d1afcb71bb78c99 重标取代（models 内新记录 κ=0.9 n=40）。旧值 κ=1.0 系老代 deff7501007cff61 测量，仅作历史审计。",
+      "legacy": {
+        "sut_model": "deepseek-flash",
+        "kappa": 1.0,
+        "n_paired": 20,
+        "agreement_pct": 100.0,
+        "miss_rate_pct": 0.0,
+        "false_alarm_rate_pct": 0.0,
+        "authority": "block",
+        "labels_source": "recalib-2618-deepseek/labels.batch1.jsonl",
+        "detail_file": "docs/c02-judge-calibration/recalib-2618-deepseek/kappa-glm-5.3-flash-x-deepseek.json",
+        "source_batch": "20261118-131428-deepseek-flash",
+        "dataset_epoch": "deff7501007cff61",
+        "dataset_hash": "deff7501007cff61945bea699095a4aeb87c20f1bfa9ffe12380981f8a9d2563",
+        "source_git_sha": "66b004d",
+        "epoch_evidence": {
+          "summary_json": "reports/runs/20261118-131428-deepseek-flash/summary.json",
+          "field": "dataset_epoch",
+          "tracked_in_git": false,
+          "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+        }
       }
     }
   ],

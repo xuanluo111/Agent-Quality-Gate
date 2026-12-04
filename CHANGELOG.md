@@ -15,6 +15,13 @@
 - **Fixed（PR #2 集中 review，未发布）**：C06 CLI 此前只把 `current_epoch` 传给 `audit_matrix_payload()`，漏传 `current_fingerprint`，导致底层已实现的 `KAPPA_STALE_FINGERPRINT` 在 CLI 路径上永远不可达。现由 `scripts/audit_config.py` 用 `judge_prompt_fingerprint()` 计算并与 `run_eval` 构造 `LayeredJudge` 的默认配置同源的当前指纹，显式传入审计器；新增 CLI 回归测试（同指纹不告警、异指纹告警且证据两侧齐全、零写入）。当前 `run_batch`／`RunConfig` 尚不暴露逐模型 `judge_reasoning_effort`，故矩阵路径的有效值就是默认空串；将来若支持逐模型配置，须改为合并后逐条目计算，不能沿用全局默认值。CI 随后暴露出两条 CLI 零写入断言依赖 `tmp_path.iterdir()` 返回顺序的问题（本机通过、GitHub 两版 Python 均失败）；已改为比较路径集合，保持零写入语义不变。
 - **已知缺口（登记待办，未修）**：程序化判据代码不在任何指纹覆盖内——`judge_prompt_fingerprint()` 自陈只覆盖裁判静态指令＋`temperature`＋`reasoning_effort`，`summary.json` 亦无判据代码字段，因此本次这类「改引擎即改判定」的变更目前只能靠文档留痕。补齐需扩 run 产物 schema，另行拍板。
 
+### 2026-12-04：新 epoch 首批全量 core 实况、MiniMax 429 补判、deepseek×新裁判 κ 重标落地（不切代、不改判据）
+
+- **真跑结果（时点实测，费用已发生）**：`t43new-core3-20261203-2117` 两模型 247 题 × repeat2 全量完成，裁判 0 fallback——deepseek-flash Strict **89.75%**（Critical 9），sensenova-6.8-flash Strict **87.70%**（Critical 4），均 blocked 于 rule 层确定性 Critical（`mut-correction-draft-001`／`mut-env-role-001`／`运行环境与隔离-eaccf9f5…` 为两模型共同真实失败）；`t43-m4-20261204-1053` MiniMax-M4 Strict **84.23%**（Critical 6，0 fallback）。首轮批 `t43new-core-20261203-1914` 因 coding-plan 429 中止，实况与止损过程见 08 日志第三至五段。
+- **MiniMax-M3.1 补判**：`rejudge.py --workers 1` 重判 62 条 `Judge_Unavailable` 样本，**50 条翻转为通过、0 条仍不可用**，Strict 15.17%→**38.86%**（门禁仍 blocked，Critical 全在 rule 层，与裁判无关）。启动必须显式 `AQG_JUDGE_API_KEY="$ZHIPUAI_CODING_PLAN_API_KEY"` 覆盖——`.env` 里该键实为 sensenova 路由，`resolve_api_key` 优先取它会认证错配。
+- **κ 重标（新 epoch × glm-5.3-flash × coding-plan 裁判）**：`recalib-glm53-1204` 40 对盲标（20f/20p，含 3 条分歧裁定改判，逐条取证见 08 日志第九段），`recalibrate_judge` 隔离产物 `recal-out-40v2`：**κ=0.9000｜一致率 95%｜漏判 2｜误伤 0**。`calibration.json` 新增 deepseek×`3d1afcb71bb78c99` 记录（epoch/hash/git 逐字段取自 run summary），旧代 deff750 的 κ=1.0 记录迁入 `history`（审计取记录为 first-match，不迁会误报 STALE）；`models.json` deepseek-flash 声明 `judge_kappa: 0.9`，C06 出处链复跑零 KAPPA 告警。**边界**：sensenova／M4 组合与 T43 扩展家族仍 unverified／REPORT_ONLY，题单已出（`recalib-glm53-1204-sensenova`／`-m4`／`recalib-t43fam-1204`，泄漏自检 0）。
+- **验证方式**：提交前 `make test` **1708 passed**、`make verify` 离线全 [OK]（声明条数 1708==collect、双语 33 组、本机身份 0 命中、T43 正式产物零污染=True）；入库的 recal 证据已把绝对路径改写为仓库相对路径、原始 `results.jsonl`（含答复内嵌沙箱路径）不入库留本地。全程未改 `src/`、`cases/`、判据与阈值。
+
 ### 2026-12-03：标注抗锚定（`--blind` 盲标视图）与覆写护栏（不切代）
 
 - **为什么要盲标**：`labels.template.jsonl` 每行都带着 `_judge_strict_passed` 与 `_criteria_recompute`，标注者一眼就能反推机器结论。12-03 实测 22 条已标里 21 条 `true`、其中 18 条正好压在「重算已达成」那一列上，且**没有一条是「机器判过而人判挂」**——独立人判已经退化成照抄，κ 测的将不是裁判质量而是标注者是否顺从提示。
