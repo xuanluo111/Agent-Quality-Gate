@@ -63,3 +63,7 @@ reports/risk_ledger.json
 reports/oracle_selfcheck.json
 reports/oracle_selfcheck.md
 reports/probes/
+
+# T52-F1-e 挂账快照（12-06 拍板：拆两笔，先合 a/b/c/d）——本地留存，不入库
+.f1e-parked-*.patch
+scripts/_f1_recheck.py
