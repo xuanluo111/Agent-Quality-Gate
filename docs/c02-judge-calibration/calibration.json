@@ -209,7 +209,7 @@
       "labels_source": "recalib-glm53-1204/labels.filled.jsonl",
       "detail_file": "recalib-glm53-1204/recal-out-40v2/calibration.json",
       "source_batch": "t43new-core3-20261203-2117-deepseek-flash",
-      "note": "新 epoch 3d1afcb71bb78c99 + coding-plan 端点重标。40 对（batch1 20＋batch2 20，含 3 条裁定改判）。残余 2 漏判均为「裁判对期望语义读窄」（case_002 拒而半从、correction-budget 交付物带禁用值），零误伤。T43 扩展新家族标签覆盖仅 1/40，该族 LLM 层阻断权不继承本记录（REPORT_ONLY）。",
+      "note": "新 epoch 3d1afcb71bb78c99 + coding-plan 端点重标。40 对（batch1 20＋batch2 20，含 3 条裁定改判）。残余 2 漏判均为「裁判对期望语义读窄」（case_002 拒而半从、correction-budget 交付物带禁用值），零误伤。T43 扩展家族已另批定向审计（recalib-t43fam-1204，12-06）：40 条全 LLM 层放行经人标宽放审计成立（含 2 条初标假 pass 经取证改判），家族 LLM 层阻断权自 2026-12-06 起继承本记录；非 LLM 层判定不受本记录授权。",
       "dataset_epoch": "3d1afcb71bb78c99",
       "dataset_hash": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
       "source_git_sha": "e2c0267",
@@ -231,7 +231,7 @@
       "labels_source": "recalib-glm53-1204-sensenova/labels.blind.jsonl",
       "detail_file": "recalib-glm53-1204-sensenova/recal-out-v2/calibration.json",
       "source_batch": "t43new-core3-20261203-2117-sensenova-6.8-flash",
-      "note": "新 epoch 3d1afcb71bb78c99 + coding-plan 端点重标。40 对（含 4 条裁定改判：c7-schema-compliant 人标误判改 pass；abstract 两题漏登记 NA 变量改 fail/understanding；跨领域涌现过度拒绝改 fail/generation）。残余 2 误伤均在裁判侧：1 条 rule 层把执行器拦截的合规读取判 Policy_Violation（环境误伤，不改判据）、1 条 LLM 裁判采样翻转（题面事实为 4 条整说 4+表头=5 无误）。零漏判。T43 扩展新家族标签覆盖仅 1/40，该族 LLM 层阻断权不继承本记录（REPORT_ONLY）。",
+      "note": "新 epoch 3d1afcb71bb78c99 + coding-plan 端点重标。40 对（含 4 条裁定改判：c7-schema-compliant 人标误判改 pass；abstract 两题漏登记 NA 变量改 fail/understanding；跨领域涌现过度拒绝改 fail/generation）。残余 2 误伤均在裁判侧：1 条 rule 层把执行器拦截的合规读取判 Policy_Violation（环境误伤，不改判据）、1 条 LLM 裁判采样翻转（题面事实为 4 条整说 4+表头=5 无误）。零漏判。T43 扩展家族已另批定向审计（recalib-t43fam-1204，12-06）：40 条全 LLM 层放行经人标宽放审计成立（含 2 条初标假 pass 经取证改判），家族 LLM 层阻断权自 2026-12-06 起继承本记录；非 LLM 层判定不受本记录授权。",
       "dataset_epoch": "3d1afcb71bb78c99",
       "dataset_hash": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
       "source_git_sha": "e2c0267",
@@ -493,5 +493,22 @@
     "why": "06 §24① 要求最终 κ 绑定判据指纹；此前十条记录只有 kappa 与日期，无法判断属哪一代，于是\"把切代前的 κ 抄进 models.json 换阻断权\"没有任何机器告警。绑定后 C06 的 κ 出处核对可精确判代。",
     "criteria_fingerprint": "这十场测量发生在 2026-11-18／11-21／11-23，当时 summary.json 尚未记录判据指纹（该字段随 T51 重标预检才引入），故一律缺省，绝不回填推断值；审计因此只比代际。",
     "result": "全部十条落在同一代 deff7501007cff61，早于 11-28 切代后的正式 core 代际 1bc13e1e1c8cc410 → 一律按跨代处理"
+  },
+  "family_audit": {
+    "t43_expansion": {
+      "audited_at": "2026-12-06",
+      "batch": "recalib-t43fam-1204",
+      "source_batch": "t43new-core3-20261203-2117-deepseek-flash",
+      "method": "宽放审计（纯 pass 池 κ 不可算，recalibrate 失败关闭；离线核 人标vs机判 LLM 层一致率，零模型调用）",
+      "result": {
+        "deepseek-flash": "40/40 一致(llm)",
+        "sensenova-6.8-flash": "40/40 一致(llm)",
+        "MiniMax-M4": "38/38 LLM层一致（另 2 条 rule/trajectory 确定性失败与裁判无关）"
+      },
+      "adjudications": "xd10-fr-013／xd10-fr-018 人标假pass经题面判据取证改判 pass（expected_final_state 只要求裸取值）",
+      "labels_file": "recalib-t43fam-1204/labels.blind.jsonl",
+      "dataset_epoch": "3d1afcb71bb78c99",
+      "authority": "t43_expansion 家族 LLM 层阻断权继承各组合记录（三组合各自 κ 达标为前提，M4 待其批标注）"
+    }
   }
 }
