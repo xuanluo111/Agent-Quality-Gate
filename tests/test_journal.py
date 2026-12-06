@@ -1,10 +1,17 @@
+import copy
 import json
+import threading
 
 from src.engine.journal import (
+    CHAIN_FIELD,
+    GENESIS_DIGEST,
     STATUS_DONE,
     STATUS_INTENT,
     STATUS_UNKNOWN,
     OperationJournal,
+    append_record,
+    audit_journal_chain,
+    chain_integrity_summary,
     load_operations,
     load_records,
     pending_attempts,
@@ -130,3 +137,147 @@ def test_journal_bad_line_does_not_break_reading(tmp_path):
     with open(journal_path, "a", encoding="utf-8") as handle:
         handle.write('{"attempt_id": "torn", "status": "in')
     assert len(load_operations(journal_path)) == 1
+
+
+# ---- C9 防篡改链（part-a）：链式写＋只读校验 ----
+
+
+def _crec(i, **kw):
+    rec = {"operation_id": f"op{i}", "attempt_id": f"op{i}#a1", "case_id": f"c{i}", "status": STATUS_DONE}
+    rec.update(kw)
+    return rec
+
+
+def test_chain_new_records_verify_clean(tmp_path):
+    p = tmp_path / "operations.jsonl"
+    for i in range(4):
+        append_record(p, _crec(i))
+    records = load_records(p)
+    assert all(CHAIN_FIELD in r for r in records)
+    assert audit_journal_chain(records) == []
+    assert chain_integrity_summary(records) == {"total": 4, "linked": 4, "absent": 0, "broken": 0}
+
+
+def test_chain_is_deterministic_across_files(tmp_path):
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    for i in range(3):
+        append_record(a, _crec(i))
+        append_record(b, _crec(i))
+    ca = [r[CHAIN_FIELD] for r in load_records(a)]
+    cb = [r[CHAIN_FIELD] for r in load_records(b)]
+    assert ca == cb and len(ca) == 3
+
+
+def test_chain_first_prev_is_genesis(tmp_path):
+    from src.engine.journal import _canonical_body, _chain_link
+
+    p = tmp_path / "operations.jsonl"
+    append_record(p, _crec(0))
+    rec = load_records(p)[0]
+    assert rec[CHAIN_FIELD] == _chain_link(GENESIS_DIGEST, _canonical_body(rec))
+
+
+def test_chain_detects_content_tamper_first_break_only(tmp_path):
+    p = tmp_path / "operations.jsonl"
+    for i in range(4):
+        append_record(p, _crec(i))
+    records = load_records(p)
+    records[1]["status"] = "TAMPERED"
+    broken = [f for f in audit_journal_chain(records) if f["code"] == "CHAIN_BROKEN"]
+    # 首断点锁定被改的第 2 条，且不向后级联（第 3、4 条以存值续链→不再报）
+    assert [f["subject"] for f in broken] == [records[1]["attempt_id"]]
+    assert chain_integrity_summary(records)["broken"] == 1
+
+
+def test_chain_detects_reorder(tmp_path):
+    p = tmp_path / "operations.jsonl"
+    for i in range(4):
+        append_record(p, _crec(i))
+    records = load_records(p)
+    records[1], records[2] = records[2], records[1]
+    assert any(f["code"] == "CHAIN_BROKEN" for f in audit_journal_chain(records))
+
+
+def test_chain_neutral_to_chainless_insertion(tmp_path):
+    # 无链记录插到中间只标 CHAIN_ABSENT，不谎报后续断链（absent 不推进 prev）
+    p = tmp_path / "operations.jsonl"
+    for i in range(3):
+        append_record(p, _crec(i))
+    records = load_records(p)
+    records.insert(1, _crec(99))
+    codes = {f["code"] for f in audit_journal_chain(records)}
+    assert codes == {"CHAIN_ABSENT"}
+    assert chain_integrity_summary(records)["broken"] == 0
+
+
+def test_chain_prechain_history_is_absent_not_broken(tmp_path):
+    legacy = [{"operation_id": f"old{i}", "attempt_id": f"old{i}#a1", "status": STATUS_DONE} for i in range(2)]
+    findings = audit_journal_chain(legacy)
+    assert {f["code"] for f in findings} == {"CHAIN_ABSENT"}
+    assert chain_integrity_summary(legacy) == {"total": 2, "linked": 0, "absent": 2, "broken": 0}
+
+
+def test_chain_mixed_prechain_then_linked(tmp_path):
+    p = tmp_path / "operations.jsonl"
+    with open(p, "w", encoding="utf-8") as h:
+        h.write(json.dumps(_crec(0)) + "\n")
+        h.write(json.dumps(_crec(1)) + "\n")
+    append_record(p, _crec(2))
+    append_record(p, _crec(3))
+    records = load_records(p)
+    assert {f["code"] for f in audit_journal_chain(records)} == {"CHAIN_ABSENT"}
+    assert chain_integrity_summary(records)["broken"] == 0
+
+
+def test_chain_skips_torn_trailing_line(tmp_path):
+    p = tmp_path / "operations.jsonl"
+    append_record(p, _crec(0))
+    append_record(p, _crec(1))
+    with open(p, "a", encoding="utf-8") as h:
+        h.write('{"chain_digest": "\u574f行\n')  # 崩溃残留的坏行（带换行）
+    append_record(p, _crec(2))
+    records = load_records(p)
+    assert [r.get("case_id") for r in records] == ["c0", "c1", "c2"]
+    assert audit_journal_chain(records) == []  # r2 的 prev 正确接在 r1 上
+
+
+def test_chain_concurrent_appends_serialize(tmp_path):
+    p = tmp_path / "operations.jsonl"
+
+    def worker(start):
+        for i in range(start, start + 20):
+            append_record(p, _crec(i))
+
+    threads = [threading.Thread(target=worker, args=(k * 20,)) for k in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    records = load_records(p)
+    assert len(records) == 100
+    # 并发下 prev 由 _WRITE_LOCK 串行维护 → 全链自洽，无断链
+    assert audit_journal_chain(records) == []
+    assert chain_integrity_summary(records)["linked"] == 100
+
+
+def test_chain_audit_is_readonly(tmp_path):
+    p = tmp_path / "operations.jsonl"
+    for i in range(3):
+        append_record(p, _crec(i))
+    records = load_records(p)
+    snapshot = copy.deepcopy(records)
+    audit_journal_chain(records)
+    chain_integrity_summary(records)
+    assert records == snapshot
+
+
+def test_operation_journal_writes_chain(tmp_path):
+    p = tmp_path / "operations.jsonl"
+    journal = OperationJournal(p, "wal-chain")
+    attempt = journal.begin("write_file", {"path": "x.txt", "content": "y"}, round=1, target="x.txt")
+    journal.finish(attempt, STATUS_DONE, "ok")
+    records = load_records(p)
+    assert len(records) == 2
+    assert all(CHAIN_FIELD in r for r in records)
+    assert audit_journal_chain(records) == []
+    assert chain_integrity_summary(records) == {"total": 2, "linked": 2, "absent": 0, "broken": 0}

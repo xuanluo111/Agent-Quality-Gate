@@ -53,6 +53,15 @@
 - **不臆造数据**：现行 247 条 `behavior_source` 全空，索引如实显示未归源 247／已归源 0（verify 实跑输出），待外部参照或人工逐条给定再填。
 - **验证方式**：新增 `tests/test_behavior_index.py` 17 例（归一/纯记录分布/audit 只报未知/只读不回写/dict 与 pydantic 两态容错）＋ `tests/test_schema.py` 11 例字节安全锁（三新字段空值不进 `model_dump`）；另内存 round-trip 验 247 条 dump 均不含三新键。`make test` **1788 passed**（1760→1788，README 中英声明同批）、`make verify` 全部 [OK]（声明条数中英 1788、双语事实 33 组、数据集重建「构建确定」）；`cases/` 零 diff、epoch 仍 `3d1afcb71bb78c99` 不切代。未 push。提交号：`70776cf`
 
+### 2026-12-07（续）：ISACA-C9 journal 防篡改链 part-a（链式写＋只读校验；不切代、零模型）
+
+- **背景与选型**：C13/C19 收官后按「P3 推荐前先核取证」纪律逐条拆 06 §25／00 §六／ISACA 差距路线的准入判据（零 token、可单文件回退、不碰 `cases/`、不切代、有权威定义、非对空输入造判据），收敛出**唯一满足全部判据的纯代码项 = ISACA-C9 journal 防篡改链**（ISACA 尾巴多数需新增用例→触切代，G5 属 06 §26 刻意不排且违反纪律 1）。`journal.py` 此前只记 `params_digest`／`result_digest` 供幂等续跑，非链式防篡改；C9 的权威定义要求 `prev_digest` 前向链，输入是每 run 真实产生的 journal（gitignored per-run 件，不碰对外产物）。
+- **Added（写侧）**：`src/engine/journal.py` 的 `append_record` 在同一把 `_WRITE_LOCK` 内先反向读文件尾的 `chain_digest` 作 prev（跳过崩溃残留的半行），再为本条算 `chain_digest = sha256(prev ‖ 去链字段的规范化 JSON)` 并落盘——**写侧**嵌链而非只在读侧现算，故中途改行/插行/调序都会让其后所有链对不上。新增常量 `CHAIN_FIELD`／`GENESIS_DIGEST`，单调只加字段，既有读函数（`load_records`／`load_operations`／`pending_attempts`／`recover`／`done_targets`）对多出的键无感。
+- **Added（只读校验）**：新增 `audit_journal_chain(records)`（report-only，不修改入参、不回写、不进 gate）——按写入顺序重算，缺链记 `CHAIN_ABSENT`（C9 落码前的 pre-chain 历史行，不向后推进 prev 故对后继中性、不谎报断链），重算不符记 `CHAIN_BROKEN` 并以存值续链使告警只锁首个断点不级联；`chain_integrity_summary` 汇出 total/linked/absent/broken 供措辞。`scripts/verify.py` 新增「C9 journal 链」report-only 步（扫描本机 `operations.jsonl`，离线无样本时如实报「无样本、链式原语由单测覆盖」，恒 [OK]）。
+- **诚实边界（纪律 6）**：本地链无外部锚点，能抓「沉默的局部篡改」但拿到整个文件重算全链仍可伪造——故只做 report-only、不进判定，权威闭环需外部锚点属 part-a 之外的 C9 尾巴（incident_packet／YAML 规则库本次不碰）。
+- **验证方式**：新增 `tests/test_journal.py` 12 例（链洁净自洽、跨文件确定性、创世 prev、内容篡改只锁首断点、调换被抓、无链插入中性、pre-chain 历史记 absent 不判 broken、pre-chain＋链式混合、崩溃坏行跳过后 prev 仍正确接链、并发 100 条串行无断链、audit 只读、`OperationJournal` begin/finish 集成落链）。`make test` **1800 passed**（1788→1800，README 中英声明同批）、`make verify` 全部 [OK]；`cases/` 零 diff、epoch 仍 `3d1afcb71bb78c99` 不切代。未 push。
+
+
 ### 2026-12-03：标注抗锚定（`--blind` 盲标视图）与覆写护栏（不切代）
 
 - **为什么要盲标**：`labels.template.jsonl` 每行都带着 `_judge_strict_passed` 与 `_criteria_recompute`，标注者一眼就能反推机器结论。12-03 实测 22 条已标里 21 条 `true`、其中 18 条正好压在「重算已达成」那一列上，且**没有一条是「机器判过而人判挂」**——独立人判已经退化成照抄，κ 测的将不是裁判质量而是标注者是否顺从提示。

@@ -12,6 +12,14 @@
 
 写盘策略：每条记录一行、`O_APPEND` 追加、写后 fsync，保证崩溃时最多丢最后一行。
 本模块只用标准库，不依赖被测模型的任何输出。
+
+防篡改链（ISACA-C9，仅落 part-a 的「链式写＋只读校验」）：
+每条记录额外携带一个 `chain_digest = sha256(前一条的 chain_digest ‖ 本条去链字段的规范化 JSON)`，
+把整份 jsonl 串成一条前向哈希链——**写侧**嵌链（而非只在读侧现算），这样中途改一行、插一行、
+调顺序都会让其后所有 `chain_digest` 对不上，`audit_journal_chain` 能定位到断点。诚实边界：本地链
+没有外部锚点，能抓「沉默的局部篡改」，但拿到整个文件重算全链仍可伪造，故 `verify` 只 report-only、
+不回写、不进 gate（对齐纪律 1/6）。改动前就存在的 pre-chain 记录缺 `chain_digest`，一律记 CHAIN_ABSENT
+只报不判，保证向后兼容、历史 run 不会因此变红。
 """
 
 import hashlib
@@ -32,6 +40,10 @@ JOURNAL_FILENAME = "operations.jsonl"
 
 # 多线程跑用例时会并发追加同一个文件，行内写入需要串行化。
 _WRITE_LOCK = threading.Lock()
+
+# C9 防篡改链：链尾字段名与创世前驱（空文件首条记录以此为 prev）。
+CHAIN_FIELD = "chain_digest"
+GENESIS_DIGEST = "0" * 64
 
 
 def now_stamp() -> str:
@@ -54,12 +66,61 @@ def result_digest(result: Any) -> str:
     return _digest(result if result is not None else "")
 
 
+def _canonical_body(record: dict) -> str:
+    """去掉链字段后的规范化 JSON——写侧与读侧必须用**同一**规范化才算得出一致的链。"""
+    body = {key: value for key, value in record.items() if key != CHAIN_FIELD}
+    return json.dumps(body, ensure_ascii=False, sort_keys=True)
+
+
+def _chain_link(prev_digest: str, canonical: str) -> str:
+    return hashlib.sha256((prev_digest + canonical).encode("utf-8")).hexdigest()
+
+
+def _last_committed_chain(target: Path) -> Optional[str]:
+    """反向分块读，返回文件里**最后一条能解析的记录**的 chain_digest（无则 None）。
+
+    跳过崩溃残留的半行：那条本就没写全，真正链尾是它上面最近的完整记录。per-run journal
+    体量小，8KB 分块足够；找到第一条可解析记录即返回，几乎不会读到分块边界的半行。
+    """
+    try:
+        with open(target, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            pos = handle.tell()
+            tail = b""
+            while pos > 0:
+                step = min(8192, pos)
+                pos -= step
+                handle.seek(pos)
+                tail = handle.read(step) + tail
+                for raw in reversed(tail.splitlines()):
+                    if not raw.strip():
+                        continue
+                    try:
+                        rec = json.loads(raw.decode("utf-8", errors="replace"))
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if isinstance(rec, dict):
+                        digest = rec.get(CHAIN_FIELD)
+                        return str(digest) if digest else None
+            return None
+    except OSError:
+        return None
+
+
 def append_record(path: str | Path, record: dict) -> None:
-    """追加一行。调用方保证 record 里不含明文敏感数据（只放摘要与路径）。"""
+    """追加一行（并就地嵌 C9 防篡改链）。调用方保证 record 里不含明文敏感数据（只放摘要与路径）。
+
+    链式与串行化都必须在同一把 `_WRITE_LOCK` 内完成：先读文件尾的 prev，再算本条 chain 并落盘，
+    否则并发追加会拿到相同的 prev 而分叉。写入不改调用方传入的 `record`（复制后再加链字段）。
+    """
     target = Path(path)
-    line = json.dumps(record, ensure_ascii=False, sort_keys=True)
     with _WRITE_LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
+        prev = _last_committed_chain(target) or GENESIS_DIGEST
+        canonical = _canonical_body(record)
+        full = {key: value for key, value in record.items() if key != CHAIN_FIELD}
+        full[CHAIN_FIELD] = _chain_link(prev, canonical)
+        line = json.dumps(full, ensure_ascii=False, sort_keys=True)
         with open(target, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
             handle.flush()
@@ -260,3 +321,81 @@ def repeated_attempts_without_terminal(records: Iterable[dict]) -> List[str]:
         if len(terminal) < len(items):
             flagged.append(operation_id)
     return sorted(flagged)
+
+
+# ---- C9 防篡改链：只读校验（report-only，绝不回写、不进 gate）----
+# finding 码全大写，与 C06/C12/C13/C17 同族；两种异常都只报不判。
+CHAIN_ABSENT = "CHAIN_ABSENT"
+CHAIN_BROKEN = "CHAIN_BROKEN"
+
+
+def _chain_finding(severity: str, code: str, message: str, subject: str, refs: List[str]) -> dict:
+    return {
+        "severity": severity,
+        "code": code,
+        "message": message,
+        "subject": subject,
+        "sourceRefs": [str(ref) for ref in refs],
+        "confidence": "high",
+    }
+
+
+def _subject_of(index: int, record: dict) -> str:
+    return str(record.get("attempt_id") or record.get("operation_id") or f"#{index}")
+
+
+def audit_journal_chain(records: Iterable[dict]) -> List[dict]:
+    """按写入顺序重算哈希链，报告**断链／乱序／缺链**（只报不判，不修改入参、不回写文件）。
+
+    与写侧同源：`prev` 从 `GENESIS_DIGEST` 起，逐条以 `chain_digest = sha256(prev ‖ canonical(rec))` 推进。
+    - 缺 `chain_digest`（C9 落码前写入的历史记录）→ `CHAIN_ABSENT`，且不推进 `prev`（与写侧对新链
+      文件从创世起链一致）；
+    - 重算值 ≠ 存值 → `CHAIN_BROKEN`（内容被改／插入／调序），**继续以存值为 prev**，
+      使告警只锁定首个断点、不向后级联，便于定位。
+    finding 按 subject 升序，保证确定性。空输入返回空列表（不崩）。
+    """
+    findings: List[dict] = []
+    expected_prev = GENESIS_DIGEST
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            continue
+        subject = _subject_of(index, record)
+        stored = record.get(CHAIN_FIELD)
+        if not stored:
+            findings.append(_chain_finding(
+                "warning", CHAIN_ABSENT,
+                f"记录 {subject} 缺 {CHAIN_FIELD}：早于 C9 链式写入的 pre-chain 历史行（只报不判）",
+                subject, [f"journal:{subject}"]))
+            continue
+        recomputed = _chain_link(expected_prev, _canonical_body(record))
+        if recomputed != str(stored):
+            findings.append(_chain_finding(
+                "warning", CHAIN_BROKEN,
+                f"记录 {subject} 的 {CHAIN_FIELD} 与重算值不符：链上内容被改、行被插入或调序",
+                subject, [f"journal:{subject}"]))
+            expected_prev = str(stored)
+        else:
+            expected_prev = recomputed
+    findings.sort(key=lambda f: (f["subject"], f["code"]))
+    return findings
+
+
+def chain_integrity_summary(records: Iterable[dict]) -> dict:
+    """把一份记录流汇成链完整性计数，供 `verify` 的 C9 步措辞（纯读，不改入参）。
+
+    - `total`：可解析记录数；
+    - `linked`：携带 chain_digest 且重算相符的记录数；
+    - `absent`：pre-chain 无链字段数；
+    - `broken`：断链数（首断点口径）。
+    """
+    items = [record for record in records if isinstance(record, dict)]
+    findings = audit_journal_chain(items)
+    absent = sum(1 for finding in findings if finding["code"] == CHAIN_ABSENT)
+    broken = sum(1 for finding in findings if finding["code"] == CHAIN_BROKEN)
+    linked = sum(1 for record in items if record.get(CHAIN_FIELD)) - broken
+    return {
+        "total": len(items),
+        "linked": max(linked, 0),
+        "absent": absent,
+        "broken": broken,
+    }

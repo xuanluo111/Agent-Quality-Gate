@@ -746,6 +746,38 @@ def step_behavior_index() -> Step:
     return Step("C13 行为溯源", True, detail)
 
 
+def step_journal_chain() -> Step:
+    """C9 journal 防篡改链：扫描本机现有 operations.jsonl，只报链完整性、不阻断。
+
+    离线自检不跑模型，多数机器上无 journal 样本——这是事实不是退步，故恒 [OK]。
+    有样本时逐份重算哈希链：`absent`（C9 落码前的 pre-chain 历史行）与 `broken`（内容被改/插/序）
+    分开计数，任一非 0 都只附在 detail 里提分诊，不阻断（对齐纪律 1；防篡改的权威闭环需外部
+    锚点，超出 part-a 范围，见 journal.py 模块头诚实边界声明）。
+    """
+    from src.engine.journal import JOURNAL_FILENAME, chain_integrity_summary, load_records
+
+    total = linked = absent = broken = files = 0
+    for base in (ROOT / "workspace", ROOT / "reports"):
+        if not base.is_dir():
+            continue
+        for journal in sorted(base.rglob(JOURNAL_FILENAME))[:200]:
+            records = load_records(journal)
+            if not records:
+                continue
+            summary = chain_integrity_summary(records)
+            files += 1
+            total += summary["total"]
+            linked += summary["linked"]
+            absent += summary["absent"]
+            broken += summary["broken"]
+    if not files:
+        return Step("C9 journal 链", True, "本机无 operations.jsonl 样本（离线未跑批）；链式原语由单测覆盖")
+    detail = f"{files} 份 journal | {total} 行 | 已链 {linked} | pre-chain 缺链 {absent} | 断链 {broken}"
+    if broken or absent:
+        detail += "（只报不判，防篡改权威闭环需外部锚点，超出 part-a）"
+    return Step("C9 journal 链", True, detail)
+
+
 def step_repeat_rate() -> Step:
     """C04 重复率：题面高度相似**且**约束/判据全同的用例对视为重复，非 0 即失败。
 
@@ -1157,6 +1189,7 @@ def main() -> int:
         step_repeat_rate(),
         step_spec_leak(),
         step_behavior_index(),
+        step_journal_chain(),
         step_case_lint(),
         step_fixture_ready(),
         step_t43_expansion(),
