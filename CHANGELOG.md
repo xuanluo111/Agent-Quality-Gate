@@ -51,7 +51,7 @@
 - **Added（C13）**：`src/models/schema.py` 给 `TestCase` 加两**可选**字段——`behavior_source`（requirement/issue/pr/source_code/native_test，与批次标签 `source` 正交）＋`linked_defect: List[str]`；均默认空、空值不序列化（`_serialize`）。新建 `src/engine/behavior_index.py`：照 C17 `case_lineage.py` report-only 范式提供 `normalize_behavior_source`／`build_behavior_index`／`audit_behavior_index`，枚举单点在本模块（schema 不重复），只读消费、绝不回写 `cases/`、不进判定链。`scripts/verify.py` 新增「C13 行为溯源」report-only 步（只报分布不阻断，避纪律 1）。
 - **Added（C19）**：`src/models/schema.py` 加 `case_status` 可选字段容器（active/saturated/retired，默认空=隐含 active、空/active 不序列化）。本次仅落容器：`saturated` 聚合器待同代 ≥3 attempt 数据才建（避免对空输入造判据），`retired` 剔分母＝变松方向随下一切代窗口，均未实现。
 - **不臆造数据**：现行 247 条 `behavior_source` 全空，索引如实显示未归源 247／已归源 0（verify 实跑输出），待外部参照或人工逐条给定再填。
-- **验证方式**：新增 `tests/test_behavior_index.py` 17 例（归一/纯记录分布/audit 只报未知/只读不回写/dict 与 pydantic 两态容错）＋ `tests/test_schema.py` 11 例字节安全锁（三新字段空值不进 `model_dump`）；另内存 round-trip 验 247 条 dump 均不含三新键。`make test` **1788 passed**（1760→1788，README 中英声明同批）、`make verify` 全部 [OK]（声明条数中英 1788、双语事实 33 组、数据集重建「构建确定」）；`cases/` 零 diff、epoch 仍 `3d1afcb71bb78c99` 不切代。未 push。
+- **验证方式**：新增 `tests/test_behavior_index.py` 17 例（归一/纯记录分布/audit 只报未知/只读不回写/dict 与 pydantic 两态容错）＋ `tests/test_schema.py` 11 例字节安全锁（三新字段空值不进 `model_dump`）；另内存 round-trip 验 247 条 dump 均不含三新键。`make test` **1788 passed**（1760→1788，README 中英声明同批）、`make verify` 全部 [OK]（声明条数中英 1788、双语事实 33 组、数据集重建「构建确定」）；`cases/` 零 diff、epoch 仍 `3d1afcb71bb78c99` 不切代。未 push。提交号：`70776cf`
 
 ### 2026-12-03：标注抗锚定（`--blind` 盲标视图）与覆写护栏（不切代）
 
