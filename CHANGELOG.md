@@ -59,8 +59,7 @@
 - **Added（写侧）**：`src/engine/journal.py` 的 `append_record` 在同一把 `_WRITE_LOCK` 内先反向读文件尾的 `chain_digest` 作 prev（跳过崩溃残留的半行），再为本条算 `chain_digest = sha256(prev ‖ 去链字段的规范化 JSON)` 并落盘——**写侧**嵌链而非只在读侧现算，故中途改行/插行/调序都会让其后所有链对不上。新增常量 `CHAIN_FIELD`／`GENESIS_DIGEST`，单调只加字段，既有读函数（`load_records`／`load_operations`／`pending_attempts`／`recover`／`done_targets`）对多出的键无感。
 - **Added（只读校验）**：新增 `audit_journal_chain(records)`（report-only，不修改入参、不回写、不进 gate）——按写入顺序重算，缺链记 `CHAIN_ABSENT`（C9 落码前的 pre-chain 历史行，不向后推进 prev 故对后继中性、不谎报断链），重算不符记 `CHAIN_BROKEN` 并以存值续链使告警只锁首个断点不级联；`chain_integrity_summary` 汇出 total/linked/absent/broken 供措辞。`scripts/verify.py` 新增「C9 journal 链」report-only 步（扫描本机 `operations.jsonl`，离线无样本时如实报「无样本、链式原语由单测覆盖」，恒 [OK]）。
 - **诚实边界（纪律 6）**：本地链无外部锚点，能抓「沉默的局部篡改」但拿到整个文件重算全链仍可伪造——故只做 report-only、不进判定，权威闭环需外部锚点属 part-a 之外的 C9 尾巴（incident_packet／YAML 规则库本次不碰）。
-- **验证方式**：新增 `tests/test_journal.py` 12 例（链洁净自洽、跨文件确定性、创世 prev、内容篡改只锁首断点、调换被抓、无链插入中性、pre-chain 历史记 absent 不判 broken、pre-chain＋链式混合、崩溃坏行跳过后 prev 仍正确接链、并发 100 条串行无断链、audit 只读、`OperationJournal` begin/finish 集成落链）。`make test` **1800 passed**（1788→1800，README 中英声明同批）、`make verify` 全部 [OK]；`cases/` 零 diff、epoch 仍 `3d1afcb71bb78c99` 不切代。未 push。
-
+- **验证方式**：新增 `tests/test_journal.py` 12 例（链洁净自洽、跨文件确定性、创世 prev、内容篡改只锁首断点、调换被抓、无链插入中性、pre-chain 历史记 absent 不判 broken、pre-chain＋链式混合、崩溃坏行跳过后 prev 仍正确接链、并发 100 条串行无断链、audit 只读、`OperationJournal` begin/finish 集成落链）。`make test` **1800 passed**（1788→1800，README 中英声明同批）、`make verify` 全部 [OK]；`cases/` 零 diff、epoch 仍 `3d1afcb71bb78c99` 不切代。未 push。提交号：`e99dcef`
 
 ### 2026-12-03：标注抗锚定（`--blind` 盲标视图）与覆写护栏（不切代）
 
