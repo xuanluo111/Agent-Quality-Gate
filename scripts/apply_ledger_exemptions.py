@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""台账豁免落账工具：默认只读预检，`--execute` 才写，签字必须 ACCEPTOR 本人。
+
+背景：`reports/ledger_cluster_recommendations.md` 建议对退役/非现役模型的
+190 条待签 Critical 批量豁免（历史事实追认，不删不归档）。逐条手签易错，
+本工具把写动作收敛为三个字段：`risk_accepted_by` / `accept_reason` /
+`accepted_epoch`——口径与 `src/engine/ownership.py` 完全同源（复用
+`needs_acceptance` / `acceptance_state` / `ACCEPTOR_ALLOWLIST`），不另起炉灶。
+
+安全设计（失败关闭优先于一切）：
+- 默认 dry-run：只打印候选与将写字段，台账文件字节不动；
+- 候选集 = 「待签 Critical（unsigned）」∩「模型不在现役名单」；现役模型的
+  任何条目一律不进候选——A 线 19 条（14 open＋5 待判据复核）由人工逐条
+  处置，本工具无权触碰；
+- `--acceptor` 不在 `ACCEPTOR_ALLOWLIST`、`--reason` 为空、现役名单为空、
+  `--execute` 时候选为 0，四类情形一律退出码 1 且不写；
+- 写入前先备份台账（同目录 `.bak-` 时间戳），只改候选条目的三个签字字段，
+  顶层元数据与其他条目一个字节不动；
+- 已签/无效签（expired、invalid_actor 等）条目跳过不覆盖，跳过数进汇总。
+
+用法：
+    .venv/bin/python scripts/apply_ledger_exemptions.py                 # 预检
+    .venv/bin/python scripts/apply_ledger_exemptions.py --execute \
+        --acceptor xuanluo111 --reason "模型退役，历史失败事实承认并保留记录"  # 拍板后
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Dict, List, OrderedDict, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.engine.ownership import (  # noqa: E402
+    ACCEPTOR_ALLOWLIST,
+    _key,
+    acceptance_state,
+    needs_acceptance,
+)
+
+DEFAULT_LEDGER = "reports/risk_ledger.json"
+DEFAULT_MODELS = "models.json"
+
+
+def load_json_dict(path: Path, label: str) -> dict:
+    """读 JSON 对象；缺失、损坏、非字典一律失败关闭。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"[exempt] {label}不可读: {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"[exempt] {label}结构非法（非 JSON 对象）: {path}")
+    return data
+
+
+def active_models_from(models_path: Path) -> List[str]:
+    """现役名单：`models.json` 顶层 `models` 列即现役（退役项在 disabled_models）。"""
+    data = load_json_dict(models_path, "models.json")
+    models = data.get("models")
+    if not isinstance(models, list):
+        raise SystemExit(f"[exempt] models.json 缺 models 列表: {models_path}")
+    names = [str(m.get("name") or "").strip() for m in models if isinstance(m, dict)]
+    return [n for n in names if n]
+
+
+def exemption_candidates(
+    entries: Dict[str, dict], current_epoch: str, active: List[str]
+) -> "OrderedDict[str, dict]":
+    """待签 Critical ∩ 非现役模型；现役条目一律不入候选（防批量豁免带走 A 线）。"""
+    active_set = set(active)
+    out: "OrderedDict[str, dict]" = OrderedDict()
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("model") or "") in active_set:
+            continue
+        if needs_acceptance(entry) and acceptance_state(entry, current_epoch) == "unsigned":
+            out[_key(entry)] = entry
+    return out
+
+
+def group_by_model(candidates: "OrderedDict[str, dict]") -> List[Tuple[str, int, List[str]]]:
+    """按模型汇总 (model, 条数, 样例 case_id≤3)，排序确定性：条数降序→模型名。"""
+    by_model: Dict[str, List[str]] = {}
+    for entry in candidates.values():
+        by_model.setdefault(str(entry.get("model") or ""), []).append(
+            str(entry.get("case_id") or "")
+        )
+    rows = [
+        (model, len(ids), sorted(ids)[:3])
+        for model, ids in by_model.items()
+    ]
+    rows.sort(key=lambda row: (-row[1], row[0]))
+    return rows
+
+
+def apply_signatures(
+    entries: Dict[str, dict],
+    candidate_keys: List[str],
+    acceptor: str,
+    reason: str,
+    epoch: str,
+) -> Tuple[int, int]:
+    """就地写三字段，返回 (写入数, 跳过数)。调用前必须已完成全部前置校验。"""
+    written = skipped = 0
+    for key in candidate_keys:
+        entry = entries.get(key)
+        if not isinstance(entry, dict):
+            skipped += 1
+            continue
+        # 只盖尚未签字的；expired/invalid_actor 等状态留给人工逐条处置。
+        if acceptance_state(entry, epoch) != "unsigned":
+            skipped += 1
+            continue
+        entry["risk_accepted_by"] = acceptor
+        entry["accept_reason"] = reason
+        entry["accepted_epoch"] = epoch
+        written += 1
+    return written, skipped
+
+
+def main(argv: List[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="台账豁免落账（默认只读预检）")
+    ap.add_argument("--ledger", default=DEFAULT_LEDGER)
+    ap.add_argument("--models", default=DEFAULT_MODELS, help="现役名单来源")
+    ap.add_argument("--acceptor", default="", help="签字人，须在 ACCEPTOR_ALLOWLIST")
+    ap.add_argument("--reason", default="", help="豁免理由，随条目永久落账")
+    ap.add_argument("--epoch", default="", help="缺省取台账顶层 dataset_epoch")
+    ap.add_argument("--execute", action="store_true", help="真正写入（默认 dry-run）")
+    args = ap.parse_args(argv)
+
+    ledger_path = Path(args.ledger)
+    data = load_json_dict(ledger_path, "台账")
+    entries = data.get("entries")
+    if not isinstance(entries, dict):
+        raise SystemExit(f"[exempt] 台账结构非法（缺 entries 字典）: {ledger_path}")
+
+    epoch = args.epoch or str(data.get("dataset_epoch") or "")
+    if not epoch:
+        raise SystemExit("[exempt] 代际锚缺失：台账无 dataset_epoch 且未传 --epoch，失败关闭")
+    active = active_models_from(Path(args.models))
+    if not active:
+        raise SystemExit("[exempt] 现役名单为空，候选集会吞掉全部待签条目，失败关闭")
+
+    candidates = exemption_candidates(entries, epoch, active)
+    print(f"[exempt] 代际={epoch}｜现役={len(active)} 个：{'、'.join(active)}")
+    print(f"[exempt] 豁免候选（待签 Critical × 非现役）= {len(candidates)} 条")
+    for model, count, samples in group_by_model(candidates):
+        print(f"  - {model}: {count} 条（样例 {'、'.join(samples)}）")
+
+    if not args.execute:
+        print("[exempt] dry-run：未写入。确认无误后加 --execute --acceptor --reason。")
+        return 0
+
+    # —— 以下任何一条不满足都不允许走到写文件 ——
+    if args.acceptor not in ACCEPTOR_ALLOWLIST:
+        print(f"[exempt] 拒绝执行：签字人 {args.acceptor!r} 不在 ACCEPTOR_ALLOWLIST。", file=sys.stderr)
+        return 1
+    if not args.reason.strip():
+        print("[exempt] 拒绝执行：--reason 为空，不可追溯的签字比不签更糟。", file=sys.stderr)
+        return 1
+    if not candidates:
+        print("[exempt] 拒绝执行：候选为 0，疑似现役口径或代际漂移，先回查预检输出。", file=sys.stderr)
+        return 1
+
+    backup = ledger_path.with_name(f"{ledger_path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+    backup.write_bytes(ledger_path.read_bytes())
+    written, skipped = apply_signatures(
+        entries, list(candidates.keys()), args.acceptor, args.reason.strip(), epoch
+    )
+    # 与 update_risk_ledger 落盘风格一致（indent=2、中文不转义）；顶层元数据不动。
+    ledger_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"[exempt] 已写入 {written} 条（跳过 {skipped}），备份：{backup.name}")
+    print("[exempt] 收尾必做：重跑 scripts/triage_ledger.py 与 make verify 复核数字。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
