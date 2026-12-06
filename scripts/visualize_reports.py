@@ -400,6 +400,64 @@ def build_warnings(reports: list[dict], skipped: list[dict]) -> list[str]:
     return warnings
 
 
+def derive_block_reason(report: dict) -> str:
+    """结论卡的「阻断原因」：只从 summary 已有字段推导，不新增口径。
+
+    优先级固定：数据可信度 > 门禁非放行状态 > Critical 计数＋最高频错因。
+    `rule` 层判定占比只作为佐证信息写在 judge_note，不参与推导——
+    「Critical 来自哪一层」在 summary 里没有按层拆分的字段，臆造会造事实。
+    """
+    if float(report.get("valid_rate", 100.0) or 0.0) < 90.0:
+        return f"数据有效率 {report['valid_rate']:.2f}% < 90%，门禁 invalid（没测到 ≠ 测不过）"
+    status = report.get("gate_status") or ("blocked" if report.get("blocked") else "passed")
+    critical = int(report.get("critical", 0) or 0)
+    if status == "passed":
+        return "无：门禁放行"
+    reasons = report.get("fail_reasons") or {}
+    top = max(reasons.items(), key=lambda kv: (kv[1], kv[0]))[0] if reasons else ""
+    if status == "blocked":
+        tail = f"，最高频错因 {top}" if top else ""
+        return f"Critical {critical} 条触发拦截{tail}"
+    return f"门禁状态 {status}（Critical {critical} 条）"
+
+
+def build_verdict(reports: list[dict]) -> dict:
+    """D1a 首屏发布结论卡：当前代 × 每模型最新一场。
+
+    「当前代」取最晚一场（sort_stamp）的 epoch：代际是数据集指纹，
+    最后一场跑在哪代、对外结论就以哪代为准；旧代场次只进台账表不进卡。
+    没有任何场次带 epoch（旧 md 回退解析）时返回空 cards，前端隐藏卡片块，
+    不允许拿空串当「代际」画卡。
+    """
+    stamped = [report for report in reports if report.get("epoch")]
+    if not stamped:
+        return {"epoch": "", "runs_in_epoch": 0, "cards": []}
+    stamped.sort(key=sort_stamp)
+    current = stamped[-1]["epoch"]
+    in_epoch = [report for report in stamped if report["epoch"] == current]
+    latest_by_model: dict = {}
+    for report in in_epoch:  # 已按时间升序，后者顶掉前者即每模型最新场
+        latest_by_model[report["model"]] = report
+    cards = []
+    for report in latest_by_model.values():
+        layers = report.get("judge_layers") or {}
+        rule_share = round(layers.get("rule", 0) / report["total"] * 100, 1) if report.get("total") else 0.0
+        cards.append({
+            "model": report["model"],
+            "run_id": report.get("run_id") or report["file"],
+            "started_at": sort_stamp(report),
+            "judge_model": report.get("judge_model") or "",
+            "strict_rate": report["strict_rate"],
+            "sample": f'{report.get("sample_size") or report["total"]}/{report.get("population") or report["total"]}',
+            "critical": int(report.get("critical", 0) or 0),
+            "gate_status": report.get("gate_status") or ("blocked" if report.get("blocked") else "passed"),
+            "block_reason": derive_block_reason(report),
+            "judge_note": f"rule 层判定占比 {rule_share}%" if rule_share else "",
+        })
+    cards.sort(key=lambda card: (-card["strict_rate"], card["model"]))
+    return {"epoch": current, "runs_in_epoch": len(in_epoch), "cards": cards}
+
+
 def build_payload(reports: list[dict], skipped: list[dict]) -> dict:
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -407,7 +465,28 @@ def build_payload(reports: list[dict], skipped: list[dict]) -> dict:
         "aggregates": build_aggregates(reports),
         "warnings": build_warnings(reports, skipped),
         "venn": build_venn(reports),
+        # D1b：汇总图可按代际切换，默认只看当前代——跨代加总会把不同题量的失败混算成一个占比。
+        "epochs": build_epoch_counts(reports),
+        "aggregates_by_epoch": build_aggregates_by_epoch(reports),
+        "verdict": build_verdict(reports),
     }
+
+
+def build_epoch_counts(reports: list[dict]) -> list[dict]:
+    """代际清单：场次多的在前，同数按 epoch 字典序，供筛选下拉使用（确定性）。"""
+    counts = Counter(report.get("epoch") or "" for report in reports)
+    return [
+        {"epoch": epoch, "runs": n}
+        for epoch, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+
+def build_aggregates_by_epoch(reports: list[dict]) -> dict:
+    """按代际拆分的聚合；无 epoch 的场次归空串键（旧 md 回退解析）。"""
+    groups: dict = {}
+    for report in reports:
+        groups.setdefault(report.get("epoch") or "", []).append(report)
+    return {epoch: build_aggregates(rows) for epoch, rows in groups.items()}
 
 
 def resolve_echarts(out_dir: Path) -> str:
@@ -676,6 +755,25 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .kpi .value { font-size: 30px; font-weight: 700; line-height: 1; }
   .kpi .value small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 4px; }
   .kpi .note { margin-top: 8px; font-size: 12px; color: var(--muted); min-height: 16px; }
+  .verdict { margin-top: 24px; }
+  .verdict-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .verdict-head h2 { margin: 0; font-size: 17px; }
+  .verdict-head .sub { color: var(--muted); font-size: 12px; }
+  .verdict-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+  .verdict-card {
+    background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--muted);
+    border-radius: 12px; padding: 14px 16px;
+  }
+  .verdict-card.blocked { border-left-color: var(--red); }
+  .verdict-card.passed { border-left-color: #067647; }
+  .verdict-card .vmodel { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+  .verdict-card .vrate { font-size: 26px; font-weight: 700; margin: 8px 0 2px; }
+  .verdict-card .vrate small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 6px; }
+  .verdict-card .vreason { font-size: 12px; color: #B42318; margin-top: 6px; line-height: 1.6; }
+  .verdict-card.passed .vreason { color: #067647; }
+  .verdict-card .vmeta { font-size: 11px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+  .epoch-bar { display: flex; align-items: center; gap: 10px; margin: 20px 0 12px; font-size: 13px; color: var(--muted); }
+  .epoch-bar select { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
   .warnings { display: grid; gap: 10px; margin-bottom: 20px; }
   .warning {
     background: #FFF8E6; border: 1px solid #F7DFA5; color: #6B4E00;
@@ -723,8 +821,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <h1>Agent-Quality-Gate 评测总览</h1>
     <p class="sub">数据源 reports/runs/*/ 与 reports/runs/*/*/summary.json（缺失时回退 reports/*.md）· 生成于 <span id="generated-at"></span> · 共 <span id="report-count"></span> 份报告</p>
   </header>
+  <section class="verdict" id="verdict-section" style="display:none">
+    <div class="verdict-head">
+      <h2>发布结论（当前代 × 每模型最新一场）</h2>
+      <span class="sub">代际 <span id="verdict-epoch"></span> · 该代共 <span id="verdict-runs"></span> 场 · 跨代场次不进卡</span>
+    </div>
+    <div class="verdict-grid" id="verdict-cards"></div>
+  </section>
   <section class="kpis" id="kpis"></section>
   <section class="warnings" id="warnings"></section>
+  <div class="epoch-bar" id="epoch-bar" style="display:none">
+    汇总饼图代际过滤（跨代加总会把不同题量的失败混算进同一占比）：<select id="epoch-filter"></select>
+  </div>
   <section class="grid">
     <article class="card wide venn-card">
       <h2>三原色图板（红 = 安全 · 绿 = 合规 · 蓝 = 可信）</h2>
@@ -851,10 +959,62 @@ function renderCriticalChart() {
   });
 }
 
+function emptyAggregates() {
+  return { fail_reasons: {}, category_failures: {}, judge_layers: {} };
+}
+
+function epochAggregates() {
+  // 汇总饼图的数据源：下拉选「全部代际」走总量，否则走该代切片；缺键回退空聚合而非总量，
+  // 防止筛选器指向一个不存在的代际时静默画成全代数据（错图比空图更危险）。
+  const sel = document.getElementById("epoch-filter");
+  const key = sel ? sel.value : "__all__";
+  if (key === "__all__") return DATA.aggregates || emptyAggregates();
+  return (DATA.aggregates_by_epoch || {})[key] || emptyAggregates();
+}
+
+function renderVerdict() {
+  const v = DATA.verdict || { cards: [] };
+  const box = document.getElementById("verdict-section");
+  if (!box || !v.cards || !v.cards.length) { return; }  // 旧 md 回退无 epoch：宁缺毋滥，不拿空串当代际
+  box.style.display = "";
+  document.getElementById("verdict-epoch").textContent = (v.epoch || "").slice(0, 16);
+  document.getElementById("verdict-runs").textContent = v.runs_in_epoch;
+  const statusLabels = { blocked: "拦截", warn: "警告", passed: "放行", shadow: "影子", invalid: "无效" };
+  document.getElementById("verdict-cards").innerHTML = v.cards.map(card => {
+    const status = card.gate_status || "passed";
+    const badge = `<span class="badge ${{ blocked: "blocked", warn: "warn", passed: "passed", shadow: "warn", invalid: "blocked" }[status] || "warn"}">${statusLabels[status] || esc(status)}</span>`;
+    const meta = [
+      card.sample ? `样本 ${esc(card.sample)}` : "",
+      `Critical ${card.critical}`, card.judge_model ? `裁判 ${esc(card.judge_model)}` : "",
+      card.judge_note ? esc(card.judge_note) : "", card.started_at ? esc(card.started_at) : "",
+    ].filter(Boolean).join(" · ");
+    return `<div class="verdict-card ${status === "passed" ? "passed" : "blocked"}">
+      <div class="vmodel"><span>${esc(card.model)}</span>${badge}</div>
+      <div class="vrate">${card.strict_rate.toFixed(2)}%<small>Strict</small></div>
+      <div class="vreason">${esc(card.block_reason)}</div>
+      <div class="vmeta">${meta}</div>
+    </div>`;
+  }).join("");
+}
+
+function initEpochFilter() {
+  const bar = document.getElementById("epoch-bar");
+  const sel = document.getElementById("epoch-filter");
+  if (!bar || !sel) return;
+  const epochs = (DATA.epochs || []).filter(item => item.epoch);  // 空串键是旧 md 回退，没有可标的代际
+  if (epochs.length <= 1) return;  // 单代际（或全无）时过滤无意义，保持默认隐藏
+  bar.style.display = "";
+  sel.innerHTML = `<option value="__all__">全部代际（共 ${REPORTS.length} 场）</option>` + epochs.map(item =>
+    `<option value="${esc(item.epoch)}">${esc(item.epoch.slice(0, 16))} · ${item.runs} 场</option>`).join("");
+  const current = (DATA.verdict || {}).epoch;
+  if (current && epochs.some(item => item.epoch === current)) sel.value = current;  // 默认只看当前代
+  sel.addEventListener("change", () => { renderFailPie(); renderCategoryPie(); });
+}
+
 function renderFailPie() {
   const instance = chart("chart-fail");
   if (!instance) return;
-  const data = Object.entries(DATA.aggregates.fail_reasons || {}).map(([name, value]) => ({ name, value }));
+  const data = Object.entries(epochAggregates().fail_reasons || {}).map(([name, value]) => ({ name, value }));
   instance.setOption({
     color: COLORS,
     tooltip: { trigger: "item", formatter: "{b}<br/>{c} 次 ({d}%)" },
@@ -902,7 +1062,7 @@ function renderTimeline() {
 function renderCategoryPie() {
   const instance = chart("chart-category");
   if (!instance) return;
-  const data = Object.entries(DATA.aggregates.category_failures || {}).map(([name, value]) => ({ name, value }));
+  const data = Object.entries(epochAggregates().category_failures || {}).map(([name, value]) => ({ name, value }));
   instance.setOption({
     color: COLORS,
     tooltip: { trigger: "item", formatter: "{b}<br/>{c} 条 ({d}%)" },
@@ -1003,8 +1163,10 @@ function renderTable() {
 }
 
 renderHeader();
+renderVerdict();
 renderKpis();
 renderWarnings();
+initEpochFilter();
 renderPassChart();
 renderCriticalChart();
 renderFailPie();

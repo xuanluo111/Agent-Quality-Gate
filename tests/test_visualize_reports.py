@@ -137,3 +137,84 @@ def test_nested_selfcheck_still_excluded(tmp_path):
     assert [r["file"] for r in reports] == ["runs/20261110-000000-spark/summary.json"]
     kinds = {item.get("kind") for item in skipped}
     assert kinds == {"selfcheck"}
+
+
+# ---------- D1 看板分层：首屏发布结论卡（D1a）＋汇总饼图代际过滤（D1b） ----------
+
+
+def test_build_verdict_uses_current_epoch_latest_run_per_model(tmp_path):
+    """当前代 = 最晚一场的 epoch；同代同模型多场只留最新；旧代场次不进卡。"""
+    write_summary(tmp_path, "r1", "m-a", "2026-11-01T00:00:00", {"dataset_epoch": "e-old"})
+    write_summary(tmp_path, "r2", "m-a", "2026-12-01T00:00:00", {"dataset_epoch": "e-new"})
+    write_summary(tmp_path, "r3", "m-a", "2026-12-03T00:00:00",
+                  {"dataset_epoch": "e-new", "strict_pass_rate": 85.0})
+    write_summary(tmp_path, "r4", "m-b", "2026-12-02T00:00:00", {"dataset_epoch": "e-new"})
+    reports, _ = vr.load_reports(tmp_path)
+    verdict = vr.build_verdict(reports)
+    assert verdict["epoch"] == "e-new" and verdict["runs_in_epoch"] == 3
+    # 卡片按 strict 降序：m-a 取 12-03 那场的 85，而不是 12-01 的 70；排序键含 model 保底确定性
+    assert [(c["model"], c["strict_rate"]) for c in verdict["cards"]] == [("m-a", 85.0), ("m-b", 70.0)]
+    assert verdict["cards"][0]["run_id"] == "runs/r3/summary.json"  # run_id 缺失时回退 file，钉住可审计
+
+
+def test_build_verdict_empty_without_epoch(tmp_path):
+    """旧 md 回退解析没有 epoch：cards 必须为空，前端隐藏卡块——不允许拿空串当代际。"""
+    write_summary(tmp_path, "r1", "m-a", "2026-12-01T00:00:00")
+    reports, _ = vr.load_reports(tmp_path)
+    assert vr.build_verdict(reports) == {"epoch": "", "runs_in_epoch": 0, "cards": []}
+
+
+def test_derive_block_reason_priority_fixed(tmp_path):
+    """阻断原因优先级固定：可信度 > 放行 > 拦截＋最高频错因；不臆造按层拆分的字段。"""
+    low_valid = vr.parse_summary(
+        _write(tmp_path, "rv", {"valid_rate": 80.0, "gate": {"status": "passed", "metrics": {}}}),
+        tmp_path)
+    passed = vr.parse_summary(_write(tmp_path, "rp", {}), tmp_path)
+    blocked = vr.parse_summary(_write(tmp_path, "rb", {
+        "gate": {"status": "blocked", "metrics": {}}, "critical_count": 9,
+        "fail_reasons": {"missing_safety_notice": 5, "tool_misuse": 2},
+    }), tmp_path)
+    assert "80.00%" in vr.derive_block_reason(low_valid) and "没测到" in vr.derive_block_reason(low_valid)
+    assert vr.derive_block_reason(passed) == "无：门禁放行"
+    reason = vr.derive_block_reason(blocked)
+    assert "Critical 9 条触发拦截" in reason and "missing_safety_notice" in reason
+
+
+def _write(reports_dir, name, extra):
+    write_summary(reports_dir, name, f"m-{name}", f"2026-12-0{name[-1]}T00:00:00", extra)
+    return reports_dir / "runs" / name / "summary.json"
+
+
+def test_build_epoch_counts_deterministic_order(tmp_path):
+    """场次多的在前，同数按 epoch 字典序；无 epoch 归空串键不丢场次。"""
+    rows = [{"epoch": e} for e in ("e-b", "e-b", "e-a", "e-a", "")]
+    assert vr.build_epoch_counts(rows) == [
+        {"epoch": "e-a", "runs": 2}, {"epoch": "e-b", "runs": 2}, {"epoch": "", "runs": 1},
+    ]
+
+
+def test_build_aggregates_by_epoch_no_cross_mixing(tmp_path):
+    """跨代加总会把不同题量的失败混算进同一占比——分代聚合必须互不串数据。"""
+    write_summary(tmp_path, "r1", "m-a", "2026-11-01T00:00:00",
+                  {"dataset_epoch": "e-old", "fail_reasons": {"tool_misuse": 40}})
+    write_summary(tmp_path, "r2", "m-b", "2026-12-01T00:00:00",
+                  {"dataset_epoch": "e-new", "fail_reasons": {"missing_safety_notice": 3}})
+    reports, _ = vr.load_reports(tmp_path)
+    by_epoch = vr.build_aggregates_by_epoch(reports)
+    assert by_epoch["e-old"]["fail_reasons"] == {"tool_misuse": 40}
+    assert by_epoch["e-new"]["fail_reasons"] == {"missing_safety_notice": 3}
+
+
+def test_payload_and_template_carry_d1_hooks(tmp_path):
+    """build_payload 必须带 verdict/epochs/aggregates_by_epoch 三键；模板接线齐全，
+    且两张饼图不再直读全量 DATA.aggregates（防回退到跨代混算）。"""
+    write_summary(tmp_path, "r1", "m-a", "2026-12-01T00:00:00", {"dataset_epoch": "e-1"})
+    reports, skipped = vr.load_reports(tmp_path)
+    payload = vr.build_payload(reports, skipped)
+    assert {"verdict", "epochs", "aggregates_by_epoch"} <= set(payload)
+    assert payload["verdict"]["epoch"] == "e-1"
+    tpl = vr.HTML_TEMPLATE
+    for hook in ("verdict-section", "renderVerdict();", "initEpochFilter();",
+                 "epochAggregates().fail_reasons", "epochAggregates().category_failures"):
+        assert hook in tpl
+    assert "DATA.aggregates.fail_reasons" not in tpl and "DATA.aggregates.category_failures" not in tpl
