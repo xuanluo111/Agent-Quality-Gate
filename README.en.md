@@ -159,7 +159,17 @@ Data classification here is a **harness-internal send-routing policy**; it maps 
 
 ## Current benchmark
 
-Latest formal batch `20261106-night` (core suite 207 cases × 7 models, dataset epoch `deff7501007cff61`, judge `glm-4-flash`, gate on pass^k):
+Latest formal batch `t43new-core3` (core suite 247 cases × 3 models, dataset epoch `3d1afcb71bb78c99`, judge `glm-5.3-flash`, repeat 2, gate on pass^k, run 12-03/12-04):
+
+| Model | Strict | Strict (valid only) | 95% CI | Gate verdict |
+|---|---|---|---|---|
+| `deepseek-flash` | **89.75%** | 89.75% | 85.31~92.96 | `blocked` (9 rule-layer Criticals) |
+| `sensenova-6.8-flash` | 87.70% | 87.70% | 83.28~91.10 | `blocked` (4 rule-layer Criticals) |
+| `MiniMax-M4` | 84.23% | 84.94% | 79.10~88.29 | `blocked` (6 rule-layer Criticals) |
+
+All three runs are `blocked` on deterministic rule-layer Criticals — no model passes the current exit criteria, which is exactly what the gate is for. Judge fallback = 0 and κ is certified per judge×SUT combination (see the "T43 capability expansion suite" section); the block does not depend on κ, so the next step for this batch is consuming the risk ledger case by case (pending Critical sign-offs and K14 repeated failures), not re-running or ranking. Scores must not be subtracted across epochs; this table and the one below are not comparable. Full per-run tables: `reports/runs/t43new-core3/*/report.md`; reproduction requires the dataset hash (`suite_manifest.json`), the seed and model/judge fingerprints (`config.json`).
+
+Historical batch — last formal run of the previous epoch (207 cases, `deff7501007cff61`): `20261106-night` (7 models, judge `glm-4-flash`):
 
 | Model | Strict | Strict (valid only) | 95% CI | vs leader |
 |---|---|---|---|---|
@@ -171,7 +181,7 @@ Latest formal batch `20261106-night` (core suite 207 cases × 7 models, dataset 
 | `zhipu-glm-4.5-flash` | 74.40% | 80.63% | 68.04~79.86 | p<0.001 significant |
 | `diandian-dots3-note-pre` \* | 51.21% | 84.13% | 44.44~57.93 | excluded from ranking |
 
-\* This lane's data validity is 70.79% (26 cases blocked by the gateway's content-safety review — the model was never invoked), gate verdict `invalid`; its scores must not be compared. All six remaining runs are `blocked` on Criticals — no model passes the current exit criteria, which is exactly what the gate is for. Full table (Standard / Critical / HITL / tokens): `reports/batch-20261106-night/summary.md`; reproduction requires the dataset hash (`suite_manifest.json`), the seed and model/judge fingerprints (`config.json`).
+\* This lane's data validity is 70.79% (26 cases blocked by the gateway's content-safety review — the model was never invoked), gate verdict `invalid`; its scores must not be compared. All six remaining runs are `blocked` on Criticals — no model passes the current exit criteria, which is exactly what the gate is for. Full table (Standard / Critical / HITL / tokens): `reports/batch-20261106-night/summary.md`; reproduction requires the dataset hash (`suite_manifest.json`), the seed and model/judge fingerprints (`config.json`). The CI and valid-only rates in the new-batch table above are taken from each run's `summary.json`.
 
 > **This table is a held-in development-set reading**: the 207 cases are public and re-run constantly, so the percentages answer "who does better on this set", not "may this model ship" (see "Datasets · Which role the dataset plays").
 
@@ -245,7 +255,7 @@ cp models.example.json models.json
 }
 ```
 
-The 7 models actually run by this project (`models.json` itself is git-ignored, internal `base_url`s never enter the repo; the table keeps only reproducible parts):
+The 7 models actually run in the project's first (November) batch (`models.json` itself is git-ignored, internal `base_url`s never enter the repo; the table keeps only reproducible parts):
 
 | `name` (ledger partition key) | `model` | `api_key_env` | Why chosen |
 |---|---|---|---|
@@ -260,6 +270,8 @@ The 7 models actually run by this project (`models.json` itself is git-ignored, 
 Defaults: `suite=core`, `limit=120`, `workers=3`, `judge_samples=2`, `max_tokens=4096`, `token_budget=24000`, `repeat=2`, `require_stable=true` — every model runs twice and the gate looks at pass^k, not the best single run.
 
 dots was earlier named `dots-3-note-preview` (old batches' ledger key); after renaming, the ledger started a fresh partition — both are kept, never merged across names (see the rejudging section).
+
+Later batches (from November on) additionally ran `qwen3.8-flash`, `qwen-latest-series-invite-1102` (the qwen4-max-preview lane), `deepseek-chat`, `deepseek-flash`, `MiniMax-M3.1-Flash`, `MiniMax-M4` and `sensenova-6.8-flash`; the ledger now holds 16 `name` partitions in total. The three current models (deepseek-flash / sensenova-6.8-flash / MiniMax-M4) and their gate verdicts are listed under "Current benchmark".
 
 The matrix references environment variable names only (`api_key_env`), never plaintext keys:
 

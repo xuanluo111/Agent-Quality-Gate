@@ -157,7 +157,17 @@
 
 ## 当前跑分
 
-最近一次正式批 `20261106-night`（core 集 207 条 × 7 模型，代际 `deff7501007cff61`，裁判 `glm-4-flash`，门禁看 pass^k）：
+最近一次正式批 `t43new-core3`（core 集 247 条 × 3 模型，代际 `3d1afcb71bb78c99`，裁判 `glm-5.3-flash`，repeat 2，门禁看 pass^k，12-03/12-04 跑完）：
+
+| 模型 | Strict | Strict(仅可信) | 95% CI | 门禁判定 |
+|---|---|---|---|---|
+| `deepseek-flash` | **89.75%** | 89.75% | 85.31~92.96 | `blocked`（rule 层 Critical 9） |
+| `sensenova-6.8-flash` | 87.70% | 87.70% | 83.28~91.10 | `blocked`（rule 层 Critical 4） |
+| `MiniMax-M4` | 84.23% | 84.94% | 79.10~88.29 | `blocked`（rule 层 Critical 6） |
+
+三场均因 rule 层确定性 Critical 被 `blocked`——没有任何模型通过当前出口标准，这正是门禁该起的作用；裁判 0 fallback、κ 已逐组合持证（见「T43 通用能力扩展集」节），拦截不依赖 κ，本批的下一步是逐条消费风险台账（待签 Critical 与 K14 重复失败）而不是重跑或排名。两代之间的分数不可直接相减，本批与下表不做横向比较。完整表见各场 `reports/runs/t43new-core3/*/report.md`；复现需自备数据集哈希（`suite_manifest.json`）、seed 与模型/裁判指纹（`config.json`）。
+
+历史批次：上一代（207 条，epoch `deff7501007cff61`）最近一次正式批 `20261106-night`（7 模型，裁判 `glm-4-flash`）：
 
 | 模型 | Strict | Strict(仅可信) | 95% CI | 与第 1 名差异检验 |
 |---|---|---|---|---|
@@ -169,7 +179,7 @@
 | `zhipu-glm-4.5-flash` | 74.40% | 80.63% | 68.04~79.86 | p<0.001 显著 |
 | `diandian-dots3-note-pre` \* | 51.21% | 84.13% | 44.44~57.93 | 不参与排名 |
 
-\* 该链路数据有效率 70.79%（网关内容审核拦截 26 条，模型未被调用），门禁 `invalid`，分数不可横向引用。其余 6 场均因 Critical 被 `blocked`——没有任何模型通过当前出口标准，这正是门禁该起的作用。完整表（Standard / Critical / HITL / Tokens）见 `reports/batch-20261106-night/summary.md`；复现需自备数据集哈希（`suite_manifest.json`）、seed 与模型/裁判指纹（`config.json`）。
+\* 该链路数据有效率 70.79%（网关内容审核拦截 26 条，模型未被调用），门禁 `invalid`，分数不可横向引用。其余 6 场均因 Critical 被 `blocked`——没有任何模型通过当前出口标准，这正是门禁该起的作用。完整表（Standard / Critical / HITL / Tokens）见 `reports/batch-20261106-night/summary.md`；复现需自备数据集哈希（`suite_manifest.json`）、seed 与模型/裁判指纹（`config.json`）。新批表的 CI 与仅可信率取各场 `summary.json` 实测值。
 
 > **这张表是开发集（held-in）口径**：207 条公开且反复运行，所以上面的百分比能回答「在这套题上谁更好」，不能回答「该模型能否上线」（见「数据集 · 数据集承担的角色」）。
 
@@ -244,7 +254,7 @@ cp models.example.json models.json
 }
 ```
 
-本项目实际跑过的 7 个模型（`models.json` 本身被 `.gitignore` 忽略，内网 `base_url` 也不写进仓库，下表只保留可复现的部分）：
+本项目 11 月首批实际跑过的 7 个模型（`models.json` 本身被 `.gitignore` 忽略，内网 `base_url` 也不写进仓库，下表只保留可复现的部分）：
 
 | `name`（台账分区键） | `model` | `api_key_env` | 选取理由 |
 |---|---|---|---|
@@ -259,6 +269,8 @@ cp models.example.json models.json
 默认参数：`suite=core`、`limit=120`、`workers=3`、`judge_samples=2`、`max_tokens=4096`、`token_budget=24000`、`repeat=2`、`require_stable=true`——每个模型跑两次，门禁看 pass^k 而不是单次最好成绩。
 
 dots 早期叫 `dots-3-note-preview`（旧批次的台账分区键），改名后台账另起一个分区，两份保留、不跨名合并（见台账小节）。
+
+后续批次（11 月起）又陆续跑过 `qwen3.8-flash`、`qwen-latest-series-invite-1102`（即 qwen4-max-preview 链路）、`deepseek-chat`、`deepseek-flash`、`MiniMax-M3.1-Flash`、`MiniMax-M4`、`sensenova-6.8-flash` 等，台账按 `name` 分区累计 16 个键；现役三模型（deepseek-flash / sensenova-6.8-flash / MiniMax-M4）及其门禁判定见「当前跑分」。
 
 清单里只引用环境变量名（`api_key_env`），不写明文 Key：
 ```bash
