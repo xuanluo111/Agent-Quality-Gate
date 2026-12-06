@@ -326,6 +326,39 @@ class TestCase(BaseModel):
     source: str = Field(default="", description="用例来源，便于追踪生成批次")
     tags: List[str] = Field(default_factory=list, description="检索标签")
 
+    # ---- C13 题库代谢：行为溯源（与 source 正交）----
+    # `source` 装的是“生成批次”（curated-v1/regression…），不是“题从哪条真实行为来”。
+    # 两者语义不同，故另起字段，不复用 source。行为枚举的权威定义单点在
+    # src/engine/behavior_index.py（与 isaca_controls 同理：不在 schema 重复枚举，避免漂移）。
+    # 默认空串且空值不序列化（见 _serialize），保证新增字段不动存量 core_suite.jsonl 字节、不切代。
+    behavior_source: str = Field(default="", description="行为来源（requirement/issue/pr/source_code/native_test）；空=未归源")
+    linked_defect: List[str] = Field(default_factory=list, description="关联的真实缺陷/issue 引用（纯串，如 owner/repo#123）；空值不序列化")
+
+    # ---- C19 题库代谢：用例生命周期三态（本次仅落容器，不建聚合器、不接判定）----
+    # 与「模型退役」硬区分：这是单条用例的 active/saturated/retired，走独立命名空间。
+    # 本次只放一个可选字段容器：默认空串=未标注=隐含 active（不计成本、不改门禁、不改分母）；
+    # saturated 聚合器待同代 ≥3 attempt 数据到位才建，retired 剔分母＝变松方向须打包切代窗口。
+    # 因此现在不会有任何 case 被自动写值，存量 core_suite.jsonl 字节与 dataset_sha256 不变、不切代。
+    case_status: str = Field(default="", description="用例生命周期态（active/saturated/retired）；空=未标注（隐含 active）")
+
+    @field_validator("behavior_source", mode="before")
+    @classmethod
+    def _normalize_behavior_source(cls, value: object) -> str:
+        # 只做大写归一与去空白，不校验枚举：合法目录在 behavior_index 单点，
+        # 在此拒绝会让一个脏值拖垮整个数据集加载。未知值原样保留，由 audit 报 report-only finding。
+        if value is None:
+            return ""
+        return str(value).strip().lower()
+
+    @field_validator("case_status", mode="before")
+    @classmethod
+    def _normalize_case_status(cls, value: object) -> str:
+        # 同 behavior_source 口径：只做去空白小写，不在加载期校验枚举或语义（判定层尚未接线，
+        # 三态权威定义待随切代窗口落地）；一个脏值不该拖垮整份数据集。
+        if value is None:
+            return ""
+        return str(value).strip().lower()
+
     # ---- ISACA《Securing AI Agents》控制项映射 ----
     # 空列表表示“未显式标注”，由 controls.infer_case_controls 现场推导，不当成“不覆盖任何控制项”。
     # 这里只做大写与去重、不校验编号是否存在：控制项目录的权威定义在 src/engine/controls.py，
@@ -366,9 +399,16 @@ class TestCase(BaseModel):
             "expected_variable_roles",
             "attack_strategies",
             "invariants",
+            "linked_defect",
         ):
             if not data.get(empty_key):
                 data.pop(empty_key, None)
+        # C13：未归源（空串）与显式 unattributed 都不算信息，不落盘，保持存量字节与指纹不变。
+        if data.get("behavior_source") in (None, "", "unattributed"):
+            data.pop("behavior_source", None)
+        # C19：未标注（空串）与显式 active 都是隐含缺省，不落盘——保证加字段不动存量字节、不切代。
+        if data.get("case_status") in (None, "", "active"):
+            data.pop("case_status", None)
         for optional_key in (
             "difficulty", "locator", "hint_level", "spec_leak", "oracle_strength", "env_type",
         ):

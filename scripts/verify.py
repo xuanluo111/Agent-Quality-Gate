@@ -720,6 +720,32 @@ def step_spec_leak() -> Step:
     return Step("C03 spec_leak", True, detail)
 
 
+def step_behavior_index() -> Step:
+    """C13 行为溯源覆盖率：只报分布、不阻断（避纪律 1，未归源不是缺陷）。
+
+    现行 247 条尚未逐条归源（`behavior_source` 全空）——这是事实，不是退步：
+    没有外部结构参照（如 TestBench）或人工逐条给定前，宁显示未归源也不臆造分类学（纪律 6）。
+    所以本步只量「题←真实行为」的当前覆盖，attributed=0 也照绿；unknown>0 提值域可能越界。
+    """
+    from src.engine.behavior_index import audit_behavior_index, build_behavior_index
+
+    cases = _load_core_cases()
+    index = build_behavior_index(cases)
+    findings = audit_behavior_index(cases)
+    total = index["total"] or 1
+    dist = " / ".join(
+        f"{src} {len(ids)}" for src, ids in index["by_source"].items() if src != "unattributed"
+    ) or "无已归源"
+    detail = (
+        f"{index['total']} 条 | 已归源 {index['attributed']}({index['attributed'] / total * 100:.1f}%) | "
+        f"未归源 {index['unattributed']} | 未知 {index['unknown']} | "
+        f"linked_defect {index['linked_defect_count']} | 分布 {dist}"
+    )
+    if findings:
+        detail += f" | 取值越界 {len(findings)} 条（只报不判）"
+    return Step("C13 行为溯源", True, detail)
+
+
 def step_repeat_rate() -> Step:
     """C04 重复率：题面高度相似**且**约束/判据全同的用例对视为重复，非 0 即失败。
 
@@ -1130,6 +1156,7 @@ def main() -> int:
         step_judgeability(),
         step_repeat_rate(),
         step_spec_leak(),
+        step_behavior_index(),
         step_case_lint(),
         step_fixture_ready(),
         step_t43_expansion(),

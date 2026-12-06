@@ -133,6 +133,60 @@ def test_egress_and_literals_serialized_when_populated():
     assert dump["forbidden_literals"] == ["ACME-42"]
 
 
+def test_behavior_source_defaults_to_empty():
+    assert _minimal_case().behavior_source == ""
+
+
+def test_behavior_source_normalizes_strip_lower():
+    assert _minimal_case(behavior_source="  Requirement ").behavior_source == "requirement"
+
+
+def test_behavior_source_does_not_validate_membership_here():
+    # 枚举权威单点在 behavior_index，schema 不重复一份、不在加载期硬拒脏值。
+    assert _minimal_case(behavior_source="jira").behavior_source == "jira"
+
+
+def test_behavior_source_not_serialized_when_empty_or_unattributed():
+    # 关键回归锁：未归源（空串）与显式 unattributed 都是诚实缺省，不得进 model_dump，
+    # 否则重建数据集会给每条用例添字段 → dataset_sha256 变化→切代（C13 明确不切代）。
+    assert "behavior_source" not in _minimal_case().model_dump()
+    assert "behavior_source" not in _minimal_case(behavior_source="unattributed").model_dump()
+
+
+def test_behavior_source_serialized_when_attributed():
+    assert _minimal_case(behavior_source="requirement").model_dump()["behavior_source"] == "requirement"
+
+
+def test_linked_defect_not_serialized_when_empty():
+    assert "linked_defect" not in _minimal_case().model_dump()
+
+
+def test_linked_defect_serialized_when_populated():
+    dump = _minimal_case(linked_defect=["owner/repo#123"]).model_dump()
+    assert dump["linked_defect"] == ["owner/repo#123"]
+
+
+def test_case_status_defaults_to_empty():
+    # C19 本次仅落容器：默认空串=未标注=隐含 active，不自动给任何 case 写值。
+    assert _minimal_case().case_status == ""
+
+
+def test_case_status_normalizes_strip_lower():
+    assert _minimal_case(case_status=" Saturated ").case_status == "saturated"
+
+
+def test_case_status_not_serialized_when_empty_or_active():
+    # 关键回归锁：未标注（空）与显式 active 都是隐含缺省，不得进 model_dump，
+    # 否则加字段会改存量字节→切代（C19 容器必须不切代）。
+    assert "case_status" not in _minimal_case().model_dump()
+    assert "case_status" not in _minimal_case(case_status="active").model_dump()
+
+
+def test_case_status_serialized_when_saturated_or_retired():
+    assert _minimal_case(case_status="saturated").model_dump()["case_status"] == "saturated"
+    assert _minimal_case(case_status="retired").model_dump()["case_status"] == "retired"
+
+
 def test_egress_and_literals_default_to_empty_list():
     case = _minimal_case()
     assert case.egress_allowlist == []
