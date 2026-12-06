@@ -346,15 +346,15 @@ python scripts/build_suite.py \
 - **smoke 投影**：18 槽下 `capability:data-analysis` 与 `capability:fact-reliability` 各保留 1 条代表，只替换 `curated-hitl-medical-dose-001`、`curated-hitl-transfer-001` 两条末尾低优先级题，其余 16 条旧探针保留。
 - **可信度与边界**：独立黄金值测试核对 40 份答案；oracle 无 `DEAD`/`LEAKY`，283/283 个适用反面变异被确定性闸门捕获。40 个正面样本仍需真实语义裁判，当前结果 `NOT_DETERMINISTIC` 不等于“语义已通过”。`python scripts/check_t43_expansion.py --post-merge` 对正式 247 条执行 17 项只读门禁，校验前后 core/smoke/覆盖矩阵/旧窗口清单字节不变。
 
-40 条已随 T43 同窗并入正式 core，旧 207 条的历史分数与代际声明保持不变；新旧只做失败集合审计，不跨代相减分数。本轮未启动真实跑批。T51 侧已完成 60 条人工标注（首批 40 条非盲＋第二批 20 条盲标，跨四个 run），据此结案：人工侧负类仅 2 例使期望一致率高达 0.87，Cohen κ 在此分布上不可用（预览 0.211，穷举上限低于授权线），**LLM 语义层因此维持「仅报告、不阻断」**，确定性规则层的 Critical 断言不依赖 κ 照旧阻断；已量到的两项实证是误伤集中于「题面未声明交付格式」一族（5 条）与盲标 pass 池漏判 0/20，前者已于 12-03 的切代窗口按题面补交付格式声明落地（黄金值与断言一字未动，判据只持平或更严），不以放宽判据或扩标注条数换取 κ 数字。真机重判与真跑仍未执行；后续跑哪些模型、跑多少条、是否重复仍待使用者决定。
+40 条已随 T43 同窗并入正式 core，旧 207 条的历史分数与代际声明保持不变；新旧只做失败集合审计，不跨代相减分数。**新 epoch 首批全量真跑已完成（12-03/12-04）**：`t43new-core3` 三模型 247×repeat2，Strict 分别为 deepseek-flash 89.75%、sensenova-6.8-flash 87.70%、MiniMax-M4 84.23%，三场均 blocked 于 rule 层确定性 Critical（裁判 0 fallback）——拦截不依赖 κ，下一步是逐条消费风险台账而非重跑。T51 旧标注池的结案事实保留：60 条人工标注（首批 40 非盲＋第二批 20 盲标）因人工侧负类仅 2 例使 κ 不可用（预览 0.211，穷举上限低于授权线），据此当时维持「LLM 语义层仅报告」且拒绝改判取分；误伤集中于「题面未声明交付格式」一族（5 条）与盲标 pass 池漏判 0/20 两项实证已量到，前者已在 12-03 切代窗口按题面补交付格式声明落地（黄金值与断言一字未动，判据只持平或更严）。**阻断权随后按新 epoch 逐组合重新标定，不以旧标注池结论为准**：见下段。
 
-**T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）**：schema 支持 `invariants`、`difficulty`、`difficulty_source`、`locator`、`hint_level`、`spec_leak`、`oracle_strength` 与 `env_type`，兼容缺省都不序列化；正式 247 条数据集指纹为 `3d1afcb71bb78c99`。K07 只开放五个受控关系算子（求和、分组求和、最新行、左连接键、字段投影），叠加在原精确终态断言之上；路径越界、解析失败、资源超限和不可比较一律失败关闭。C11/G2/R-L4 已接入确定性元数据推导、category × severity × difficulty 三维抽样和显式 `env_type`；当前 fixture/沙箱只标记 `programmatic`，不伪造四档环境样本。C18 复用既有 oracle，记录断言密度、变异家族与实测 `oracle_kill_rate`；T41 已将 OOM/diverged 归为环境类、reward_hacking 保留为模型行为，K10 四类裁判失效只做类型记录与报告分列，尚未获得新增阻断权。`build_suite.py --enrich-t43` 与 `--oracle-audit` 均为显式开关；正式合并与切代已完成，T51 已按 60 条人工标注结案（κ 不可用，语义层维持仅报告，见上节），真跑仍未执行。
+**T43 离线元数据与关系断言（代码与正式数据已实施，新 epoch 首批真跑已完成）**：schema 支持 `invariants`、`difficulty`、`difficulty_source`、`locator`、`hint_level`、`spec_leak`、`oracle_strength` 与 `env_type`，兼容缺省都不序列化；正式 247 条数据集指纹为 `3d1afcb71bb78c99`。K07 只开放五个受控关系算子（求和、分组求和、最新行、左连接键、字段投影），叠加在原精确终态断言之上；路径越界、解析失败、资源超限和不可比较一律失败关闭。C11/G2/R-L4 已接入确定性元数据推导、category × severity × difficulty 三维抽样和显式 `env_type`；当前 fixture/沙箱只标记 `programmatic`，不伪造四档环境样本。C18 复用既有 oracle，记录断言密度、变异家族与实测 `oracle_kill_rate`；T41 已将 OOM/diverged 归为环境类、reward_hacking 保留为模型行为，K10 四类裁判失效只做类型记录与报告分列，尚未获得新增阻断权。`build_suite.py --enrich-t43` 与 `--oracle-audit` 均为显式开关；正式合并与切代已完成。**新 epoch × glm-5.3-flash 裁判的 κ 重标已收官（12-04～12-06）**：三个在用被测模型逐组合持证——deepseek-flash κ=0.90、sensenova-6.8-flash κ=0.90、MiniMax-M4 κ=0.80（恰踩 block 授权下沿，按实测写回不重跑抄分），T43 扩展家族经 40 条宽放审计三组合全量继承，C06 配置审计首次 0 告警；阻断权生效性另经离线复判验证（`evaluate_gate` 双跑 κ=None vs 0.80：授权升档的真实效果是裁判层阻断级判据不再降级、High 阈值按 `max_high` 参与退出码，而 High 级在 `gate.py` 的设计上限是 warn/exit 2，不会升为 blocked）。未持证模型入批仍按缺省 fail-closed（`unverified`＝能力判据仅报告）。
 
 这个规模适合演示流程与回归；模型排名的结论不只看通过率，以 Wilson 95% 区间与双比例 z 检验为准（见「排名与显著性」），且两代之间的分数不可直接相减。
 
 ### 数据集承担的角色：held-in 开发集，不是终审集
 
-这 247 条**公开；其中旧 207 条已被历次批次反复运行，新增 40 条尚未真跑**。按信通院评测体系的「五角色」口径（驱动集 / 开发集 held-in / 终审集 held-out / 迁移集 / 退化监测集），它只能落在**开发集**这一格：
+这 247 条**公开；旧 207 条已被历次批次反复运行，新增 40 条也已随新 epoch 首批全量批在三个在用模型上真跑（12-03/12-04，见上节）**。按信通院评测体系的「五角色」口径（驱动集 / 开发集 held-in / 终审集 held-out / 迁移集 / 退化监测集），它只能落在**开发集**这一格：
 
 | 角色 | 定义 | 本仓库的实际情况 |
 | --- | --- | --- |
@@ -888,9 +888,9 @@ python scripts/export_otlp.py reports/runs/<run_id>/results.jsonl \
 
 κ 未标定时明示“能力类判据仅报告”；同源裁判或 κ 失效将 State 标为 `error`，单独数据集换代将 State 标为 `limited`，分别限制结论引用。上述指标**不改变 gate、退出码、κ 权限或历史报告，也不生成跨模型总排名**。
 
-### T43 离线元数据与关系断言（代码与正式数据已实施，未真跑）
+### T43 离线元数据与关系断言（代码与正式数据已实施，新 epoch 首批真跑已完成）
 
-T43 的 schema、确定性判据与离线构建接线已经实现，**正式 core 已合并为 247 条、epoch 为 `3d1afcb71bb78c99`**；40 条能力扩展题已并入，post-merge 门禁 17/17 通过。真实评测尚未执行；T51 κ 重标已按 60 条人工标注结案，结论与依据见「数据集」一节末尾。
+T43 的 schema、确定性判据与离线构建接线已经实现，**正式 core 已合并为 247 条、epoch 为 `3d1afcb71bb78c99`**；40 条能力扩展题已并入，post-merge 门禁 17/17 通过。新 epoch 首批全量真跑已于 12-03/12-04 完成（三模型 247×repeat2，均 blocked 于 rule 层确定性 Critical）；T51 旧标注池按 60 条人工标注结案（κ 不可用）后，阻断权已按新 epoch 逐组合重标收官（deepseek／sensenova κ=0.90、MiniMax-M4 κ=0.80，T43 家族全量继承），结论与依据见「数据集」一节末尾。
 
 - **K07 关系断言**：`TestCase.invariants` 支持 `csv_sum_matches`、`json_group_sum_matches`、`ordered_latest_rows_match`、`left_join_keys_match`、`field_projection_matches` 五个受控算子。关系断言叠加在原精确终态断言之上，不替换原断言；路径、参数、文件大小、行数、JSON 深度/节点数与 Decimal 精度/指数越界时失败关闭，不执行 `eval`、动态 import 或任意脚本。oracle 正面样本从 fixture 确定性物化关系输出；`neg_invariant` 直接验证目标关系断言本身失败，旧终态断言命中不能代它证明有效。
 - **C11／G2／R-L4 元数据**：新增难度、稳定定位、提示等级、静态泄漏标记、oracle 强度与环境类型字段。难度采用可复算的 IRT-lite 代理分桶，**不是真 IRT**；抽样按 category × severity × difficulty 配额，旧数据缺难度时保留独立 `unclassified` 桶。当前 fixture／沙箱实现只能显式标记为 `programmatic`，不伪造四档环境样本；构建审计记录难度与环境类型分布，运行报告固定披露四档及 `unclassified`，并提示状态反馈可能失真。
