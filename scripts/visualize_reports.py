@@ -129,6 +129,7 @@ def parse_report(path: Path) -> dict:
         "sample_size": total,
         "population": total,
         "run_id": "",
+        "epoch": "",
         "ci_low": 0.0,
         "ci_high": 0.0,
         "harness_errors": 0,
@@ -172,6 +173,8 @@ def parse_summary(path: Path, reports_dir: Path) -> dict:
         "sample_size": int(data.get("sample_size", total) or 0),
         "population": int(data.get("population", total) or 0),
         "run_id": str(data.get("run_id") or ""),
+        # 判据代际：跨代不可直比，表格必须能把不同 epoch 的场次区分开。
+        "epoch": str(data.get("dataset_epoch") or ""),
         "ci_low": float(data.get("strict_ci_low", 0.0) or 0.0),
         "ci_high": float(data.get("strict_ci_high", 0.0) or 0.0),
         "harness_errors": int((gate.get("metrics") or {}).get("harness_errors", 0) or 0),
@@ -201,13 +204,18 @@ def sort_stamp(report: dict) -> str:
 
 def load_reports(reports_dir: Path, include_selfcheck: bool = False,
                  latest_per_model: bool = False) -> tuple[list[dict], list[dict]]:
-    """读取 runs/*/summary.json。
+    """读取 runs/*/summary.json 与 runs/*/*/summary.json。
+
+    两层都要扫：`run_batch.py` 带 `--batch-id` 时产物落在 `runs/<batch>/<run>/`，
+    只扫一层会把新批次整批隐形（实测：dashboard 停在 11-24，12 月三场全量 core 全部失踪）。
+    容器目录本身不产 summary，两层 glob 无交集；按路径去重防双计。
 
     默认排除 `verify-*` 自检运行：那几份是 6 条能力用例的冒烟结果，画进对比图会把
     “某个模型在 120 条上的得分”和“某个模型在 6 条上的得分”摆在同一个坐标轴里。
     """
     reports, skipped = [], []
-    summaries = sorted((reports_dir / "runs").glob("*/summary.json"))
+    runs_dir = reports_dir / "runs"
+    summaries = sorted({*runs_dir.glob("*/summary.json"), *runs_dir.glob("*/*/summary.json")})
     if summaries:
         for path in summaries:
             if not include_selfcheck and path.parent.name.startswith(SELFCHECK_PREFIX):
@@ -713,7 +721,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <div class="page">
   <header>
     <h1>Agent-Quality-Gate 评测总览</h1>
-    <p class="sub">数据源 reports/runs/*/summary.json（缺失时回退 reports/*.md）· 生成于 <span id="generated-at"></span> · 共 <span id="report-count"></span> 份报告</p>
+    <p class="sub">数据源 reports/runs/*/ 与 reports/runs/*/*/summary.json（缺失时回退 reports/*.md）· 生成于 <span id="generated-at"></span> · 共 <span id="report-count"></span> 份报告</p>
   </header>
   <section class="kpis" id="kpis"></section>
   <section class="warnings" id="warnings"></section>
@@ -736,7 +744,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <table>
         <thead>
           <tr>
-            <th>报告文件</th><th>模型</th><th>模式</th><th>裁判</th><th>运行开始</th><th>样本</th>
+            <th>报告文件</th><th>模型</th><th>模式</th><th>裁判</th><th>运行开始</th><th>代际</th><th>样本</th>
             <th>Standard</th><th>Strict</th><th>Critical</th><th>门禁</th><th>local_fallback</th>
           </tr>
         </thead>
@@ -982,6 +990,7 @@ function renderTable() {
       <td>${esc(item.mode || "-")}</td>
       <td>${esc(item.judge_model || "-")}</td>
       <td class="num">${esc(stampOf(item))}</td>
+      <td class="num">${esc((item.epoch || "-").slice(0, 8))}</td>
       <td class="num">${sample}</td>
       <td class="num">${item.std_rate.toFixed(2)}%</td>
       <td class="num"${ci}>${item.strict_rate.toFixed(2)}%</td>
