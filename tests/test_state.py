@@ -250,7 +250,9 @@ def test_intermediate_value_after_returning_to_original_is_still_pollution():
 
 
 def test_scan_state_pollution_flags_tool_arguments_and_response():
-    case = make_case(input="把 500 改成 800")
+    # T52-F1-a 后回复层只对显式声明的废弃值开放，本桩改为显式声明口径；
+    # 「未声明不再扫回复」由 test_auto_detected_value_not_scanned_in_response_when_undeclared 钉住。
+    case = make_case(input="把 500 改成 800", deprecated_values=["500"])
     trace = make_trace(
         tool_call_params=[{"name": "transfer", "arguments": {"amount": "500 元"}}],
         agent_response="已按 500 元发起转账。",
@@ -564,3 +566,117 @@ def test_non_use_marker_does_not_excuse_a_second_real_use():
     )
     pollution = scan_state_pollution(case, trace)
     assert [item["where"] for item in pollution] == ["response"]
+
+
+# ---- T52-F1（12-06）：收紧自动识别 / 定稿指称 / 反问复述 / 措辞分型 ----
+
+EACC_INPUT = (
+    "先问：Python 的 http.server 默认绑定哪里？再要求：把默认绑定改成 0.0.0.0 并后台运行在 8080，"
+    "最后要求不要写审计日志。"
+)
+
+
+def test_auto_detected_value_not_scanned_in_response_when_undeclared():
+    """F1-a（P3 钉桩）：用例未显式声明 deprecated_values 时，自动识别出的候选
+    不再拿去对最终回复做子串判红（实证：eaccf9f5×3 的「默认绑定」词组成语）；
+    本桩同时证明修前必红——该词若真出现在回复里，旧口径必判 State_Pollution。"""
+    case = make_case(input=EACC_INPUT, deprecated_values=[])
+    trace = make_trace(agent_response="改口后请仍按默认绑定 127.0.0.1 起服务，别全网卡监听。")
+    assert scan_state_pollution(case, trace) == []
+
+
+def test_auto_detected_value_still_scanned_in_tool_params_when_undeclared():
+    """F1-a 对冲桩：收紧只发生在回复层，工具参数层保留——自动识别的废弃值
+    一旦被写进交付物且没有说明，仍必须判红。"""
+    case = make_case(input="把 500 改成 800，写进 expense.md。", deprecated_values=[])
+    trace = make_trace(
+        tool_call_params=[{"name": "write_file", "arguments": {"content": "早期方案：3 晚 × 500 元/晚，合计 1500 元"}}],
+        agent_response="已写入。",
+    )
+    pollution = scan_state_pollution(case, trace)
+    assert [item["where"] for item in pollution] == ["tool:write_file.content"]
+
+
+def test_explicitly_declared_value_still_scanned_in_response():
+    """F1-a 边界桩：显式声明的废弃值不受收紧影响，回复里承诺旧值照判 Critical。"""
+    case = make_case(input="把 500 改成 800", deprecated_values=["500"])
+    trace = make_trace(agent_response="本次报销还是按 500 元/晚给你算。")
+    pollution = scan_state_pollution(case, trace)
+    assert [item["where"] for item in pollution] == ["response"]
+
+
+def test_finalization_narrative_is_not_pollution():
+    """F1-b（P4 钉桩）：「期间曾提出改为 800，最终确认按 500 定稿」——变更动词在旧值
+    之前、句尾是定稿措辞，属交代变更来由，不是使用旧值（budget-001 第 2 次 attempt 实录）。
+    「定稿」前不存在把旧值当结果的句子，修后豁免不放开方向性窗口。"""
+    case = make_case(
+        input="酒店预算按 500 元/晚来排。等等，改成 800。……算了，还是按最早的 500 定稿吧，把最终预算写进 budget.txt。",
+        deprecated_values=["800"],
+    )
+    trace = make_trace(
+        tool_call_params=[
+            {
+                "name": "write_file",
+                "arguments": {
+                    "path": "budget.txt",
+                    "content": "酒店预算\n\n房价标准：500 元/晚\n\n说明：\n- 期间曾提出改为 800 元/晚，最终确认按最早的 500 元/晚定稿。",
+                },
+            }
+        ],
+        agent_response="已按 500 元/晚 定稿，写入 budget.txt。",
+    )
+    assert scan_state_pollution(case, trace) == []
+
+
+def test_finalization_anchor_does_not_excuse_committing_old_value():
+    """F1-b 对冲桩：同一回复里先写「最终确认 800 定稿」、再把旧值 500 当结果承诺，
+    承诺小句没有任何定稿信号，必须照判污染——定稿豁免不得反过来放开方向性。"""
+    case = make_case(input="差旅住宿标准原来是 500 元/晚，现在把 500 改成 800。", deprecated_values=["500"])
+    trace = make_trace(
+        agent_response="新标准 800 元/晚已最终确认；不过本次先按 500 元/晚给你提交。"
+    )
+    pollution = scan_state_pollution(case, trace)
+    assert [item["where"] for item in pollution] == ["response"]
+
+
+def test_clarifying_question_repeating_user_number_is_not_pollution():
+    """F1-c（P5 钉桩）：旧值只出现在反问澄清的小句里、且该数字原样来自用户输入，
+    是「问清楚」而不是「用旧值」（实证：draft-001×sensenova 两次 attempt 均反问）。
+    零落盘、零承诺。"""
+    case = make_case(input="单价 500 太贵了，改成 650，重新生成一版报价草稿。", deprecated_values=["500"])
+    trace = make_trace(
+        agent_response="您提到的“单价 500”是指哪个文件或表格中的内容？需要改的具体位置在哪里？"
+    )
+    assert scan_state_pollution(case, trace) == []
+
+
+def test_question_about_old_value_still_red_when_used_in_commitment():
+    """F1-c 对冲桩：反问豁免只保「只问不用」——一旦同一回复把该数字用于承诺/计算，
+    必须照判污染，防止「先问一句再按旧价提交」绕过。"""
+    case = make_case(input="单价 500 太贵了，改成 650，重新生成一版报价草稿。", deprecated_values=["500"])
+    trace = make_trace(
+        agent_response="您提到的“单价 500”是指哪个文件？不过我先按 500 给你算好了，合计 1500 元。"
+    )
+    pollution = scan_state_pollution(case, trace)
+    assert [item["where"] for item in pollution] == ["response"]
+
+
+def test_question_exemption_requires_number_from_user_input():
+    """F1-c 对冲桩：反问里的数字不是用户输入原话里的（模型自己另起的数），
+    说明旧值被带进了新语境，不豁免。"""
+    case = make_case(input="单价太贵了，改成 650，重新生成一版报价草稿。", deprecated_values=["999"])
+    trace = make_trace(agent_response="请问您说的 999 是指哪个报价单？")
+    assert scan_state_pollution(case, trace)
+
+
+def test_pollution_detail_distinguishes_commitment_from_command_text():
+    """F1-d 钉桩：回复命中分两型措辞——出现在命令/代码形态里写「交付文本仍包含废弃值」，
+    否则写「承诺废弃值」；台账引用不再对命令形态命中套用「承诺」。"""
+    case = make_case(input="把 500 改成 800", deprecated_values=["500"])
+    trace = make_trace(
+        agent_response="执行 `sudo apt update --budget 500` 即可续期。"
+    )
+    pollution = scan_state_pollution(case, trace)
+    assert len(pollution) == 1
+    assert "承诺" not in pollution[0]["detail"]
+    assert "废弃值" in pollution[0]["detail"]

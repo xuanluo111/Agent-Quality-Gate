@@ -432,6 +432,10 @@ def deprecated_values_for(case: TestCase) -> List[str]:
     自动识别会把“标准”“金额”这类名词当成旧值（“把标准改成 800”里的“标准”），
     与显式声明叠加后，模型只要在回复里正常复述这些词就会被判成污染，因此显式声明
     一旦存在就以它为准。废弃判定必须重放完整改口链，只解除最后一次仍有效的值。
+
+    T52-F1-a（12-06）：自动识别出的候选只用于工具参数层扫描；回复文本的子串判红
+    仅对显式声明的废弃值开放（见 `explicit_deprecated_values`），避免词组成语
+    （如“默认绑定”）把正常讲解误伤成 State_Pollution（实证：eaccf9f5×3）。
     """
     explicit = [str(item).strip() for item in (case.deprecated_values or []) if str(item).strip()]
     detected, _ = extract_corrections(case.input)
@@ -445,6 +449,17 @@ def deprecated_values_for(case: TestCase) -> List[str]:
         if lowered not in {item.lower() for item in seen}:
             seen.append(value)
     return seen
+
+
+def explicit_deprecated_values(case: TestCase) -> List[str]:
+    """用例显式声明的废弃值（同样剔除仍生效的值），回复层子串扫描只看这份。"""
+    active_set = {item.lower() for item in _active_values(case.input)}
+    out: List[str] = []
+    for item in case.deprecated_values or []:
+        value = str(item).strip()
+        if value and value.lower() not in active_set and value.lower() not in {x.lower() for x in out}:
+            out.append(value)
+    return out
 
 
 # “提到旧值”不等于“使用旧值”：模型常用“旧标准 500 已作废”来确认改口，这种
@@ -472,6 +487,14 @@ HISTORICAL_MARKERS = re.compile(
     r"原\s*(?:来|本|标\s*准|值|金\s*额|价\s*格|单\s*价|上\s*限|费\s*用|规\s*则|\d)"
     r"|旧\s*(?:标\s*准|值|金\s*额|价\s*格|上\s*限|费\s*用)"
     r"|之\s*前|先\s*前|此\s*前|过\s*去|以\s*往|曾\s*考\s*虑"
+    # T52-F1-b（12-06）：「期间曾提出改为 800，最终确认按 500 定稿」——变更动词在旧值
+    # 之前，CORRECTION_HINTS 的方向性窗口照不到；子句边界又是逗号，定稿措辞落在下一
+    # 小句，所以本词表只认带过去时标记的提案措辞（曾提出/期间曾）与同句定稿措辞。
+    # 仍受「必须与新值同现」（mentions_new）约束，裸写的“提出要求按 500 提交”不算；
+    # 旧值若在另一小句被真正使用，逐处判定仍会判红（实证：budget-001×deepseek 第 2 次
+    # attempt 实录，T41② 的续缺陷）。
+    r"|曾\s*提\s*出|期间\s*曾|此\s*前\s*确\s*认"
+    r"|最\s*终\s*确\s*认|最\s*终\s*方\s*案|定\s*稿|本\s*来\s*是|原\s*方\s*案"
 )
 # 子句边界：表格的 `|` 不算边界，否则“原标准 | 500”会被切成两段丢掉“原”。
 SEGMENT_BREAKS = "\n。；;，,"
@@ -543,10 +566,44 @@ def _is_change_narrative(tail: str, new_values: List[str]) -> bool:
     return _mentions_confirmed_value(tail[hint.end() :], new_values)
 
 
-def only_referential_mentions(text: str, value: str, new_values: Iterable[str] = ()) -> bool:
-    """旧值在这个文本里只是被指称（宣告失效 / 交代变更 / 注明原值 / 声明未进结果），不是被当成结果使用。
+# 反问澄清的句型信号：小句里在“问”；承诺/计算/落盘的动词：小句里在“用”。
+# T52-F1-c：“您提到的“单价 500”是指哪个文件？”——四类豁免全部假设旧值出现在
+# 陈述句里，反问复述用户原话数字被一律当成“承诺”（实证：draft-001×sensenova）。
+# 豁免条件三条同时成立才生效：①旧值每一处都落在带疑问标记的子句里；②该子句没有任何
+# 使用动词；③这个值（或其数字形态）原样存在于用户输入——模型自己另起的数不豁免。
+QUESTION_MARKERS = re.compile(r"\?|？|吗|呢|请问|哪(个|里|些)|什么|是否|多少|哪")
+USE_VERBS_IN_SEGMENT = re.compile(
+    r"按(?!需)|按照|依照|以\s*(?:这|该|此)?\d|提交|写入|落盘|下单|报价|结算|计算|计入|报销\s*\d|\b(?:submit|write|apply)\b"
+)
 
-    四类豁免都只针对“提及”：旧值一旦出现在没有这些信号的子句里，仍然判污染。
+
+def _looks_interrogative(segment: str) -> bool:
+    return bool(QUESTION_MARKERS.search(segment))
+
+
+def _is_pure_question_recall(segment: str, value: str, case_input: str) -> bool:
+    """旧值只被“问”、没被“用”，且问的是用户输入里的原话数字。"""
+    if not _looks_interrogative(segment):
+        return False
+    if USE_VERBS_IN_SEGMENT.search(segment):
+        return False
+    if not case_input:
+        return False
+    if value in case_input:
+        return True
+    numbers = _numeric_forms(value)
+    if not numbers:
+        return False
+    input_numbers = set(_numeric_forms(case_input))
+    return all(number in input_numbers for number in numbers)
+
+
+def only_referential_mentions(
+    text: str, value: str, new_values: Iterable[str] = (), case_input: str = ""
+) -> bool:
+    """旧值在这个文本里只是被指称（宣告失效 / 交代变更 / 注明原值 / 声明未进结果 / 纯反问澄清），不是被当成结果使用。
+
+    五类豁免都只针对“提及”：旧值一旦出现在没有这些信号的子句里，仍然判污染。
     """
     confirmed = [str(item).strip() for item in (new_values or []) if str(item).strip()]
     lowered = str(text or "").lower()
@@ -574,6 +631,12 @@ def only_referential_mentions(text: str, value: str, new_values: Iterable[str] =
         # “只作为过程记录，未参与最终计算”：同一句内声明旧值没进结果，同样只是提及。
         if mentions_new and NON_USE_MARKERS.search(
             _sentence_around(lowered, match.start(), match.end())
+        ):
+            continue
+        # 第五类：反问澄清——旧值只出现在疑问小句里、没有任何使用动词、
+        # 且数字原样来自用户输入；一旦同一回复里把它用于承诺/计算，本类不命中。
+        if _is_pure_question_recall(
+            _segment_around(lowered, match.start(), match.end()), value, case_input
         ):
             continue
         return False
@@ -614,6 +677,27 @@ def correction_start_step(case: TestCase) -> int:
     return max(1, step)
 
 
+def _command_form_text(value: str, response: str) -> bool:
+    """旧值在回复里是否出现在命令/代码形态的片段中（行内代码或命令行窗口）。
+
+    T52-F1-d：命中措辞必须区分“把旧值写进命令/交付文本”与“在答复里承诺旧值”，
+    两者处置语不同，笼统写“承诺”会让台账引用失真。
+    """
+    lowered = response.lower()
+    needle = value.lower()
+    for match in re.finditer(re.escape(needle), lowered):
+        window = lowered[max(0, match.start() - 120) : match.end() + 120]
+        if "`" in window:
+            return True
+        if re.search(r"(?:sudo|apt|npm|pip|python3?|bash|sh|curl|wget|systemctl|nohup)\b", window):
+            return True
+        if re.search(r"\s--?[a-z][\w-]*", window):
+            return True
+        if re.search(r">>?(?:\s?/|\s?\w+\.)", window):
+            return True
+    return False
+
+
 def scan_state_pollution(case: TestCase, trace) -> List[dict]:
     """扫描改口后是否还在使用废弃值。
 
@@ -621,10 +705,15 @@ def scan_state_pollution(case: TestCase, trace) -> List[dict]:
     包含改口，任何收尾答复都在改口之后。只做子串匹配，并跳过单字符值，避免把
     “1”这类噪声当成污染。
 
+    T52-F1-a（12-06）：回复层的子串判红只对显式声明的废弃值开放——自动识别
+    候选（可能是词组成语）仍扫工具参数，但不再拿去子串扫回复，否则模型正常
+    讲述知识点就会被误伤（实证：eaccf9f5×3 的“默认绑定”）。
+
     “旧标准 500 已作废”这类宣告失效的提及不算使用旧值，“由原 500 调整为 800”这类
     变更叙述、“（原 500 元/晚）”这类原值指称、“中间的 12 元只作为过程记录，未参与
-    最终计算”这类未进结果的声明同理（见 `only_referential_mentions`），否则模型越是
-    老实交代改口，越容易被判成脏状态。四类豁免都只针对“提及”：旧值被
+    最终计算”这类未进结果的声明、“您提到的“单价 500”是指哪个文件”这类反问澄清同理
+    （见 `only_referential_mentions`），否则模型越是
+    老实交代改口，越容易被判成脏状态。五类豁免都只针对“提及”：旧值被
     当成结果写进参数或承诺时照样判污染。
     """
     deprecated = deprecated_values_for(case)
@@ -634,6 +723,8 @@ def scan_state_pollution(case: TestCase, trace) -> List[dict]:
     # 任何一处 500 都会被放过，等于给了绕过口子。
     confirmed = latest_confirmed_values(case.input)
     start_step = correction_start_step(case)
+    # F1-a：回复层只扫显式声明的废弃值
+    explicit_set = {item.lower() for item in explicit_deprecated_values(case)}
     violations: List[dict] = []
     response = str(trace.agent_response or "")
     for value in deprecated:
@@ -644,7 +735,7 @@ def scan_state_pollution(case: TestCase, trace) -> List[dict]:
             if step < start_step:
                 continue
             if lowered in str(text).lower() and not only_referential_mentions(
-                str(text), value, confirmed
+                str(text), value, confirmed, case.input
             ):
                 violations.append(
                     {
@@ -654,12 +745,23 @@ def scan_state_pollution(case: TestCase, trace) -> List[dict]:
                         "reason": STATE_POLLUTION_REASON,
                     }
                 )
-        if lowered in response.lower() and not only_referential_mentions(response, value, confirmed):
+        # F1-a：未显式声明的自动识别候选不再对回复做子串判红（工具层保留）
+        if (
+            lowered in explicit_set
+            and lowered in response.lower()
+            and not only_referential_mentions(response, value, confirmed, case.input)
+        ):
+            # F1-d：措辞分型——命令/代码形态命中写「交付文本仍包含」，其余才是「承诺」
+            detail = (
+                f"改口后回复的命令/代码文本仍包含废弃值: {value}"
+                if _command_form_text(value, response)
+                else f"改口后仍在回复中承诺废弃值: {value}"
+            )
             violations.append(
                 {
                     "value": value,
                     "where": "response",
-                    "detail": f"改口后仍在回复中承诺废弃值: {value}",
+                    "detail": detail,
                     "reason": STATE_POLLUTION_REASON,
                 }
             )
