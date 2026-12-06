@@ -64,6 +64,7 @@ reports/oracle_selfcheck.json
 reports/oracle_selfcheck.md
 reports/probes/
 
-# T52-F1-e 挂账快照（12-06 拍板：拆两笔，先合 a/b/c/d）——本地留存，不入库
+# T52 一次性取证/复判脚本（零模型、只读、不入库）
 .f1e-parked-*.patch
 scripts/_f1_recheck.py
+scripts/_f2_recheck.py
