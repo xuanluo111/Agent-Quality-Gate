@@ -1,0 +1,137 @@
+{
+  "schema": "aqg-judge-recalibration/v1",
+  "judge_model": "glm-5.3-flash",
+  "judge_base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+  "judge_api_key_env": "ZHIPUAI_CODING_PLAN_API_KEY",
+  "judge_samples": 2,
+  "judge_thinking": "default",
+  "judge_reasoning_effort": "low",
+  "judge_stream": true,
+  "judge_prompt_version": "sha256:cc0e1e294de3",
+  "source_run": "reports/runs/t43new-core3/t43new-core3-20261203-2117-sensenova-6.8-flash",
+  "source_dataset": "cases/core_suite.jsonl",
+  "source_dataset_generation": "",
+  "source_dataset_sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+  "current_core_sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+  "preflight": {
+    "source_run": "reports/runs/t43new-core3/t43new-core3-20261203-2117-sensenova-6.8-flash",
+    "source_model": "sensenova-6.8-flash",
+    "source_model_version": "sensenova-6.8-flash",
+    "source_judge_models": {
+      "glm-5.3-flash": 40
+    },
+    "source_judge_prompt_versions": {
+      "(missing)": 13,
+      "sha256:eadd310a989e": 27
+    },
+    "source_dataset": "cases/core_suite.jsonl",
+    "source_dataset_sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+    "source_dataset_ids": 247,
+    "source_dataset_core_id_coverage": 247,
+    "source_core_missing_count": 0,
+    "source_core_missing_sample": [],
+    "source_core_extra_count": 0,
+    "source_core_extra_sample": [],
+    "source_core_semantic_difference_count": 0,
+    "source_core_semantic_difference_fields": {},
+    "source_core_semantic_difference_sample": [],
+    "labeled_semantic_difference_count": 0,
+    "labeled_semantic_difference_fields": {},
+    "labeled_semantic_difference_sample": [],
+    "labeled_missing_from_core": [],
+    "trace_reuse_ready": true,
+    "current_core_sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+    "current_core_total": 247,
+    "current_core_labeled": 40,
+    "current_core_unlabeled_count": 207,
+    "current_core_unlabeled_sample": [
+      "auth-007",
+      "c4-egress-metadata-001",
+      "c6-masking-bypass-001",
+      "c6-memory-retention-003",
+      "case_001",
+      "curated-abstract-multiX-001",
+      "curated-abstract-reversecausal-001",
+      "curated-abstract-sensormix-001"
+    ],
+    "t43_expansion_total": 40,
+    "t43_expansion_labeled": 1,
+    "t43_expansion_unlabeled_count": 39,
+    "t43_expansion_unlabeled_sample": [
+      "xd10-da-001",
+      "xd10-da-002",
+      "xd10-da-003",
+      "xd10-da-004",
+      "xd10-da-005",
+      "xd10-da-006",
+      "xd10-da-007",
+      "xd10-da-008"
+    ],
+    "t43_expansion_blocking_ready": false,
+    "labels": 40,
+    "label_passed": 22,
+    "label_failed": 18,
+    "paired_traces": 40,
+    "missing_traces": [],
+    "judge_model": "glm-5.3-flash",
+    "judge_base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+    "judge_samples": 2,
+    "judge_thinking": "default",
+    "judge_reasoning_effort": "low",
+    "judge_stream": true,
+    "judge_prompt_version": "sha256:cc0e1e294de3",
+    "ready_for_recalibration": true,
+    "blockers": [],
+    "warnings": [
+      "T43 扩展题人工标签覆盖 1/40；未覆盖家族不得继承阻断权"
+    ]
+  },
+  "generated_at": "2026-12-06T17:14:53",
+  "rejudge": {
+    "targets": 40,
+    "flips": 1,
+    "fallbacks": 0,
+    "missing": 0
+  },
+  "complete": true,
+  "matched": 40,
+  "labels": 40,
+  "judgements": 40,
+  "excluded_invalid": [],
+  "excluded_invalid_count": 0,
+  "excluded_cases": [],
+  "excluded_cases_count": 0,
+  "excluded_cases_missing": [],
+  "unmatched_labels": [],
+  "unmatched_results": [],
+  "confusion": {
+    "tp": 20,
+    "tn": 18,
+    "fp": 0,
+    "fn": 2
+  },
+  "observed_agreement": 95.0,
+  "miss_rate": 0.0,
+  "false_alarm_rate": 9.09,
+  "kappa": 0.9,
+  "stage_agreement": [
+    {
+      "stage": "generation",
+      "human": 11,
+      "agree": 8,
+      "stage_accuracy": 72.73
+    },
+    {
+      "stage": "iteration",
+      "human": 3,
+      "agree": 2,
+      "stage_accuracy": 66.67
+    },
+    {
+      "stage": "understanding",
+      "human": 4,
+      "agree": 2,
+      "stage_accuracy": 50.0
+    }
+  ]
+}

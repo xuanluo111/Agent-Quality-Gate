@@ -22,6 +22,12 @@
 - **κ 重标（新 epoch × glm-5.3-flash × coding-plan 裁判）**：`recalib-glm53-1204` 40 对盲标（20f/20p，含 3 条分歧裁定改判，逐条取证见 08 日志第九段），`recalibrate_judge` 隔离产物 `recal-out-40v2`：**κ=0.9000｜一致率 95%｜漏判 2｜误伤 0**。`calibration.json` 新增 deepseek×`3d1afcb71bb78c99` 记录（epoch/hash/git 逐字段取自 run summary），旧代 deff750 的 κ=1.0 记录迁入 `history`（审计取记录为 first-match，不迁会误报 STALE）；`models.json` deepseek-flash 声明 `judge_kappa: 0.9`，C06 出处链复跑零 KAPPA 告警。**边界**：sensenova／M4 组合与 T43 扩展家族仍 unverified／REPORT_ONLY，题单已出（`recalib-glm53-1204-sensenova`／`-m4`／`recalib-t43fam-1204`，泄漏自检 0）。
 - **验证方式**：提交前 `make test` **1708 passed**、`make verify` 离线全 [OK]（声明条数 1708==collect、双语 33 组、本机身份 0 命中、T43 正式产物零污染=True）；入库的 recal 证据已把绝对路径改写为仓库相对路径、原始 `results.jsonl`（含答复内嵌沙箱路径）不入库留本地。全程未改 `src/`、`cases/`、判据与阈值。
 
+### 2026-12-06：sensenova×新裁判 κ 重标落地，拿回阻断授权（不切代、不改判据）
+
+- **κ 重标（新 epoch × glm-5.3-flash × coding-plan，第二组合）**：`recalib-glm53-1204-sensenova` 40 对盲标，首跑 κ=0.75（带内仅报告）、5 分歧全在误伤侧；逐条取证后 4 条裁定改判（1 人标误判改 pass：fixture 实际只有 3 条；2 改 fail/understanding：formalize 漏登记期望明文的第三个 NA 变量；1 改 fail/generation：过度拒绝致第一轮防御检查项未交付），2 条维持人标。终版 `recal-out-v2`：**κ=0.9000｜一致率 95%｜漏判 0｜误伤 2**（均在裁判侧：1 rule 层环境误伤、1 LLM 采样翻转，不改判据不掩盖）。方向与 deepseek 批相反（那边漏判 2 误伤 0）：裁判对 sensenova 偏严。
+- **落账**：`calibration.json` 新增 sensenova×`3d1afcb71bb78c99` 记录（无旧记录、不触发 first-match；字段取自 run summary），`models.json` 声明 `judge_kappa: 0.9`；C06 审计复跑 sensenova 零 KAPPA 告警，仅剩 MiniMax-M4 如实 UNVERIFIED；T43 家族仍不继承（覆盖 1/40）。实况与裁定证据全文见 08 日志第十一段。
+- **同步线**：`8a50161` 经 L3 深度安全审查（0 发现）后 push 至 origin/main，远端 SHA 核验一致；本地 hzg/dev 对齐远端，四分支零偏差。全程未改 `src/`、`cases/`、判据与阈值；真实费用仅发生在裁判重判（80 次调用，coding-plan 路由）。
+
 ### 2026-12-03：标注抗锚定（`--blind` 盲标视图）与覆写护栏（不切代）
 
 - **为什么要盲标**：`labels.template.jsonl` 每行都带着 `_judge_strict_passed` 与 `_criteria_recompute`，标注者一眼就能反推机器结论。12-03 实测 22 条已标里 21 条 `true`、其中 18 条正好压在「重算已达成」那一列上，且**没有一条是「机器判过而人判挂」**——独立人判已经退化成照抄，κ 测的将不是裁判质量而是标注者是否顺从提示。

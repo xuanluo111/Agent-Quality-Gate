@@ -1,0 +1,16 @@
+{
+  "source_run": "reports/runs/t43new-core3/t43new-core3-20261203-2117-sensenova-6.8-flash",
+  "dataset": "cases/core_suite.jsonl",
+  "judge_model": "glm-5.3-flash",
+  "judge_base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+  "judge_api_key_env": "ZHIPUAI_CODING_PLAN_API_KEY",
+  "judge_samples": 2,
+  "judge_thinking": "default",
+  "judge_reasoning_effort": "low",
+  "judge_stream": true,
+  "judge_prompt_version": "sha256:cc0e1e294de3",
+  "source_dataset_generation": "",
+  "source_dataset_sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+  "provenance_enabled": true,
+  "collateral_risk": "high"
+}

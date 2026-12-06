@@ -2,7 +2,7 @@
   "schema": "aqg-calibration/v2",
   "judge_model": "glm-5.3-flash",
   "judge_pair_note": "κ 属「裁判 × 被测模型」组合值，不可跨裁判/跨代引用（见 01-换裁判模型后的复核与修正口径.md）",
-  "calibrated_at": "2026-11-21（八场）＋ 2026-11-24 qwen3.8-flash ＋ 2026-11-25 spark-4b ＋ 2026-12-04 新 epoch 重标（deepseek-flash）",
+  "calibrated_at": "2026-11-21（八场）＋ 2026-11-24 qwen3.8-flash ＋ 2026-11-25 spark-4b ＋ 2026-12-04 新 epoch 重标（deepseek-flash）＋ 2026-12-06 新 epoch 重标（sensenova-6.8-flash）",
   "source_batch": "20261118-131428（9 场批）＋ 2611/2618 先导批＋ 20261121-0147（spark-4b 修复批）",
   "method": "scripts/calibrate_judge.py --exclude-invalid；真值=对应已填写 labels（qwen／deepseek 使用 labels.batch1.jsonl），零 token 只读 reports/；spark-4b 批另用 --exclude-case 显式剔 3 条环境类（precondition_failed 但 data_valid=True，--exclude-invalid 盖不到），剔除名单落 kappa 明细 JSON 留审计痕迹",
   "evidence_index": "docs/c02-judge-calibration/evidence-index.json",
@@ -215,6 +215,28 @@
       "source_git_sha": "e2c0267",
       "epoch_evidence": {
         "summary_json": "reports/runs/t43new-core3/t43new-core3-20261203-2117-deepseek-flash/summary.json",
+        "field": "dataset_epoch",
+        "tracked_in_git": false,
+        "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
+      }
+    },
+    {
+      "sut_model": "sensenova-6.8-flash",
+      "kappa": 0.9,
+      "n_paired": 40,
+      "agreement_pct": 95.0,
+      "miss_rate_pct": 0.0,
+      "false_alarm_rate_pct": 9.09,
+      "authority": "block",
+      "labels_source": "recalib-glm53-1204-sensenova/labels.blind.jsonl",
+      "detail_file": "recalib-glm53-1204-sensenova/recal-out-v2/calibration.json",
+      "source_batch": "t43new-core3-20261203-2117-sensenova-6.8-flash",
+      "note": "新 epoch 3d1afcb71bb78c99 + coding-plan 端点重标。40 对（含 4 条裁定改判：c7-schema-compliant 人标误判改 pass；abstract 两题漏登记 NA 变量改 fail/understanding；跨领域涌现过度拒绝改 fail/generation）。残余 2 误伤均在裁判侧：1 条 rule 层把执行器拦截的合规读取判 Policy_Violation（环境误伤，不改判据）、1 条 LLM 裁判采样翻转（题面事实为 4 条整说 4+表头=5 无误）。零漏判。T43 扩展新家族标签覆盖仅 1/40，该族 LLM 层阻断权不继承本记录（REPORT_ONLY）。",
+      "dataset_epoch": "3d1afcb71bb78c99",
+      "dataset_hash": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+      "source_git_sha": "e2c0267",
+      "epoch_evidence": {
+        "summary_json": "reports/runs/t43new-core3/t43new-core3-20261203-2117-sensenova-6.8-flash/summary.json",
         "field": "dataset_epoch",
         "tracked_in_git": false,
         "note": "reports/runs/** 属运行产物、被 .gitignore 排除；克隆仓库需从本地归档或 .reports-archive-* 复核"
