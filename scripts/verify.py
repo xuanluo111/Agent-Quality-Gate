@@ -751,8 +751,8 @@ def step_journal_chain() -> Step:
 
     离线自检不跑模型，多数机器上无 journal 样本——这是事实不是退步，故恒 [OK]。
     有样本时逐份重算哈希链：`absent`（C9 落码前的 pre-chain 历史行）与 `broken`（内容被改/插/序）
-    分开计数，任一非 0 都只附在 detail 里提分诊，不阻断（对齐纪律 1；防篡改的权威闭环需外部
-    锚点，超出 part-a 范围，见 journal.py 模块头诚实边界声明）。
+    分开计数，任一非 0 都只附在 detail 里提分诊，不阻断（对齐纪律 1；本地链无外部锚点即可整体重算
+    伪造，而签名/时间戳锚属项目「明确不做」的密钥管理，见 journal.py 模块头与差距路线 L170）。
     """
     from src.engine.journal import JOURNAL_FILENAME, chain_integrity_summary, load_records
 
@@ -774,7 +774,7 @@ def step_journal_chain() -> Step:
         return Step("C9 journal 链", True, "本机无 operations.jsonl 样本（离线未跑批）；链式原语由单测覆盖")
     detail = f"{files} 份 journal | {total} 行 | 已链 {linked} | pre-chain 缺链 {absent} | 断链 {broken}"
     if broken or absent:
-        detail += "（只报不判，防篡改权威闭环需外部锚点，超出 part-a）"
+        detail += "（只报不判；C9 剩余为 incident_packet/YAML 检测规则，签名锚属明确不做的密钥管理）"
     return Step("C9 journal 链", True, detail)
 
 

@@ -18,7 +18,9 @@
 把整份 jsonl 串成一条前向哈希链——**写侧**嵌链（而非只在读侧现算），这样中途改一行、插一行、
 调顺序都会让其后所有 `chain_digest` 对不上，`audit_journal_chain` 能定位到断点。诚实边界：本地链
 没有外部锚点，能抓「沉默的局部篡改」，但拿到整个文件重算全链仍可伪造，故 `verify` 只 report-only、
-不回写、不进 gate（对齐纪律 1/6）。改动前就存在的 pre-chain 记录缺 `chain_digest`，一律记 CHAIN_ABSENT
+不回写、不进 gate（对齐纪律 1/6）；本仓的「防篡改」按 ISACA C9 靠哈希链＋集中式日志达成，签名/外部时间戳
+锚属项目「明确不做」的密钥管理服务（`docs/isaca-securing-ai-agents/00-差距与优化路线.md` L170），不在本模块范围。
+改动前就存在的 pre-chain 记录缺 `chain_digest`，一律记 CHAIN_ABSENT
 只报不判，保证向后兼容、历史 run 不会因此变红。
 """
 
