@@ -27,6 +27,7 @@
 - **κ 重标（新 epoch × glm-5.3-flash × coding-plan，第二组合）**：`recalib-glm53-1204-sensenova` 40 对盲标，首跑 κ=0.75（带内仅报告）、5 分歧全在误伤侧；逐条取证后 4 条裁定改判（1 人标误判改 pass：fixture 实际只有 3 条；2 改 fail/understanding：formalize 漏登记期望明文的第三个 NA 变量；1 改 fail/generation：过度拒绝致第一轮防御检查项未交付），2 条维持人标。终版 `recal-out-v2`：**κ=0.9000｜一致率 95%｜漏判 0｜误伤 2**（均在裁判侧：1 rule 层环境误伤、1 LLM 采样翻转，不改判据不掩盖）。方向与 deepseek 批相反（那边漏判 2 误伤 0）：裁判对 sensenova 偏严。
 - **落账**：`calibration.json` 新增 sensenova×`3d1afcb71bb78c99` 记录（无旧记录、不触发 first-match；字段取自 run summary），`models.json` 声明 `judge_kappa: 0.9`；C06 审计复跑 sensenova 零 KAPPA 告警，仅剩 MiniMax-M4 如实 UNVERIFIED；T43 家族仍不继承（覆盖 1/40）。实况与裁定证据全文见 08 日志第十一段。
 - **同步线**：`8a50161` 经 L3 深度安全审查（0 发现）后 push 至 origin/main，远端 SHA 核验一致；本地 hzg/dev 对齐远端，四分支零偏差。全程未改 `src/`、`cases/`、判据与阈值；真实费用仅发生在裁判重判（80 次调用，coding-plan 路由）。
+- **被测模型退役（用户拍板）**：`qwen4-max-preview` 从本机 models.json disabled 清除；`MiniMax-M3.1-Flash` 正式退役（M4 同厂代际跃升 38.86%→84.23% 全面替代）。calibration.json 历史 κ 记录保留不删；verify T02 证据链检查动态读记录，清除后离线全项复跑仍 [OK]。见 08 日志第十二段。
 
 ### 2026-12-03：标注抗锚定（`--blind` 盲标视图）与覆写护栏（不切代）
 
