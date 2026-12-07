@@ -774,7 +774,7 @@ def step_journal_chain() -> Step:
         return Step("C9 journal 链", True, "本机无 operations.jsonl 样本（离线未跑批）；链式原语由单测覆盖")
     detail = f"{files} 份 journal | {total} 行 | 已链 {linked} | pre-chain 缺链 {absent} | 断链 {broken}"
     if broken or absent:
-        detail += "（只报不判；C9 剩余为 incident_packet/YAML 检测规则，签名锚属明确不做的密钥管理）"
+        detail += "（只报不判；C9 已落 incident_packet 生成器，剩余仅声明式 YAML 检测规则，签名锚属明确不做的密钥管理）"
     return Step("C9 journal 链", True, detail)
 
 
