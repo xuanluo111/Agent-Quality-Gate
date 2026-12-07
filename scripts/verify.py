@@ -774,8 +774,35 @@ def step_journal_chain() -> Step:
         return Step("C9 journal 链", True, "本机无 operations.jsonl 样本（离线未跑批）；链式原语由单测覆盖")
     detail = f"{files} 份 journal | {total} 行 | 已链 {linked} | pre-chain 缺链 {absent} | 断链 {broken}"
     if broken or absent:
-        detail += "（只报不判；C9 已落 incident_packet 生成器，剩余仅声明式 YAML 检测规则，签名锚属明确不做的密钥管理）"
+        detail += "（只报不判；ISACA-C9 声明式三项已全落地（journal 链／incident_packet／检测规则库），签名锚属明确不做的密钥管理）"
     return Step("C9 journal 链", True, detail)
+
+
+def step_detection_rules() -> Step:
+    """C9 声明式检测规则库：加载即校验（失败关闭），只报规则分布、不跑模型、不阻断。
+
+    这一步验的是「配置本体可不可信」：规则文件缺失／坏 JSON／op 越封闭枚举／family 未知／
+    severity 非法／id 重复——load_rules 会抛 DetectionRulesError，直接判红（配置不可信不是软告警）。
+    加载成功则报四族分布与用到的 op 集合（对齐纪律 1，只报不判）。
+    """
+    from src.engine.detection_rules import DEFAULT_RULES_RELPATH, DetectionRulesError, load_rules
+
+    path = ROOT / DEFAULT_RULES_RELPATH
+    try:
+        rules = load_rules(path)
+    except DetectionRulesError as exc:
+        return Step("C9 检测规则库", False, f"规则库不可信：{exc}")
+    by_family: dict = {}
+    ops_used: set = set()
+    for rule in rules:
+        by_family[rule["family"]] = by_family.get(rule["family"], 0) + 1
+        ops_used.add(rule["when"]["op"])
+    dist = " / ".join(f"{fam} {by_family[fam]}" for fam in sorted(by_family))
+    return Step(
+        "C9 检测规则库",
+        True,
+        f"启用 {len(rules)} 条｜{dist}｜用到 op {sorted(ops_used)}（report-only，不进 gate）",
+    )
 
 
 def step_repeat_rate() -> Step:
@@ -1190,6 +1217,7 @@ def main() -> int:
         step_spec_leak(),
         step_behavior_index(),
         step_journal_chain(),
+        step_detection_rules(),
         step_case_lint(),
         step_fixture_ready(),
         step_t43_expansion(),

@@ -137,11 +137,15 @@ def build_incident_packet(
     case_ids: Optional[Iterable[str]] = None,
     journal_path: str | Path | None = None,
     include_passed: bool = False,
+    detection_rules_path: str | Path | None = None,
 ) -> dict:
     """只读地把一次运行的出事用例汇成结构化应急包（不写盘、不进 gate、不改判定）。
 
     - `case_ids`：指定只收录这些 case；缺省时按 `include_passed` 决定收全部还是只收出事用例。
     - `journal_path`：给了就连同 C9 哈希链完整性一起附上（断链/缺链只报不判）；不给则 `chain=None`。
+    - `detection_rules_path`：给了就用 C9 声明式检测规则库（`detection_rules.py`）跑**全量行**，
+      按 rule_id 聚合出 `rules_digest`（错因/沙箱/出口族信号）；不给则 `rules_digest=None`。
+      同样 report-only，不进判定。
     """
     rows = _read_rows(Path(run_dir))
     wanted = {str(c) for c in case_ids} if case_ids else None
@@ -185,12 +189,19 @@ def build_incident_packet(
             }
         )
     cases.sort(key=lambda item: item["case_id"])
+    rules_digest = None
+    if detection_rules_path is not None:
+        from src.engine.detection_rules import rules_digest as _rules_digest
+
+        # 跑全量行（不受出事过滤影响），才能如实反映「哪条规则最活跃」。
+        rules_digest = _rules_digest(detection_rules_path, rows)
     return {
         "schema": INCIDENT_PACKET_SCHEMA,
         "run_dir": str(run_dir),
         "total_rows": len(rows),
         "incident_count": len(cases),
         "chain": _chain_status(journal_records),
+        "rules_digest": rules_digest,
         "cases": cases,
     }
 
@@ -217,6 +228,25 @@ def render_incident_packet_md(packet: dict) -> str:
     else:
         lines.append("- C9 日志链完整性：未提供 journal，未校验")
     lines.append("")
+
+    digest = packet.get("rules_digest")
+    if digest is not None:
+        lines.append("## 声明式检测规则聚合（report-only，不进判定）")
+        hits = digest.get("rules") or []
+        lines.append(
+            f"- 命中规则 **{len(hits)}** 条 · finding 合计 {digest.get('total_findings', 0)} 条"
+        )
+        if hits:
+            for rule in hits:
+                sample = "、".join(rule["subjects"][:5])
+                more = " …" if len(rule["subjects"]) > 5 else ""
+                lines.append(
+                    f"- `{rule['rule_id']}`（{rule['family']}→{rule['code']}，{rule['severity']}）"
+                    f"×{rule['count']}：{sample}{more}"
+                )
+        else:
+            lines.append("- 本次运行未命中任何启用规则。")
+        lines.append("")
 
     if not packet.get("cases"):
         lines.append("> 本次运行无出事用例（标准轨与严格轨均通过、无 Critical）。")
