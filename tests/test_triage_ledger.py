@@ -130,6 +130,33 @@ def test_render_reports_consistent_totals():
     assert "k14 重叠列合计 1" in md
 
 
+def _fake_clusters(n: int) -> list:
+    from collections import Counter
+    return [
+        {
+            "owner": f"o{i}", "category": f"c{i}", "judge_layer": "rule", "n": 1,
+            "regressed": 0, "k14_overlap": 0, "occurrences": 1,
+            "models": Counter({"m1": 1}), "samples": [{"key": f"k{i}", "last_seen_run": "r"}],
+        }
+        for i in range(n)
+    ]
+
+
+def test_header_cluster_count_follows_table_when_under_six():
+    """簇数少于 6 时表头不得照写「前 6 簇」，否则与自己的表格自相矛盾。"""
+    md = tl.render_markdown(LEDGER, _fake_clusters(5), [], set())
+    assert "前 5 簇覆盖 5/5（100%）" in md
+    assert "前 6 簇" not in md
+    rows = [ln for ln in md.splitlines() if ln.startswith("| ") and ln.split("|")[1].strip().isdigit()]
+    assert len(rows) == 5
+
+
+def test_header_cluster_count_caps_at_six():
+    """多于 6 簇时只声称前 6 簇，覆盖数取前 6 簇之和。"""
+    md = tl.render_markdown(LEDGER, _fake_clusters(8), [], set())
+    assert "前 6 簇覆盖 6/8（75%）" in md
+
+
 def test_main_writes_file_and_is_read_only(tmp_path):
     src = tmp_path / "ledger.json"
     src.write_text(__import__("json").dumps(LEDGER, ensure_ascii=False), encoding="utf-8")

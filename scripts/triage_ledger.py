@@ -101,7 +101,9 @@ def render_markdown(ledger: dict, clusters: list, k14: list, k14_keys: set) -> s
     """渲染决策表：头部口径声明 + 簇级拍板表 + K14 单独块（未并入簇的部分）。"""
     epoch = str(ledger.get("dataset_epoch") or "")
     total_crit = sum(c["n"] for c in clusters)
-    covered = sum(c["n"] for c in clusters[:6]) if len(clusters) >= 6 else total_crit
+    # 簇数少于 6 时不能照写「前 6 簇」，否则表头与本表自相矛盾（签字闭环后簇数会减少）
+    shown = min(6, len(clusters))
+    covered = sum(c["n"] for c in clusters[:shown])
     pct = f"{covered / total_crit * 100:.0f}%" if total_crit else "n/a"
     overlap_total = sum(c["k14_overlap"] for c in clusters)
     lines = [
@@ -110,7 +112,7 @@ def render_markdown(ledger: dict, clusters: list, k14: list, k14_keys: set) -> s
         "> 生成口径：`scripts/triage_ledger.py` 只读聚合，台账现态零改动。",
         f"> 当前代际 `{epoch}`；待签 Critical **{total_crit}** 条，K14 报警 **{len(k14)}** 条，"
         f"两者重叠 **{overlap_total}** 条（处置一次即两处闭环）。",
-        f"> 前 6 簇覆盖 {covered}/{total_crit}（{pct}），拍板建议在**簇级**做，签字仍按条目落台账。",
+        f"> 前 {shown} 簇覆盖 {covered}/{total_crit}（{pct}），拍板建议在**簇级**做，签字仍按条目落台账。",
         "",
         "## 一、待签 Critical：按 (owner × category × 判定层) 聚类",
         "",
