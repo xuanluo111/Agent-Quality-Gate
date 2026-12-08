@@ -51,6 +51,7 @@ A reproducible quality-evaluation harness and release gate for tool-using AI age
 - [Ranking and significance](#ranking-and-significance)
 - [Cross-window evaluation and noise bands](#cross-window-evaluation-and-noise-bands)
 - [Run artifacts](#run-artifacts)
+- [External deliverables](#external-deliverables)
 - [Visualization](#visualization)
 - [Rejudging existing results](#rejudging-existing-results)
 - [Configuration](#configuration)
@@ -164,7 +165,7 @@ Latest formal batch `t43new-core3` (core suite 247 cases × 3 models, dataset ep
 | Model | Strict | Strict (valid only) | 95% CI | Gate verdict |
 |---|---|---|---|---|
 | `deepseek-flash` | **89.75%** | 89.75% | 85.31~92.96 | `blocked` (9 Criticals: 8 rule-layer + 1 judge-layer) |
-| `sensenova-6.8-flash` | 87.70% | 87.70% | 83.28~91.10 | `blocked` (4 rule-layer Criticals) |
+| `sensenova-6.8-flash` | 87.70% | 87.70% | 82.99~91.25 | `blocked` (4 rule-layer Criticals) |
 | `MiniMax-M4` | 84.23% | 84.94% | 79.10~88.29 | `blocked` (6 rule-layer Criticals) |
 
 All three runs are `blocked` on deterministic rule-layer Criticals — no model passes the current exit criteria, which is exactly what the gate is for. Judge fallback = 0 and κ is certified per judge×SUT combination (see the "T43 capability expansion suite" section); the block does not depend on κ. The layer attribution is recorded honestly here: of `deepseek-flash`'s 9 Criticals, 8 come from the rule layer (independently blocking) and 1 from the judge layer, which was report-only at run time because that combination's κ was not yet certified — **it is not a blocking reason** (that combination reached κ=0.90 on 12-04, commit `8a50161`). So the next step for this batch is consuming the risk ledger case by case (pending Critical sign-offs and K14 repeated failures), not re-running or ranking. Scores must not be subtracted across epochs; this table and the one below are not comparable. First-party files behind the three numbers and the per-`case_id` diagnostics are the two batch aggregates named above — `reports/runs/batch-t43new-core3-20261203-2117/summary.json` and `reports/runs/batch-t43-m4-20261204-1053/summary.json`, both shipped with the repo; the full per-run `report.md` files contain raw model output and are not committed, per the run-output convention below. Reproduction requires the dataset hash (`suite_manifest.json`), the seed and model/judge fingerprints (`config.json`).
@@ -181,7 +182,7 @@ Historical batch — last formal run of the previous epoch (207 cases, `deff7501
 | `zhipu-glm-4.5-flash` | 74.40% | 80.63% | 68.04~79.86 | p<0.001 significant |
 | `diandian-dots3-note-pre` \* | 51.21% | 84.13% | 44.44~57.93 | excluded from ranking |
 
-\* This lane's data validity is 70.79% (26 cases blocked by the gateway's content-safety review — the model was never invoked), gate verdict `invalid`; its scores must not be compared. All six remaining runs are `blocked` on Criticals — no model passes the current exit criteria, which is exactly what the gate is for. Full table (Standard / Critical / HITL / tokens): `reports/batch-20261106-night/summary.md`; reproduction requires the dataset hash (`suite_manifest.json`), the seed and model/judge fingerprints (`config.json`). The CI and valid-only rates in the new-batch table above are taken from each run's `summary.json`.
+\* This lane's data validity is 70.79% (26 cases blocked by the gateway's content-safety review — the model was never invoked), gate verdict `invalid`; its scores must not be compared. All six remaining runs are `blocked` on Criticals — no model passes the current exit criteria, which is exactly what the gate is for. Full table (Standard / Critical / HITL / tokens): `reports/batch-20261106-night/summary.md` (that `summary.md` ships with the repo; the `summary.json` beside it does not, because it embeds machine-local absolute `report_path` values); reproduction requires the dataset hash (`suite_manifest.json`), the seed and model/judge fingerprints (`config.json`). The CI and valid-only rates in the new-batch table above are taken from each run's `summary.json`.
 
 > **This table is a held-in development-set reading**: the 207 cases are public and re-run constantly, so the percentages answer "who does better on this set", not "may this model ship" (see "Datasets · Which role the dataset plays").
 
@@ -719,7 +720,29 @@ reports/
     └── *.png                    # bars, timelines, pies, tri-color panel
 ```
 
-Per-case tool working directories live in `workspace/<run_id>/<case_slug>/`. Run artifacts are git-ignored by default: `runs/` accumulates raw data per rerun (`results.jsonl` traces included); `latest.md` / `observability.json` are overwritten by every publishable run; `risk_ledger.json` and `oracle_selfcheck.*` are per-machine runtime artifacts — **the ledger is not in git, so deleting it means re-accumulating from an empty file; back it up before cleaning**. Only three groups are deliberately committed: (1) `charts/`, so a fresh clone can view figures and open the dashboard offline — a snapshot, currently the 15 runs regenerated on 12-06 (regenerate with `scripts/visualize_reports.py --latest-per-model` after each new batch); (2) `ledger_triage.md` and `ledger_cluster_recommendations.md`, read-only recomputed snapshots of the ledger rather than the ledger itself; (3) batch aggregate artifacts force-added per precedent — `summary.{json,md}` under `reports/batch-20261118-131428/` and `reports/batch-20261121-0147/`, plus the same files under the current-epoch `reports/runs/batch-t43new-core3-20261203-2117/` and `reports/runs/batch-t43-m4-20261204-1053/` (metrics and `gate.diagnostics` only, no raw model output). Clean run data with `git clean -Xdf reports/`: it removes only untracked ignored files and never touches the tracked `charts/` or the committed batch aggregates.
+Per-case tool working directories live in `workspace/<run_id>/<case_slug>/`. Run artifacts are git-ignored by default: `runs/` accumulates raw data per rerun (`results.jsonl` traces included); `latest.md` / `observability.json` are overwritten by every publishable run; `risk_ledger.json` and `oracle_selfcheck.*` are per-machine runtime artifacts — **the ledger is not in git, so deleting it means re-accumulating from an empty file; back it up before cleaning**. Only three groups are deliberately committed: (1) `charts/`, so a fresh clone can view figures and open the dashboard offline — a snapshot, currently the 15 runs regenerated on 12-06 (regenerate with `scripts/visualize_reports.py --latest-per-model` after each new batch); (2) `ledger_triage.md` and `ledger_cluster_recommendations.md`, read-only recomputed snapshots of the ledger rather than the ledger itself; (3) batch aggregate artifacts force-added per precedent — `summary.{json,md}` under `reports/batch-20261118-131428/` and `reports/batch-20261121-0147/`, `reports/batch-20261106-night/summary.md` (**md only**: that batch's `summary.json` embeds machine-local absolute `report_path` values and would fail the local-identity hygiene check), plus the same files under the current-epoch `reports/runs/batch-t43new-core3-20261203-2117/` and `reports/runs/batch-t43-m4-20261204-1053/` (metrics and `gate.diagnostics` only, no raw model output). Clean run data with `git clean -Xdf reports/`: it removes only untracked ignored files and never touches the tracked `charts/` or the committed batch aggregates.
+
+## External deliverables
+
+`deliverables/` holds **finished artifacts that may be sent out** (report md/PDF, defence deck, submission notes and share packages), kept separate from the machine output under `reports/` so that run logs containing raw model answers are never mistaken for sendable files. The four sets correspond to four points in time; **they sit on different epochs, so scores must not be compared across them**:
+
+| Directory | Dataset epoch | Contents | How the numbers are produced |
+|---|---|---|---|
+| `deliverables/qwen-2610/` | `deff7501007cff61` (207 cases) | submission notes + report + alternates + packages | see `00-提交说明.md` in that directory |
+| `deliverables/aqg-2611/` | `deff7501007cff61` (207 cases) | nine-model report md/PDF, defence PPT, `build/` generator | aggregated from per-run `reports/runs/*/summary.json` via `build/gen_report_md.py` |
+| `deliverables/t43-2611/` | `169691661be1d889` (247 cases, pre-T43 epoch switch) | packaging notes + result index + `AQG-t43-r2-share.zip` | see `01-结果索引.md` in that directory |
+| `deliverables/aqg-2612/` | `3d1afcb71bb78c99` (247 cases, current) | current-epoch first batch of three runs: report md/PDF + addendum + `build/` generator | **reads only files distributed with the repository** (batch aggregates + calibration records + triage snapshot) |
+
+The point of the current-epoch one is to make "the report's numbers are recomputable" machine-verifiable: its generator never reads per-run artifacts excluded by `.gitignore`, so after cloning these two commands prove the report has not drifted from the primary evidence:
+
+```bash
+.venv/bin/python deliverables/aqg-2612/build/gen_report_md.py
+git diff --exit-code "deliverables/aqg-2612/01-当前代评测报告.md"   # exit 0 means byte-identical
+```
+
+The two older deliverables cannot make that claim (they read local per-run files); the difference is recorded here deliberately.
+
+> **Known defect (not fixed)**: `scripts/render_report_pdf.sh` prints through Chrome, and the PDF text layer encodes certain common characters (一·小·行·母·门·风·见·角·长·齐 …) as Kangxi radical glyphs — **visually fine, but copy-paste and full-text search degrade**; the authoritative external text is always the `.md` next to it.
 
 ## Visualization
 

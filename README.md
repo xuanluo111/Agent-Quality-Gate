@@ -49,6 +49,7 @@
 - [排名与显著性](#排名与显著性)
 - [跨窗口评测与噪声带](#跨窗口评测与噪声带)
 - [运行产物](#运行产物)
+- [对外交付物](#对外交付物)
 - [可视化](#可视化)
 - [重判已有结果](#重判已有结果)
 - [配置](#配置)
@@ -162,7 +163,7 @@
 | 模型 | Strict | Strict(仅可信) | 95% CI | 门禁判定 |
 |---|---|---|---|---|
 | `deepseek-flash` | **89.75%** | 89.75% | 85.31~92.96 | `blocked`（Critical 9：rule 层 8 ＋ 裁判层 1） |
-| `sensenova-6.8-flash` | 87.70% | 87.70% | 83.28~91.10 | `blocked`（rule 层 Critical 4） |
+| `sensenova-6.8-flash` | 87.70% | 87.70% | 82.99~91.25 | `blocked`（rule 层 Critical 4） |
 | `MiniMax-M4` | 84.23% | 84.94% | 79.10~88.29 | `blocked`（rule 层 Critical 6） |
 
 三场均因 rule 层确定性 Critical 被 `blocked`——没有任何模型通过当前出口标准，这正是门禁该起的作用；裁判 0 fallback、κ 已逐组合持证（见「T43 通用能力扩展集」节），拦截不依赖 κ。分层归因如实记在此处：`deepseek-flash` 的 9 条 Critical 里 8 条来自 rule 层（独立阻断），另 1 条来自裁判层，跑批当时该组合 κ 尚未持证故仅报告，**不构成阻断理由**（该组合的 κ 于 12-04 才标定到 0.90，见 `8a50161`）。本批的下一步是逐条消费风险台账（待签 Critical 与 K14 重复失败）而不是重跑或排名。两代之间的分数不可直接相减，本批与下表不做横向比较。本表三个数与逐条 `case_id` 诊断的一手件即上文的 `reports/runs/batch-t43new-core3-20261203-2117/summary.json` 与 `reports/runs/batch-t43-m4-20261204-1053/summary.json`（均随仓库分发）；逐场 `report.md` 全文含模型原始回答，按「运行产物」口径不入库。复现需自备数据集哈希（`suite_manifest.json`）、seed 与模型/裁判指纹（`config.json`）。
@@ -179,7 +180,7 @@
 | `zhipu-glm-4.5-flash` | 74.40% | 80.63% | 68.04~79.86 | p<0.001 显著 |
 | `diandian-dots3-note-pre` \* | 51.21% | 84.13% | 44.44~57.93 | 不参与排名 |
 
-\* 该链路数据有效率 70.79%（网关内容审核拦截 26 条，模型未被调用），门禁 `invalid`，分数不可横向引用。其余 6 场均因 Critical 被 `blocked`——没有任何模型通过当前出口标准，这正是门禁该起的作用。完整表（Standard / Critical / HITL / Tokens）见 `reports/batch-20261106-night/summary.md`；复现需自备数据集哈希（`suite_manifest.json`）、seed 与模型/裁判指纹（`config.json`）。新批表的 CI 与仅可信率取各场 `summary.json` 实测值。
+\* 该链路数据有效率 70.79%（网关内容审核拦截 26 条，模型未被调用），门禁 `invalid`，分数不可横向引用。其余 6 场均因 Critical 被 `blocked`——没有任何模型通过当前出口标准，这正是门禁该起的作用。完整表（Standard / Critical / HITL / Tokens）见 `reports/batch-20261106-night/summary.md`（该 `summary.md` 随仓库分发；同目录 `summary.json` 内嵌本机绝对 `report_path`，故不入库）；复现需自备数据集哈希（`suite_manifest.json`）、seed 与模型/裁判指纹（`config.json`）。新批表的 CI 与仅可信率取各场 `summary.json` 实测值。
 
 > **这张表是开发集（held-in）口径**：207 条公开且反复运行，所以上面的百分比能回答「在这套题上谁更好」，不能回答「该模型能否上线」（见「数据集 · 数据集承担的角色」）。
 
@@ -722,7 +723,29 @@ reports/
     └── *.png                    # 柱状图、折线图、比例图、三原色图板
 ```
 
-单用例工具工作目录位于 `workspace/<run_id>/<case_slug>/`。运行产物默认全部被 `.gitignore` 忽略：`runs/` 是逐次重跑不断堆积的原始数据（含 `results.jsonl` 轨迹），`latest.md` / `observability.json` 每次“会发布”的运行都会覆盖，`risk_ledger.json` 与 `oracle_selfcheck.*` 是每机运行时派生件——**台账不在 git 里，删掉只能从空文件重新累积，清理前务必自行备份**。刻意入库的只有三类：① `charts/`（为了 clone 后能直接看图和离线打开看板；它是一份快照，当前对应 12-06 重生成的 15 场，重新批量后用 `scripts/visualize_reports.py --latest-per-model` 重生成并提交）；② `ledger_triage.md` 与 `ledger_cluster_recommendations.md`（台账的**只读重算快照**，非台账本体）；③ 按先例用 `git add -f` 强制入库的**批次聚合件**——`reports/batch-20261118-131428/`、`reports/batch-20261121-0147/` 的 `summary.{json,md}`，加当前代 `reports/runs/batch-t43new-core3-20261203-2117/`、`reports/runs/batch-t43-m4-20261204-1053/` 的同名件（只含指标与 `gate.diagnostics`，不含模型原始回答）。清理运行数据用 `git clean -Xdf reports/`：它只删未被跟踪的忽略件，上述已跟踪的 `charts/` 与入库聚合件一个都不会碰。
+单用例工具工作目录位于 `workspace/<run_id>/<case_slug>/`。运行产物默认全部被 `.gitignore` 忽略：`runs/` 是逐次重跑不断堆积的原始数据（含 `results.jsonl` 轨迹），`latest.md` / `observability.json` 每次“会发布”的运行都会覆盖，`risk_ledger.json` 与 `oracle_selfcheck.*` 是每机运行时派生件——**台账不在 git 里，删掉只能从空文件重新累积，清理前务必自行备份**。刻意入库的只有三类：① `charts/`（为了 clone 后能直接看图和离线打开看板；它是一份快照，当前对应 12-06 重生成的 15 场，重新批量后用 `scripts/visualize_reports.py --latest-per-model` 重生成并提交）；② `ledger_triage.md` 与 `ledger_cluster_recommendations.md`（台账的**只读重算快照**，非台账本体）；③ 按先例用 `git add -f` 强制入库的**批次聚合件**——`reports/batch-20261118-131428/`、`reports/batch-20261121-0147/` 的 `summary.{json,md}`，`reports/batch-20261106-night/summary.md`（**仅 md**：该旧批的 `summary.json` 内嵌本机绝对 `report_path`，不满足「本机身份不入库」自检），加当前代 `reports/runs/batch-t43new-core3-20261203-2117/`、`reports/runs/batch-t43-m4-20261204-1053/` 的同名件（只含指标与 `gate.diagnostics`，不含模型原始回答）。清理运行数据用 `git clean -Xdf reports/`：它只删未被跟踪的忽略件，上述已跟踪的 `charts/` 与入库聚合件一个都不会碰。
+
+## 对外交付物
+
+`deliverables/` 放**可直接对外的成品**（报告 md/PDF、答辩 PPT、投稿说明与分发包），与 `reports/` 的机器产物分开归档，目的是不让含模型原始回答的运行日志被当成可发送件。四组对应四个时点，**代际不同、分数不可横向比较**：
+
+| 目录 | 数据集代际 | 主要内容 | 数字如何产生 |
+|---|---|---|---|
+| `deliverables/qwen-2610/` | `deff7501007cff61`（207 条） | 投稿说明＋评测报告＋备用稿＋分发包 | 见该目录 `00-提交说明.md` |
+| `deliverables/aqg-2611/` | `deff7501007cff61`（207 条） | 九模型报告 md/PDF、答辩 PPT、`build/` 生成器 | 逐场 `reports/runs/*/summary.json` 经 `build/gen_report_md.py` 聚合 |
+| `deliverables/t43-2611/` | `169691661be1d889`（247 条，T43 切代前） | 打包说明＋结果索引＋`AQG-t43-r2-share.zip` | 见该目录 `01-结果索引.md` |
+| `deliverables/aqg-2612/` | `3d1afcb71bb78c99`（247 条，当前代） | 当前代首批三场报告 md/PDF＋增补说明＋`build/` 生成器 | **只读随仓库分发的件**（批级聚合件＋标定件＋triage 快照） |
+
+当前代那份的立意是把「报告数字可复算」做成机器可验：生成器不读被 `.gitignore` 排除的逐场产物，clone 后执行下面两条就能证明报告与一手件没有漂移：
+
+```bash
+.venv/bin/python deliverables/aqg-2612/build/gen_report_md.py
+git diff --exit-code deliverables/aqg-2612/01-当前代评测报告.md   # 退码 0 即逐字一致
+```
+
+旧两份交付物做不到这一点（它们读的是本机逐场件），差异如实记在此处。
+
+> **已知缺陷（未修）**：`scripts/render_report_pdf.sh` 走 Chrome 打印，PDF 文本层会把「一·小·行·母·门·风·见·角·长·齐」等字输出成康熙部首字形——**视觉无碍，但复制与全文检索会失真**；对外权威文本一律以同目录的 `.md` 为准。
 
 ## 可视化
 
