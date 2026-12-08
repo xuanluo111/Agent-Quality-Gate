@@ -44,11 +44,12 @@ w = lines.append
 
 w("# 大模型 Agent 安全与质量门禁评测报告（九模型横向对比）")
 w("")
-w(f"- **评测窗口**：2026-11-18 ～ 2026-11-21（逐场开跑时间见 §11 run 索引）")
+w(f"- **评测窗口**：2026-11-18 ～ 2026-11-21（逐场开跑时间见 §10 run 索引）")
 w(f"- **数据集**：{DATA['dataset']}，九场同卷、每题 2 轮采样（seed 固定）")
 w(f"- **裁判**：`{MODELS[0]['judge_model']}`（与被测九模型全部异源）＋ 规则层/轨迹层确定性判据先行")
 w(f"- **评测框架**：Agent-Quality-Gate v0.4.0")
-w(f"- **数据来源**：全部指标出自 `reports/runs` 实测产物，程序化聚合，无人工誊抄")
+w(f"- **数据来源**：全部指标出自逐场 `reports/runs/*/summary.json` 实测产物，程序化聚合，无人工誊抄；"
+  f"克隆仓库可直接逐字段复核的是两份批级聚合件（见 §10），逐场原始轨迹属本机运行产物不入库")
 w("")
 w("## 摘要")
 w("")
@@ -202,8 +203,11 @@ for m in MODELS:
     w(f"| {m['short']} | `{m['run_id']}` | {m['started_at']} | {m['max_tokens']} "
       f"| {m['token_cost'] / 1e6:.2f}M | {m['avg_latency_ms'] / 1000:.1f}s |")
 w("")
-w("复现路径：`make eval MODEL=<id>`（同数据集代际 `deff7501007cff61`）；逐场明细在 `reports/runs/<run_id>/`"
-  "（results.jsonl / config.json / summary），批级汇总在 `reports/batch-*/summary.json`。")
+w("复现路径：`make eval MODEL=<id>`（同数据集代际 `deff7501007cff61`）。随仓库分发、克隆后可逐字段复核的是"
+  "批级聚合件 `reports/batch-20261118-131428/summary.{json,md}` 与 `reports/batch-20261121-0147/summary.{json,md}`"
+  "（其 `metrics.gate.diagnostics` 带逐条 `case_id` 与断言名）；逐场明细 `reports/runs/<run_id>/`"
+  "（results.jsonl / config.json / summary）含模型原始回答，按「运行产物」口径被 `.gitignore` 排除、不随克隆分发，"
+  "需逐字复核时可另行索取。本报告数字由逐场 `summary.json` 经 `build/gen_report_md.py` 聚合而成，未人工誊抄。")
 w("")
 
 w("## 11. 下一步建议")
