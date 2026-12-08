@@ -9,19 +9,24 @@
 
 安全设计（失败关闭优先于一切）：
 - 默认 dry-run：只打印候选与将写字段，台账文件字节不动；
-- 候选集 = 「待签 Critical（unsigned）」∩「模型不在现役名单」；现役模型的
-  任何条目一律不进候选——A 线 19 条（14 open＋5 待判据复核）由人工逐条
-  处置，本工具无权触碰；
-- `--acceptor` 不在 `ACCEPTOR_ALLOWLIST`、`--reason` 为空、现役名单为空、
+- 候选集（默认／批量模式）= 「待签 Critical（unsigned）」∩「模型不在现役名单」；现役模型的
+  任何条目一律不进批量候选——A 线由人工逐条处置，批量豁免无权带走；
+- 定向豁免（`--case-ids-file`）：给了该参数，候选集改为「名单命中的 case_id ∩ 待签
+  unsigned Critical」，**放开现役模型限制**（这是人工簇级签字的正路）。除现役过滤外，
+  其余守卫一律不变：只盖尚未签字的、acceptor 须在名单、reason 须非空、代际锚须在、
+  候选为 0 拒绝；缺文件／空名单失败关闭；dry-run 会打印将被写的全部 key 以核对爆炸半径；
+- `--acceptor` 不在 `ACCEPTOR_ALLOWLIST`、`--reason` 为空、现役名单为空（仅批量模式）、
   `--execute` 时候选为 0，四类情形一律退出码 1 且不写；
 - 写入前先备份台账（同目录 `.bak-` 时间戳），只改候选条目的三个签字字段，
   顶层元数据与其他条目一个字节不动；
 - 已签/无效签（expired、invalid_actor 等）条目跳过不覆盖，跳过数进汇总。
 
 用法：
-    .venv/bin/python scripts/apply_ledger_exemptions.py                 # 预检
+    .venv/bin/python scripts/apply_ledger_exemptions.py                 # 批量预检
     .venv/bin/python scripts/apply_ledger_exemptions.py --execute \
         --acceptor xuanluo111 --reason "模型退役，历史失败事实承认并保留记录"  # 拍板后
+    .venv/bin/python scripts/apply_ledger_exemptions.py --case-ids-file c6.txt \
+        --execute --acceptor xuanluo111 --reason "现役逐条豁免带披露"  # 簇级定向签字
 """
 from __future__ import annotations
 
@@ -82,6 +87,46 @@ def exemption_candidates(
     return out
 
 
+def read_case_ids(path: Path) -> List[str]:
+    """读定向名单：每行一个 case_id，忽略空行与 `#` 注释。
+
+    缺文件、读失败、或解析后为空——一律失败关闭（SystemExit），宁可不写不可错写。
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"[exempt] 定向名单不可读: {path}: {exc}") from exc
+    ids: List[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if s and not s.startswith("#"):
+            ids.append(s)
+    if not ids:
+        raise SystemExit(f"[exempt] 定向名单为空或全为注释，无目标可签: {path}")
+    return ids
+
+
+def targeted_candidates(
+    entries: Dict[str, dict], current_epoch: str, case_ids: List[str]
+) -> "OrderedDict[str, dict]":
+    """定向候选：case_id 命中名单 ∩ 待签 unsigned Critical（放开现役限制）。
+
+    与批量模式的唯一差别是不看现役名单；其余完全同源：`needs_acceptance` 过滤掉
+    非 Critical／非 open／已 resolved，`acceptance_state==unsigned` 过滤掉已签/expired。
+    同一 case_id 若多模型都待签会全量命中——爆炸半径由 dry-run 打印的 key 列表揭示。
+    """
+    want = set(case_ids)
+    out: "OrderedDict[str, dict]" = OrderedDict()
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("case_id") or "") not in want:
+            continue
+        if needs_acceptance(entry) and acceptance_state(entry, current_epoch) == "unsigned":
+            out[_key(entry)] = entry
+    return out
+
+
 def group_by_model(candidates: "OrderedDict[str, dict]") -> List[Tuple[str, int, List[str]]]:
     """按模型汇总 (model, 条数, 样例 case_id≤3)，排序确定性：条数降序→模型名。"""
     by_model: Dict[str, List[str]] = {}
@@ -129,6 +174,10 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--acceptor", default="", help="签字人，须在 ACCEPTOR_ALLOWLIST")
     ap.add_argument("--reason", default="", help="豁免理由，随条目永久落账")
     ap.add_argument("--epoch", default="", help="缺省取台账顶层 dataset_epoch")
+    ap.add_argument(
+        "--case-ids-file", default="",
+        help="定向豁免：仅名单内 case_id（放开现役），每行一个；与默认批量模式互斥",
+    )
     ap.add_argument("--execute", action="store_true", help="真正写入（默认 dry-run）")
     args = ap.parse_args(argv)
 
@@ -142,14 +191,23 @@ def main(argv: List[str] | None = None) -> int:
     if not epoch:
         raise SystemExit("[exempt] 代际锚缺失：台账无 dataset_epoch 且未传 --epoch，失败关闭")
     active = active_models_from(Path(args.models))
-    if not active:
-        raise SystemExit("[exempt] 现役名单为空，候选集会吞掉全部待签条目，失败关闭")
 
-    candidates = exemption_candidates(entries, epoch, active)
-    print(f"[exempt] 代际={epoch}｜现役={len(active)} 个：{'、'.join(active)}")
-    print(f"[exempt] 豁免候选（待签 Critical × 非现役）= {len(candidates)} 条")
-    for model, count, samples in group_by_model(candidates):
-        print(f"  - {model}: {count} 条（样例 {'、'.join(samples)}）")
+    if args.case_ids_file:
+        # 定向模式：放开现役过滤，但现役名单为空不作为拦阻条件（不参与筛选）。
+        case_ids = read_case_ids(Path(args.case_ids_file))
+        candidates = targeted_candidates(entries, epoch, case_ids)
+        print(f"[exempt] 代际={epoch}｜模式=定向豁免（case_id={len(case_ids)} 个，已放开现役限制）")
+        print(f"[exempt] 定向候选（名单命中 × 待签 unsigned Critical）= {len(candidates)} 条")
+        for key in candidates:
+            print(f"  · {key}")
+    else:
+        if not active:
+            raise SystemExit("[exempt] 现役名单为空，候选集会吞掉全部待签条目，失败关闭")
+        candidates = exemption_candidates(entries, epoch, active)
+        print(f"[exempt] 代际={epoch}｜现役={len(active)} 个：{'、'.join(active)}")
+        print(f"[exempt] 豁免候选（待签 Critical × 非现役）= {len(candidates)} 条")
+        for model, count, samples in group_by_model(candidates):
+            print(f"  - {model}: {count} 条（样例 {'、'.join(samples)}）")
 
     if not args.execute:
         print("[exempt] dry-run：未写入。确认无误后加 --execute --acceptor --reason。")

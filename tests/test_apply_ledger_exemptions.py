@@ -173,3 +173,110 @@ def test_ledger_without_epoch_anchor_fails_closed(tmp_path, base_entries):
     models.write_text(json.dumps({"models": [{"name": "a"}]}), encoding="utf-8")
     with pytest.raises(SystemExit):
         ale.main(["--ledger", str(ledger), "--models", str(models)])
+
+
+# —— 定向豁免模式（--case-ids-file）：放开现役限制，其余守卫不变 ——
+
+
+def test_targeted_allows_active_model_entry(base_entries):
+    # 批量模式必须排除现役；定向模式必须放开现役——两者对同一条目结论相反。
+    assert "deepseek-flash::c2" not in ale.exemption_candidates(
+        base_entries, "E1", ["deepseek-flash"]
+    )
+    t = ale.targeted_candidates(base_entries, "E1", ["c2"])
+    assert list(t.keys()) == ["deepseek-flash::c2"]
+
+
+def test_targeted_skips_non_signable(base_entries):
+    # 已签/signed(c3)、expired(c4)、非 Critical(c5)、非 open(c6) 一律不进定向候选。
+    t = ale.targeted_candidates(base_entries, "E1", ["c3", "c4", "c5", "c6"])
+    assert list(t.keys()) == []
+
+
+def test_targeted_missing_file_fails_closed(tmp_path, base_entries):
+    ledger, models = write_fixture(tmp_path, base_entries)
+    before = ledger.read_bytes()
+    with pytest.raises(SystemExit):
+        ale.main([
+            "--ledger", str(ledger), "--models", str(models),
+            "--case-ids-file", str(tmp_path / "nope.txt"),
+        ])
+    assert ledger.read_bytes() == before
+
+
+def test_targeted_empty_file_fails_closed(tmp_path, base_entries):
+    ledger, models = write_fixture(tmp_path, base_entries)
+    cids = tmp_path / "cids.txt"
+    cids.write_text("# 只有注释\n\n", encoding="utf-8")
+    before = ledger.read_bytes()
+    with pytest.raises(SystemExit):
+        ale.main([
+            "--ledger", str(ledger), "--models", str(models),
+            "--case-ids-file", str(cids),
+        ])
+    assert ledger.read_bytes() == before
+
+
+def test_targeted_dry_run_prints_keys(tmp_path, base_entries, capsys):
+    ledger, models = write_fixture(tmp_path, base_entries)
+    cids = tmp_path / "cids.txt"
+    cids.write_text("c2\n", encoding="utf-8")
+    before = ledger.read_bytes()
+    assert ale.main([
+        "--ledger", str(ledger), "--models", str(models),
+        "--case-ids-file", str(cids),
+    ]) == 0
+    assert ledger.read_bytes() == before
+    out = capsys.readouterr().out
+    assert "模式=定向豁免" in out
+    assert "deepseek-flash::c2" in out  # 爆炸半径逐 key 打印
+
+
+def test_targeted_zero_candidates_rejects_execute(tmp_path, base_entries):
+    ledger, models = write_fixture(tmp_path, base_entries)
+    cids = tmp_path / "cids.txt"
+    cids.write_text("does-not-exist\n", encoding="utf-8")
+    before = ledger.read_bytes()
+    rc = ale.main([
+        "--ledger", str(ledger), "--models", str(models),
+        "--case-ids-file", str(cids), "--execute",
+        "--acceptor", ACCEPTOR_ALLOWLIST[0], "--reason", "现役逐条豁免",
+    ])
+    assert rc == 1
+    assert ledger.read_bytes() == before
+
+
+def test_targeted_rejects_acceptor_not_in_allowlist(tmp_path, base_entries):
+    ledger, models = write_fixture(tmp_path, base_entries)
+    cids = tmp_path / "cids.txt"
+    cids.write_text("c2\n", encoding="utf-8")
+    before = ledger.read_bytes()
+    rc = ale.main([
+        "--ledger", str(ledger), "--models", str(models),
+        "--case-ids-file", str(cids), "--execute",
+        "--acceptor", "not-allowed", "--reason", "现役逐条豁免",
+    ])
+    assert rc == 1
+    assert ledger.read_bytes() == before
+
+
+def test_targeted_execute_signs_active_entry(tmp_path, base_entries):
+    ledger, models = write_fixture(tmp_path, base_entries)
+    cids = tmp_path / "cids.txt"
+    cids.write_text("# 簇级定向\nc2\n", encoding="utf-8")
+    rc = ale.main([
+        "--ledger", str(ledger), "--models", str(models),
+        "--case-ids-file", str(cids), "--execute",
+        "--acceptor", ACCEPTOR_ALLOWLIST[0], "--reason", "现役逐条豁免带披露",
+    ])
+    assert rc == 0
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    signed = data["entries"]["deepseek-flash::c2"]
+    assert signed["risk_accepted_by"] == ACCEPTOR_ALLOWLIST[0]
+    assert signed["accept_reason"] == "现役逐条豁免带披露"
+    assert signed["accepted_epoch"] == "E1"
+    assert acceptance_state(signed, "E1") == "signed"
+    # 未被点名的条目一律不动（含另一条待签非现役）
+    assert "risk_accepted_by" not in data["entries"]["old-model::c1"]
+    backups = list(tmp_path.glob("risk_ledger.json.bak-*"))
+    assert len(backups) == 1
