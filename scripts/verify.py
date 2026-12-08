@@ -371,6 +371,10 @@ def step_local_identity_hygiene() -> Step:
     扫描面是**已跟踪文件**（`git grep` 自然跳过 .gitignore 与二进制）：
     本机被忽略的归档（`workspace/`、`.reports-archive-*/`、`.private_backup_*/`）
     不在范围内——那是「外发归档」的风险，见 06 的 T02 卡点④。
+
+    本项依赖 git 元数据：`git archive` / 源码 ZIP 一类的分发包没有 `.git`，此处会
+    按「扫描没跑成」失败关闭（rc=128），**那是无法界定扫描面、不是检出了泄露**；
+    要复核本项请在 git 克隆里跑 `make verify`。
     """
     name = "本机身份不入库"
     user, home = current_identity_env()

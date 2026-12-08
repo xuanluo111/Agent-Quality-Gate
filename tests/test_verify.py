@@ -470,8 +470,25 @@ def test_step_local_identity_hygiene_is_registered_in_offline_layer():
 
 
 def test_the_repo_itself_passes_the_identity_gate():
-    """真仓实测：本机跑要求 0 命中；CI 的通用账户下要求明写跳过。两种都不许红。"""
+    """真仓实测：本机跑要求 0 命中；CI 的通用账户下要求明写跳过。两种都不许红。
+
+    前提是本目录在 git 工作树内：`git archive` 导出的源码包没有 `.git`，`git grep`
+    会以 rc=128 失败，而那一分支已被 `test_..._red_when_git_grep_cannot_run` 刻意钉成红
+    （扫描没跑成不算干净）。此时本断言的对照面不存在，按环境前置 skip，而不是回头放宽产品代码。
+    """
+    import subprocess
+
+    import pytest
+
     import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip(
+            "不在 git 工作树内（源码包/归档形态）：无法界定「已跟踪文件」集合，身份自检不适用"
+        )
 
     step = verify.step_local_identity_hygiene()
 
