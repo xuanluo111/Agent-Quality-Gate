@@ -68,3 +68,11 @@ reports/probes/
 .f1e-parked-*.patch
 scripts/_f1_recheck.py
 scripts/_f2_recheck.py
+
+# 重判（recalibrate_judge）的逐条运行输出：含裁判 reason 原文与模型回复，属本机取证件。
+# 注意同目录的 calibration.json / config.json 是 κ 的出处链、有意随仓库分发，故不按目录整排除
+docs/c02-judge-calibration/*/recal-out*/results.jsonl
+
+# 人工裁定改判前的留底、台账的自动备份：每机派生件，不入库（仅排除，不删本地文件）
+*.pre-1206adjudication.bak.jsonl
+reports/risk_ledger.json.bak-*
