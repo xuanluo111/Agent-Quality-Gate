@@ -740,7 +740,13 @@ The point of the current-epoch one is to make "the report's numbers are recomput
 git diff --exit-code "deliverables/aqg-2612/01-当前代评测报告.md"   # exit 0 means byte-identical
 ```
 
-The two older deliverables cannot make that claim (they read local per-run files); the difference is recorded here deliberately.
+The reproducibility boundary of the four bundles was measured on 2026-12-09 by re-running each generator inside a clean tree exported with `git archive HEAD` (372 tracked files only, no local `reports/`). It falls into three tiers, and they are **not equivalent**:
+
+- `aqg-2612/` (current epoch): both the report and its whole recomputation chain hold in a clone — every generator input (batch aggregates plus the calibration artifact and the triage snapshot) is tracked, and re-running leaves `diff` empty;
+- `aqg-2611/`: re-running also leaves `diff` empty, but the generator reads `build/ppt_data.json`, which ships with the repository; one hop further up, `build/agg_ppt_data.py` consumes the 9 per-run artifacts under `reports/runs`, while only 2 current-epoch `summary.json` files out of 65 run directories are tracked — **that hop cannot be recomputed from a clone**;
+- `qwen-2610/` and `t43-2611/`: no report generator at all; their numbers can only be traced back through the notes inside each directory.
+
+The difference is recorded here deliberately, rather than pretending all four are equally recomputable. A second machine gate covers "the pointer is printed but the file is missing": the **deliverable reference validation** run by `make verify` scans every repository path cited in those bodies — a dead link (absent locally and explained by no `.gitignore` rule) fails unconditionally **with no exemption available**, one the cloner cannot obtain — present locally but untracked, or absent because `.gitignore` deliberately excludes it as a derived artifact — only passes with a per-entry reason recorded in `docs/quality/deliverable-ref-exemptions.json`, and wildcard or `<placeholder>` forms are not judged statically, only counted in the output.
 
 > **Known defect (not fixed)**: `scripts/render_report_pdf.sh` prints through Chrome, and the PDF text layer encodes certain common characters (一·小·行·母·门·风·见·角·长·齐 …) as Kangxi radical glyphs — **visually fine, but copy-paste and full-text search degrade**; the authoritative external text is always the `.md` next to it.
 
