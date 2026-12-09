@@ -1,7 +1,11 @@
 /* 提交用 PDF 的排版样式。
  *
  * 为什么是 CSS 而不是 LaTeX：本机没有 TeX 引擎，pandoc 只能产出 HTML；
- * 中文靠 macOS 自带的 PingFang SC / Hiragino Sans GB，不依赖外装字体。
+ * 中文靠 macOS 自带字体，不依赖外装字体。
+ * 字体栈把 "STHeiti" 放在最前：**不是**为了字形，而是为了文本层——
+ * "PingFang SC" 的 ToUnicode 表把常用汉字映到康熙部首区（U+2E80–U+2FDF），
+ * 打印出来好看但复制与全文检索失真；12-09 实测五份入库 PDF 共 1107 次部首，
+ * 改本行后降到 0（页数逐份不变）。缺 STHeiti 的机器会落回后面的字面，缺陷随之回来。
  * 页面尺寸与页边距在这里定，Chrome 的 --print-to-pdf 会遵守 @page。
  */
 
@@ -15,7 +19,7 @@ html {
 }
 
 body {
-  font-family: "PingFang SC", "Hiragino Sans GB", "Songti SC", "Microsoft YaHei",
+  font-family: "STHeiti", "PingFang SC", "Hiragino Sans GB", "Songti SC", "Microsoft YaHei",
     -apple-system, sans-serif;
   line-height: 1.75;
   color: #1a1a1a;
@@ -105,7 +109,7 @@ tbody tr:nth-child(even) {
 
 /* 代码：行内与块级分开，块级允许横向溢出但保留换行点 */
 code {
-  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-family: "STHeiti", "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.9em;
   background: #f3f5f7;
   padding: 0.1em 0.3em;

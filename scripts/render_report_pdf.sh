@@ -8,7 +8,8 @@
 #
 #     pandoc(gfm -> html5) -> Chrome headless --print-to-pdf
 #
-# 中文字体用 macOS 自带的 PingFang SC，不需要额外安装字体。
+# 中文字体靠 macOS 自带字体，不需要额外安装；字体栈顺序见 assets/report.css 头注
+# （"STHeiti" 打头是为了 PDF 文本层不被映成康熙部首，不是为了字形）。
 #
 # 注意：Chrome 在带 seatbelt 的受控终端里起不来，启动即 SIGTRAP
 # （bootstrap_check_in MachPortRendezvousServer 被拒）。这个脚本必须在
