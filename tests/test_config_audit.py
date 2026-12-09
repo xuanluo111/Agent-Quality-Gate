@@ -557,8 +557,18 @@ def test_repo_calibration_current_epoch_provenance_resolves_from_repo():
     from src.engine.lineage import dataset_epoch
 
     current = dataset_epoch(dataset_sha256(REPO / CORPUS_PATH))
+    declared = {m.get("dataset_epoch") for m in repo_calibration()["models"] if m.get("dataset_epoch")}
     records = [m for m in repo_calibration()["models"] if m.get("dataset_epoch") == current]
-    assert records, "现役代必须至少有一条标定记录，否则本用例失去意义"
+    # 仍然失败关闭，但要说清真因：现场代解不到任何标定记录，最常见不是「记录没写」，
+    # 而是语料被**非权威口径**重建过——漏 `--enrich-t43` 会把 difficulty／env_type 洗成
+    # unclassified（这两个字段不在任何输入源里），core 指纹当场换一代。让人去查标定文件
+    # 而不是查构建口径，比红的本身更误事。
+    assert records, (
+        f"现役代 {current} 在 calibration.json 里找不到任何标定记录（已声明的代："
+        f"{'、'.join(sorted(d for d in declared if d)) or '无'}）。若此处代际与 CHANGELOG"
+        " 登记的现役代不符，先查重建口径：cases/core_suite.jsonl 是否被不带 --enrich-t43 的"
+        " build_suite 调用洗过（见 verify 的「构建口径一致」项）"
+    )
     for record in records:
         ev = record.get("epoch_evidence") or {}
         assert ev.get("tracked_in_git") is True, \

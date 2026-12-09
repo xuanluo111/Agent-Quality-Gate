@@ -28,7 +28,11 @@ jobs:
         # 阻断门禁：每个直接依赖必须在 requirements.lock 精确锁定且满足声明下界。纯标准库、不联网。
         run: python scripts/check_supply_chain.py
       - name: Rebuild deterministic suites
-        run: python scripts/build_suite.py
+        # 必须与 Makefile／verify 同口径带 --enrich-t43：difficulty／env_type 两个分类字段
+        # 不在任何输入源里（实测 334 行输入 0 命中），全靠该 flag 注入。摘掉它会把 247 条
+        # 分类洗成 unclassified，core 指纹从 3d1afcb71bb78c99 漂到 4d4e81074db8c69b——
+        # 等于在 CI 里静默造出一个新代际，凡按现役代断言的判据全红（12-10 实测）。
+        run: python scripts/build_suite.py --enrich-t43
       - name: Lint test cases (K13, four-question completeness)
         # warning 起步：红叉可见但不卡流水线。存量缺陷登记在
         # docs/quality/case-lint-exemptions.json（改 case 会动 dataset_sha256 → 切代），

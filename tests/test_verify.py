@@ -493,3 +493,83 @@ def test_the_repo_itself_passes_the_identity_gate():
     step = verify.step_local_identity_hygiene()
 
     assert step.ok is True, step.detail
+
+
+# ---------------------------------------------------------------- 构建口径一致
+def test_logical_build_commands_merges_backslash_continuation():
+    """续行必须拼成一条命令：否则分行写的合规命令会被误判成缺 flag。"""
+    import scripts.verify as verify
+
+    text = (
+        "```bash\n"
+        "python scripts/build_suite.py \\\n"
+        "  --inputs cases/curated_cases.jsonl \\\n"
+        "  --output cases/core_suite.jsonl \\\n"
+        "  --enrich-t43 \\\n"
+        "  --must-include feature:state\n"
+        "```\n"
+    )
+    commands = verify.logical_build_commands(text)
+    assert len(commands) == 1, "五个物理行应拼成一条逻辑命令"
+    start, joined = commands[0]
+    assert start == 2
+    assert "--enrich-t43" in joined
+    assert verify.build_command_violations([("README.md", text)]) == []
+
+
+def test_build_command_violations_catches_missing_enrich_flag():
+    """缺 flag 必须被抓到——这是本项存在的唯一理由（漏它＝静默换代）。"""
+    import scripts.verify as verify
+
+    entries = [
+        (".github/workflows/aqg-ci.yml", "      - run: python scripts/build_suite.py\n"),
+        ("docs/x.md", "    python scripts/build_suite.py \\\n      --output cases/core_suite.jsonl\n"),
+    ]
+    assert verify.build_command_violations(entries) == [
+        ".github/workflows/aqg-ci.yml:1",
+        "docs/x.md:1",
+    ]
+
+
+def test_build_command_violations_exempts_dedupe_only_call():
+    """--dedupe-inputs 只清理输入行、不产出 core_suite，不该被算成重建命令。"""
+    import scripts.verify as verify
+
+    text = "用 `python scripts/build_suite.py --dedupe-inputs` 清理回归集重复行\n"
+    assert verify.build_command_violations([("CONTRIBUTING.md", text)]) == []
+
+
+def test_scan_target_excludes_narrative_paths_but_keeps_pipelines():
+    """扫描面定义：历史叙述不重写；流水线、Makefile 与文档命令都在范围内。"""
+    import scripts.verify as verify
+
+    assert verify.is_build_command_scan_target(".github/workflows/aqg-ci.yml") is True
+    assert verify.is_build_command_scan_target("Makefile") is True
+    assert verify.is_build_command_scan_target("README.en.md") is True
+    # 夜跑日志与 CHANGELOG 记的是当时看到的命令，按纪律不回头改写
+    assert verify.is_build_command_scan_target("docs/priority-2026q4/08-夜跑.md") is False
+    assert verify.is_build_command_scan_target("CHANGELOG.md") is False
+    # 代码与用例本体不属于「给人抄的命令」
+    assert verify.is_build_command_scan_target("scripts/build_suite.py") is False
+
+
+def test_repo_build_commands_share_one_authoritative_reading():
+    """全仓实况：扫描面内每一处重建 core 的调用都带权威 flag。
+
+    本例是机器门禁的那一半——它红了就意味着某个角落又出现了「换 build_suite 口径」的
+    写法（12-10 就是 CI 第 6 步漏 flag，导致按现役代断言的三条判据集体变红）。
+    """
+    import subprocess
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内（源码包/归档形态）：无法界定「已跟踪文件」集合")
+
+    step = verify.step_build_command_parity()
+    assert step.ok is True, step.detail

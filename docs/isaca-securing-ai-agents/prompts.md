@@ -390,7 +390,7 @@ python scripts/clean_and_fix_cases.py --input cases/generated.isaca.jsonl \
 # 3. 并入套件，确认没有"看起来执行了其实没执行"的用例
 python scripts/build_suite.py \
   --inputs cases/curated_cases.jsonl cases/regression.jsonl cases/generated.isaca.clean.jsonl \
-  --output cases/core_suite.jsonl --smoke cases/smoke.jsonl
+  --output cases/core_suite.jsonl --smoke cases/smoke.jsonl --enrich-t43
 
 # 4. 免费校验：只加载与采样，不调模型
 python scripts/run_eval.py --suite smoke --dry-run --limit 0

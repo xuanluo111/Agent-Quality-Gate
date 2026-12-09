@@ -582,6 +582,108 @@ def step_capabilities() -> Step:
     )
 
 
+# 重建 core 的唯一权威口径：Makefile 与本脚本都带它。difficulty／env_type 两个分类
+# 字段不在任何输入源里（334 行输入实测 0 命中），全靠该 flag 注入。
+BUILD_SUITE_ENRICH_FLAG = "--enrich-t43"
+BUILD_COMMAND_SCAN_SUFFIXES = (".md", ".yml", ".yaml")
+# 历史时点叙述按「已归档原文不重写」豁免：它们是当时看到的样子，不是给读者的执行指令。
+BUILD_COMMAND_SCAN_SKIP = ("docs/priority-2026q4/", "CHANGELOG.md")
+
+
+def is_build_command_scan_target(rel: str) -> bool:
+    """某条跟踪路径是否属于「构建口径一致」的扫描面。"""
+    if rel.startswith(BUILD_COMMAND_SCAN_SKIP):
+        return False
+    return rel.endswith(BUILD_COMMAND_SCAN_SUFFIXES) or Path(rel).name == "Makefile"
+
+
+def logical_build_commands(text: str) -> list:
+    """把含 `scripts/build_suite.py` 的命令按行尾 `\\` 拼成整条，返回 [(起始行号, 拼平命令)]。
+
+    必须拼续行：README 里完整的重建命令分行写、flag 落在倒数第二行，只按单行判定
+    会把一条**已合规**的命令误报成缺 flag（12-10 第一版就误报了 README 的两处）。
+    """
+    found, buffer, start = [], [], 0
+    for index, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if start == 0:
+            if "scripts/build_suite.py" not in line:
+                continue
+            start = index
+        buffer.append(line)
+        if line.endswith("\\"):
+            continue
+        found.append((start, " ".join(buffer)))
+        buffer, start = [], 0
+    if start:
+        found.append((start, " ".join(buffer)))
+    return found
+
+
+def build_command_violations(entries: list) -> list:
+    """纯函数：喂 [(仓库相对路径, 文件内容)]，返回缺 flag 的重建命令定位 `path:line`。
+
+    `--dedupe-inputs` 只清理输入行、不产出 core_suite，故不计入。
+    """
+    violations = []
+    for rel, text in entries:
+        for line_no, command in logical_build_commands(text):
+            if "--dedupe-inputs" in command:
+                continue
+            if BUILD_SUITE_ENRICH_FLAG not in command:
+                violations.append(f"{rel}:{line_no}")
+    return violations
+
+
+def step_build_command_parity() -> Step:
+    """每一处重建 core 的调用必须同口径带 --enrich-t43（12-10 由 CI 四连红反查出的断层）。
+
+    为什么值得做成自检而不是一次修复：漏写 flag 的后果不是报错，而是**静默换代**
+    ——247 条分类被洗成 unclassified，core 指纹从 3d1afcb71bb78c99 变成 4d4e81074db8c69b。
+    跑 verify 的那台机器察觉不到（它自己带 flag），只在下游按现役代断言的判据集体变红
+    时才暴露，而那时没人会怀疑到构建口径。CI 第 6 步正是这样静默漂了整整一批提交。
+
+    扫描面是**已跟踪**的 .md／.yml／Makefile（`git ls-files` 自然跳过 .gitignore 的归档）。
+    没有 `.git` 的分发包扫不出扫描面，此处按**失败关闭**——那是无法界定范围，不是合规。
+    """
+    name = "构建口径一致"
+    listed = _run(["git", "ls-files"])
+    if listed.returncode != 0:
+        return Step(
+            name,
+            False,
+            f"git ls-files 执行失败（rc={listed.returncode}）：无法界定扫描面，{_tail(listed.stderr, 2)}",
+        )
+    entries, scanned = [], 0
+    for rel in listed.stdout.splitlines():
+        if not is_build_command_scan_target(rel):
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        scanned += 1
+        entries.append((rel, text))
+    violations = build_command_violations(entries)
+    if violations:
+        shown = "、".join(violations[:6]) + ("…" if len(violations) > 6 else "")
+        return Step(
+            name,
+            False,
+            f"{len(violations)} 处重建 core 的调用缺 {BUILD_SUITE_ENRICH_FLAG}"
+            f"（漏它即静默换代、跨环境不可复现）：{shown}",
+        )
+    return Step(
+        name,
+        True,
+        f"{scanned} 个扫描面对象里的 build_suite 调用均带 {BUILD_SUITE_ENRICH_FLAG}"
+        "（续行已拼合判定；--dedupe-inputs 与历史叙述目录豁免）",
+    )
+
+
 def step_dataset() -> Step:
     before = {name: _sha256(ROOT / "cases" / name) for name in DATASET_FILES if (ROOT / "cases" / name).is_file()}
     # manifest 带 generated_at，重建必然改动时间戳。数据集内容没变时把它还原，
@@ -1267,6 +1369,7 @@ def main() -> int:
         step_deliverable_refs(),
         step_capabilities(),
         step_dataset(),
+        step_build_command_parity(),
         step_coverage(),
         step_oracle_selfcheck(),
         step_judgeability(),
