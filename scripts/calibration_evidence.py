@@ -3,6 +3,10 @@
 历史 results/config 只留在本机 reports/runs；随仓库分发的是标签命中的
 判定字段投影、原始文件指纹和非敏感配置摘要。--check 不依赖本机历史 run，
 因此克隆仓库也能独立复算 κ。
+
+投影源默认取跑批 run 的 results.jsonl；若某条 κ 实际是在重判输出上测得的，
+该 spec 用 `source_results_dir` 显式指向重判目录——否则投影的是重判前的旧判定，
+`stage_agreement` 与历史明细对不上，--check 会失败关闭而不是放行。
 """
 
 import argparse
@@ -36,16 +40,40 @@ MODEL_SPECS = (
     {
         "sut_model": "qwen4-max-preview",
         "run_id": "20261118-131428-qwen4-max-preview",
+        "source_batch": "20261118-131428",
         "labels_path": "docs/c02-judge-calibration/recalib-2618-qwen/labels.batch1.jsonl",
         "detail_file": "docs/c02-judge-calibration/recalib-2618-qwen/kappa-glm-5.3-flash-x-qwen4.json",
         "results_path": "docs/c02-judge-calibration/recalib-2618-qwen/results.calibration.jsonl",
     },
+    # deepseek 已就地换到新代（κ 0.9／n=40）：旧条目存的是被取代的 1.0，
+    # 与 calibration.json 的现役声明对不上，而本索引只装「当前权威 κ 的可复算证据」；
+    # 旧值作为历史事实留在 calibration.json 的 history[].legacy，不在这里兼作基线。
     {
         "sut_model": "deepseek-flash",
-        "run_id": "20261118-131428-deepseek-flash",
-        "labels_path": "docs/c02-judge-calibration/recalib-2618-deepseek/labels.batch1.jsonl",
-        "detail_file": "docs/c02-judge-calibration/recalib-2618-deepseek/kappa-glm-5.3-flash-x-deepseek.json",
-        "results_path": "docs/c02-judge-calibration/recalib-2618-deepseek/results.calibration.jsonl",
+        "run_id": "t43new-core3/t43new-core3-20261203-2117-deepseek-flash",
+        "source_batch": "t43new-core3-20261203-2117",
+        "source_results_dir": "docs/c02-judge-calibration/recalib-glm53-1204/recal-out-40v2",
+        "labels_path": "docs/c02-judge-calibration/recalib-glm53-1204/labels.filled.jsonl",
+        "detail_file": "docs/c02-judge-calibration/recalib-glm53-1204/recal-out-40v2/calibration.json",
+        "results_path": "docs/c02-judge-calibration/recalib-glm53-1204/results.calibration.jsonl",
+    },
+    {
+        "sut_model": "sensenova-6.8-flash",
+        "run_id": "t43new-core3/t43new-core3-20261203-2117-sensenova-6.8-flash",
+        "source_batch": "t43new-core3-20261203-2117",
+        "source_results_dir": "docs/c02-judge-calibration/recalib-glm53-1204-sensenova/recal-out-v2",
+        "labels_path": "docs/c02-judge-calibration/recalib-glm53-1204-sensenova/labels.blind.jsonl",
+        "detail_file": "docs/c02-judge-calibration/recalib-glm53-1204-sensenova/recal-out-v2/calibration.json",
+        "results_path": "docs/c02-judge-calibration/recalib-glm53-1204-sensenova/results.calibration.jsonl",
+    },
+    {
+        "sut_model": "MiniMax-M4",
+        "run_id": "t43new-core3/t43-m4-20261204-1053-MiniMax-M4",
+        "source_batch": "t43-m4-20261204-1053",
+        "source_results_dir": "docs/c02-judge-calibration/recalib-glm53-1204-m4/recal-out",
+        "labels_path": "docs/c02-judge-calibration/recalib-glm53-1204-m4/labels.blind.jsonl",
+        "detail_file": "docs/c02-judge-calibration/recalib-glm53-1204-m4/recal-out/calibration.json",
+        "results_path": "docs/c02-judge-calibration/recalib-glm53-1204-m4/results.calibration.jsonl",
     },
 )
 
@@ -119,7 +147,13 @@ def build_evidence(root: Path) -> dict:
     for spec in MODEL_SPECS:
         labels_path = root / spec["labels_path"]
         labels = _unique_results(_read_jsonl(labels_path), str(labels_path))
-        source_results = root / "reports" / "runs" / spec["run_id"] / "results.jsonl"
+        # 重判输出的 results.jsonl 被 .gitignore 排除，只作本机取证源；
+        # 入库的是它投影出的 results_path，故 --check 不依赖该文件存在。
+        if "source_results_dir" in spec:
+            source_results = _repo_path(
+                root, spec["source_results_dir"], "docs/c02-judge-calibration/") / "results.jsonl"
+        else:
+            source_results = root / "reports" / "runs" / spec["run_id"] / "results.jsonl"
         source_rows = _read_jsonl(source_results)
         source_index = _unique_results(source_rows, str(source_results))
         missing = sorted(set(labels) - set(source_index))
@@ -159,8 +193,8 @@ def build_evidence(root: Path) -> dict:
         })
     return {
         "schema": "aqg-calibration-evidence/v1",
-        "source_batch": "20261118-131428",
-        "selection": "仅保留 labels.batch1.jsonl 命中的判定字段；原始 answers/trace/evidence 不分发",
+        "source_batch": sorted({spec["source_batch"] for spec in MODEL_SPECS}),
+        "selection": "仅保留 labels 命中的判定字段；原始 answers/trace/evidence 不分发",
         "result_fields": list(RESULT_FIELDS),
         "models": models,
     }
@@ -173,10 +207,11 @@ def write_evidence(root: Path) -> dict:
     return manifest
 
 
-def _repo_path(root: Path, value: str, prefix: str) -> Path:
+def _repo_path(root: Path, value: str, prefix: str | tuple[str, ...]) -> Path:
     path = Path(value)
-    if path.is_absolute() or ".." in path.parts or not value.startswith(prefix):
-        raise ValueError(f"证据路径必须位于 {prefix}: {value}")
+    prefixes = (prefix,) if isinstance(prefix, str) else tuple(prefix)
+    if path.is_absolute() or ".." in path.parts or not value.startswith(prefixes):
+        raise ValueError(f"证据路径必须位于 {' 或 '.join(prefixes)}: {value}")
     return root / path
 
 
@@ -217,8 +252,9 @@ def validate_evidence(root: Path) -> list[str]:
             raise ValueError("config_safe 字段白名单发生变化")
         if model.get("source_rows", 0) < model.get("result_rows", 0):
             raise ValueError("source_rows 小于 result_rows")
-        for key in ("source_results_path", "source_config_path"):
-            _repo_path(root, model[key], "reports/runs/")
+        _repo_path(root, model["source_results_path"],
+                   ("reports/runs/", "docs/c02-judge-calibration/"))
+        _repo_path(root, model["source_config_path"], "reports/runs/")
 
         rows = _read_jsonl(results_path)
         if len(rows) != model["result_rows"]:

@@ -495,3 +495,75 @@ def test_kappa_provenance_accepts_full_hash_current_epoch_input():
     findings = audit_matrix_payload({"models": [entry]}, "fixture.json", check_paths=False,
                                     calibration=artifact, current_epoch=EPOCH_OLD + "0" * 48)
     assert "KAPPA_STALE_EPOCH" not in provenance_codes(findings)
+
+
+# ---------- 标定出处的跨机可复核性（把「本机绿、克隆红」钉成机器可查） ----------
+
+_TRACKED_CACHE: dict[str, bool] = {}
+
+
+def _tracked_in_repo(rel_path: str) -> bool:
+    """路径是否为 git 跟踪件（含被 .gitignore 默认排除但 `add -f` 强入库的件）。"""
+    if rel_path not in _TRACKED_CACHE:
+        _TRACKED_CACHE[rel_path] = bool(subprocess.run(
+            ["git", "ls-files", "--", rel_path], cwd=REPO,
+            capture_output=True, text=True, check=False).stdout.strip())
+    return _TRACKED_CACHE[rel_path]
+
+
+def _resolve_evidence_field(record: dict) -> str | None:
+    """按 `epoch_evidence.field` 的定位式取代际值；支持 `dataset_epoch` 与 `rows[name=X].field`。"""
+    ev = record.get("epoch_evidence") or {}
+    rel = str(ev.get("summary_json") or "")
+    target = REPO / rel if rel else None
+    if target is None or not target.is_file():
+        return None
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    field = str(ev.get("field") or "")
+    match = re.fullmatch(r"rows\[name=(.+)\]\.([A-Za-z_][A-Za-z0-9_]*)", field)
+    if match:
+        name, key = match.group(1), match.group(2)
+        for row in payload.get("rows") or []:
+            if row.get("name") == name:
+                return str(row.get(key) or "") or None
+        return None
+    return str(payload.get(field) or "") or None
+
+
+def test_repo_calibration_tracked_claim_matches_reality():
+    """`tracked_in_git` 是自陈字段，谎报会让克隆者按不存在的证据去复核 κ 出处。
+
+    动机：本轮实测 12/12 记录声称 false、指针却写向本机专属路径；而把它改抬成 true 时
+    若不同步把路径换到真入库件，就会出现「声称入库但 ls-files 查不到」的自相矛盾——正是这条拦住它。
+    """
+    for record in repo_calibration()["models"]:
+        ev = record.get("epoch_evidence") or {}
+        path = str(ev.get("summary_json") or "")
+        if ev.get("tracked_in_git") is True:
+            assert _tracked_in_repo(path), \
+                f"{record.get('sut_model')} 声称出处已入库，但 git ls-files 查不到 {path!r}"
+        else:
+            assert str(ev.get("note") or "").strip(), \
+                f"{record.get('sut_model')} 的出处未入库却没写 note 说明跨机怎么复核"
+
+
+def test_repo_calibration_current_epoch_provenance_resolves_from_repo():
+    """绑当前判据代际的 κ 记录，出处必须在仓库内可解析且值对得上。
+
+    只更严不放宽：旧代记录（仅供历史审计）允许出处留在本机，但**现役代**的阻断权依据
+    必须能被克隆者独立复核——否则 `authority=block` 的 κ 就是本机专属声明。
+    """
+    from src.engine.dataset import CORPUS_PATH, dataset_sha256
+    from src.engine.lineage import dataset_epoch
+
+    current = dataset_epoch(dataset_sha256(REPO / CORPUS_PATH))
+    records = [m for m in repo_calibration()["models"] if m.get("dataset_epoch") == current]
+    assert records, "现役代必须至少有一条标定记录，否则本用例失去意义"
+    for record in records:
+        ev = record.get("epoch_evidence") or {}
+        assert ev.get("tracked_in_git") is True, \
+            f"现役代记录 {record.get('sut_model')} 的出处未入库：κ 的阻断权不可跨机复核"
+        resolved = _resolve_evidence_field(record)
+        assert resolved == record["dataset_epoch"], (
+            f"{record.get('sut_model')} 的出处解析值 {resolved!r} 与声明 "
+            f"{record['dataset_epoch']!r} 不一致（field={ev.get('field')!r}）")

@@ -16,6 +16,7 @@ def _fixture(root, monkeypatch, suffix=""):
     spec = {
         "sut_model": "test-model",
         "run_id": "20261118-131428-test",
+        "source_batch": "20261118-131428",
         "labels_path": "docs/c02-judge-calibration/test/labels.batch1.jsonl",
         "detail_file": "docs/c02-judge-calibration/test/kappa.json",
         "results_path": "docs/c02-judge-calibration/test/results.calibration.jsonl",
@@ -145,4 +146,91 @@ def test_validation_detects_hash_drift(tmp_path, monkeypatch):
     path = tmp_path / spec["labels_path"]
     path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="labels 与文件内容不一致"):
+        evidence.validate_evidence(tmp_path)
+
+
+# ---------- 投影源可指向重判输出：κ 的出处必须与历史明细同源 ----------
+
+_ALLOWED = ("reports/runs/", "docs/c02-judge-calibration/")
+
+
+def _rejudge_fixture(tmp_path, monkeypatch):
+    """造「重判改写了判定」的场景：历史明细基于重判输出，跑批 run 里是重判前的旧判定。"""
+    spec = dict(_fixture(tmp_path, monkeypatch))
+    rejudge_dir = "docs/c02-judge-calibration/test/recal-out-v2"
+    batch = tmp_path / "reports" / "runs" / spec["run_id"] / "results.jsonl"
+    flipped = []
+    for row in (json.loads(line) for line in batch.read_text(encoding="utf-8").splitlines()):
+        payload = dict(row["result"])
+        if payload["case_id"] == "bad":
+            payload.update({"strict_passed": True, "failure_stage": None})
+        flipped.append({"result": payload})
+    _write_jsonl(tmp_path / rejudge_dir / "results.jsonl", flipped)
+    report = evidence.calibrate(
+        evidence.load_labels(tmp_path / spec["labels_path"]),
+        evidence.load_judgements(tmp_path / rejudge_dir / "results.jsonl"),
+        exclude_invalid=True,
+    )
+    assert report["kappa"] != 1.0
+    (tmp_path / spec["detail_file"]).write_text(
+        json.dumps({**evidence._metrics(report), "unmatched_results": ["unmatched"]}), encoding="utf-8")
+    spec["source_results_dir"] = rejudge_dir
+    monkeypatch.setattr(evidence, "MODEL_SPECS", (spec,))
+    return spec, rejudge_dir
+
+
+def test_repo_path_accepts_any_allowed_prefix(tmp_path):
+    for value in ("docs/c02-judge-calibration/x/results.jsonl", "reports/runs/y/results.jsonl"):
+        assert evidence._repo_path(tmp_path, value, _ALLOWED) == tmp_path / value
+    for bad in ("workspace/y/results.jsonl", "/etc/passwd", "docs/c02-judge-calibration/../../escape/x.json"):
+        with pytest.raises(ValueError, match="证据路径必须位于"):
+            evidence._repo_path(tmp_path, bad, _ALLOWED)
+
+
+def test_projection_follows_source_results_dir(tmp_path, monkeypatch):
+    spec, rejudge_dir = _rejudge_fixture(tmp_path, monkeypatch)
+    manifest = evidence.write_evidence(tmp_path)
+
+    assert manifest["models"][0]["source_results_path"] == f"{rejudge_dir}/results.jsonl"
+    rows = [json.loads(line) for line in (tmp_path / spec["results_path"]).read_text(encoding="utf-8").splitlines()]
+    assert next(row for row in rows if row["case_id"] == "bad")["strict_passed"] is True
+
+    # 克隆场景：重判原始件与本机 run 都不在场，只靠入库投影仍能复算同一个 κ
+    for source in (tmp_path / "reports" / "runs" / spec["run_id"]).iterdir():
+        source.unlink()
+    (tmp_path / rejudge_dir / "results.jsonl").unlink()
+    expected = manifest["models"][0]["expected_calibration"]
+    assert evidence.validate_evidence(tmp_path) == [f"test-model κ={expected['kappa']} n={expected['matched']}"]
+
+
+def test_projection_from_stale_source_fails_closed(tmp_path, monkeypatch):
+    spec, _ = _rejudge_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(evidence, "MODEL_SPECS", (
+        {key: value for key, value in spec.items() if key != "source_results_dir"},))
+    evidence.write_evidence(tmp_path)
+    with pytest.raises(ValueError, match="与历史 kappa 明细不一致"):
+        evidence.validate_evidence(tmp_path)
+
+
+def _tamper_index(root, field, value):
+    index_path = root / evidence.EVIDENCE_INDEX
+    manifest = json.loads(index_path.read_text(encoding="utf-8"))
+    manifest["models"][0][field] = value
+    index_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+
+def test_source_results_path_still_rejects_outside_allowed_prefixes(tmp_path, monkeypatch):
+    _fixture(tmp_path, monkeypatch)
+    evidence.write_evidence(tmp_path)
+    _tamper_index(tmp_path, "source_results_path", "workspace/20261118-131428-test/results.jsonl")
+    with pytest.raises(ValueError, match="证据路径必须位于"):
+        evidence.validate_evidence(tmp_path)
+
+
+def test_relaxing_results_prefix_does_not_relax_config_prefix(tmp_path, monkeypatch):
+    """放宽只针对判定投影源；配置出处仍只认跑批 run，防止放宽顺手泄露到另一字段。"""
+    _fixture(tmp_path, monkeypatch)
+    evidence.write_evidence(tmp_path)
+    _tamper_index(tmp_path, "source_config_path", "docs/c02-judge-calibration/test/config.json")
+    with pytest.raises(ValueError, match="证据路径必须位于 reports/runs/"):
         evidence.validate_evidence(tmp_path)

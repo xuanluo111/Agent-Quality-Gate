@@ -37,6 +37,14 @@ jobs:
         run: python scripts/lint_cases.py --json
       - name: Validate smoke suite without calling a model
         run: python scripts/run_eval.py --suite smoke --dry-run --limit 0
+      - name: Oracle self-check (C01, offline)
+        # 题目自检：判据本身可不可信。DEAD／LEAKY 非零即红——它是对外「判据可复算」
+        # 声明的硬依赖，之前只在作者机上跑过，流水线不背书。
+        run: python scripts/selfcheck_oracles.py
+      - name: Aggregate offline self-verification
+        # verify 聚合离线层全部自检（声明条数、双语对等、交付物引用可复核、κ 证据链等）。
+        # 它依赖 git 元数据（ls-files／grep），actions/checkout 带 .git 故可用；本步失败即流水线红。
+        run: python scripts/verify.py
 
   supply-chain:
     # C10 软件供应链：从同一份 requirements.lock 出 SBOM 并做已知漏洞扫描。
