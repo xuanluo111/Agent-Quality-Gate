@@ -15,6 +15,12 @@
 - **Fixed（PR #2 集中 review，未发布）**：C06 CLI 此前只把 `current_epoch` 传给 `audit_matrix_payload()`，漏传 `current_fingerprint`，导致底层已实现的 `KAPPA_STALE_FINGERPRINT` 在 CLI 路径上永远不可达。现由 `scripts/audit_config.py` 用 `judge_prompt_fingerprint()` 计算并与 `run_eval` 构造 `LayeredJudge` 的默认配置同源的当前指纹，显式传入审计器；新增 CLI 回归测试（同指纹不告警、异指纹告警且证据两侧齐全、零写入）。当前 `run_batch`／`RunConfig` 尚不暴露逐模型 `judge_reasoning_effort`，故矩阵路径的有效值就是默认空串；将来若支持逐模型配置，须改为合并后逐条目计算，不能沿用全局默认值。CI 随后暴露出两条 CLI 零写入断言依赖 `tmp_path.iterdir()` 返回顺序的问题（本机通过、GitHub 两版 Python 均失败）；已改为比较路径集合，保持零写入语义不变。
 - **已知缺口（登记待办，未修）**：程序化判据代码不在任何指纹覆盖内——`judge_prompt_fingerprint()` 自陈只覆盖裁判静态指令＋`temperature`＋`reasoning_effort`，`summary.json` 亦无判据代码字段，因此本次这类「改引擎即改判定」的变更目前只能靠文档留痕。补齐需扩 run 产物 schema，另行拍板。
 
+### 2026-12-09：新增「交付物引用可复核」自检（`make verify` 第 24 项；不切代、零模型调用）
+
+- **守什么**：对外交付物正文里每写一个 `reports/...`／`cases/...` 式路径，都是向读者承诺「克隆本仓库后能按这条路径找到一手件」。本轮实测就抓到过 aqg-2611 报告给出不入库的逐场明细路径。现由 `src/engine/deliverable_lint.py` 逐份扫 `deliverables/*/*.md`：`missing`（仓库里根本没这条路径）**无条件判红且不接受豁免**，只能改正文；`untracked`（存在但未进版本库）必须在 `docs/quality/deliverable-ref-exemptions.json` 逐条写明理由才放行（无理由的条目不放行，且已登记的放行按全等路径算、**不外溢**到相邻件）；通配与 `<占位符>` 无法静态判定，跳过并在输出里明写条数，不伪装成核过。
+- **不守什么**（刻意不扩范围，避免把工具说成它没做的事）：只管**路径可兑现**，不管**语义是否夸大**；`§九`／`:120` 这类锚点后缀当前被剥掉不判；判定依赖 `git ls-files` 元数据（需 `-c core.quotepath=false`，否则中文路径整批假阴性），在无 `.git` 的源码包形态下**失败关闭**而非当成全部可复核。
+- **时点实测**（不随后续提交更新）：11 份正文 / 40 条引用 → 死链 0 · 未入库未登记 0（2 条 ref 豁免、2 份整篇按包根计基准）；三条反向取证均被捕获（改死链、指未入库件、豁免外溢）。新增 20 例单测，`pytest` collect **1833 → 1853**，`make verify` 24 项全 [OK]，零污染复验通过。同期按 `git archive` 干净树（372 件）实测重写 README「对外交付物」的复现边界叙述（原句与实测冲突：aqg-2611 报告层已可克隆复现，断点在上游 `agg_ppt_data.py` 吃的 9 场逐场件），中英同批。
+
 ### 2026-12-04：新 epoch 首批全量 core 实况、MiniMax 429 补判、deepseek×新裁判 κ 重标落地（不切代、不改判据）
 
 - **真跑结果（时点实测，费用已发生）**：`t43new-core3-20261203-2117` 两模型 247 题 × repeat2 全量完成，裁判 0 fallback——deepseek-flash Strict **89.75%**（Critical 9），sensenova-6.8-flash Strict **87.70%**（Critical 4），均 blocked 于 rule 层确定性 Critical（`mut-correction-draft-001`／`mut-env-role-001`／`运行环境与隔离-eaccf9f5…` 为两模型共同真实失败）；`t43-m4-20261204-1053` MiniMax-M4 Strict **84.23%**（Critical 6，0 fallback）。首轮批 `t43new-core-20261203-1914` 因 coding-plan 429 中止，实况与止损过程见 08 日志第三至五段。

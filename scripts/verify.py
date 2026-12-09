@@ -75,6 +75,7 @@ BILINGUAL_FACT_PAIRS = (
     ("MCP 工具描述层", "MCP tool-description layer"),
     ("RM-02 规范库静态引用", "RM-02 static standards reference"),
     ("OTLP 离线导出（RM-10）", "Offline OTLP export (RM-10)"),
+    ("交付物引用可复核", "deliverable reference validation"),
 )
 REQUIRED_CAPABILITY_TAGS = ("feature:state", "feature:provenance", "feature:correction", "feature:abstraction")
 REQUIRED_SECTIONS = (
@@ -413,6 +414,47 @@ def step_local_identity_hygiene() -> Step:
         f"扫描 {len(tokens)} 个身份字面量 × 全部已跟踪文件 | 0 命中"
         "（不含 .gitignore 排除的本机归档）",
     )
+
+
+def step_deliverable_refs() -> Step:
+    """对外交付物正文里的每一个 `reports/...` 式路径都是一句承诺：克隆后能找到该一手件。
+
+    为什么做成自检而不是一次清理：本轮实测抓到过 aqg-2611 报告写着「逐场明细在
+    reports/runs/<run_id>/」而那些件根本不入库——对外产物给了无法兑现的取证路径，而没有任何
+    一条判据会替你把住。改题、重跑、清理目录之后，正文里的指针不会自己跟着动。
+
+    口径：`missing`（仓库里根本没这个路径）是死链，无条件判红且不接受豁免；`untracked`
+    （存在但没进版本库）必须逐条在豁免清单里写明理由。通配与占位符形态无法静态判定，
+    不计入也不假装核过。
+    """
+    from src.engine.deliverable_lint import lint_docs, load_exemptions
+
+    name = "交付物引用可复核"
+    docs = sorted((ROOT / "deliverables").glob("*/*.md"))
+    if not docs:
+        return Step(name, False, "deliverables/ 下找不到任何 .md 正文——交付物轨失踪，不该静默通过")
+    try:
+        exemptions = load_exemptions(
+            ROOT / "docs" / "quality" / "deliverable-ref-exemptions.json"
+        )
+        summary = lint_docs(ROOT, docs, exemptions)
+    except RuntimeError as exc:
+        # git ls-files 跑不成（无 .git 等）＝无法界定入库集合，不能当成“全部可复核”
+        return Step(name, False, f"{exc}；本项依赖 git 元数据，请在 git 克隆内跑")
+
+    findings = summary["findings"]
+    missing = sum(1 for f in findings if f.kind == "missing")
+    untracked = sum(1 for f in findings if f.kind == "untracked")
+    detail = (
+        f"{summary['files']} 份正文 / {summary['refs']} 条引用路径 | "
+        f"死链 {missing} · 未入库未登记 {untracked} | "
+        f"已豁免 {len(summary['exempted'])} 条、整篇按包根计基准 {len(summary['scoped_files'])} 份"
+        "（通配与占位符不静态判定）"
+    )
+    if findings:
+        preview = "；".join(f.render() for f in findings[:5])
+        return Step(name, False, f"{detail} → {preview}")
+    return Step(name, True, detail)
 
 
 def step_capabilities() -> Step:
@@ -1212,6 +1254,7 @@ def main() -> int:
         step_bilingual_fact_parity(),
         step_calibration_evidence(),
         step_local_identity_hygiene(),
+        step_deliverable_refs(),
         step_capabilities(),
         step_dataset(),
         step_coverage(),

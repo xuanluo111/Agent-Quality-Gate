@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "note": "交付物正文引用路径核验（scripts/verify.py 的「交付物引用路径可复核」项）的豁免清单。两条铁律：① missing（仓库内根本不存在的死链）**不接受任何豁免**，只能改正文；这里只登记 untracked。② 每条必须写清「为什么克隆者拿不到却是正确写法」，写不出理由的应当回头修正文而不是加豁免。新增 untracked 引用而未登记本表 → verify 直接判红。",
+  "ref_exemptions": {
+    "reports/risk_ledger.json": {
+      "reason": "风险台账本体是每机运行时派生件，被 .gitignore:62 排除，是刻意设计（含全量条目与签字痕迹，不对外分发）。引用它的正文均已就地声明该边界：deliverables/aqg-2612/01-当前代评测报告.md §九「复核面边界」明写『台账本体…被 .gitignore 排除，克隆者能核的是 triage 快照与批级件内嵌快照，而非事实源』，00-增补说明同口径。属已披露的复核面边界，不是失效指针。"
+    }
+  },
+  "scope_exemptions": {
+    "deliverables/t43-2611": {
+      "reason": "该目录是一个**独立外发压缩包**的打包说明，正文路径基准是包根而非仓库根：§二「包内结构」里的 dataset/、runs/ 是包内目录，§三「明确排除」列出的 workspace/、logs/、reports/risk_ledger.json、models.json 恰恰是在声明『这些不进包』。用仓库 tracked 口径去要求它属于口径错配（把正确写法判成缺陷）。数据集在包内的真实落点是 dataset/t43_full_247.jsonl，MANIFEST.sha256 可逐文件校验。"
+    }
+  }
+}
