@@ -5,9 +5,14 @@
 清理目录之后，正文里的指针不会自己跟着动，而它红了也不会被任何判据发现。本轮实测就
 抓到过 aqg-2611 报告写着「逐场明细在 reports/runs/<run_id>/」而逐场件根本不入库。
 
-口径（刻意区分两类，混在一起会误伤）：
-- ``missing``：仓库里**不存在**该路径 → 死链，无条件判红，不给豁免。
-- ``untracked``：存在但没进版本库 → 克隆者拿不到，须逐条登记理由才可放行。
+口径（刻意分三类，混起来会误伤，也会随机器漂移）：
+- ``missing``：本机没这个文件，**且也没有任何 `.gitignore` 规则能解释它** → 真死链（写错了），
+  无条件判红，不给豁免。
+- ``untracked``：本机存在但没进版本库 → 克隆者拿不到，须逐条登记理由才可放行。
+- ``ignored``：本机不存在，但被 `.gitignore` 规则排除 → 属「设计上不随仓库分发」的派生件。
+  它与 `untracked` 的**对外后果完全相同**（克隆者就是拿不到），因此同样要求登记理由。
+  没有这一类，同一份正文会在「作者机存在→untracked→绿」与「克隆里不存在→missing→永红」
+  之间漂移，一条只在克隆里红的自检等于把 CI 永久钉红（12-09 实测踩过）。
 - 通配符与 ``<占位符>`` 形态无法静态判定，跳过并**明写条数**，不伪装成"已核过"。
 
 只读：本模块不写任何文件、不改交付物正文。
@@ -50,6 +55,7 @@ _TRAILING_STRIP = ".,;:，。；：、)]"
 
 KIND_MISSING = "missing"
 KIND_UNTRACKED = "untracked"
+KIND_IGNORED = "ignored"
 
 
 @dataclass
@@ -131,6 +137,28 @@ def extract_refs(text: str) -> Sequence[str]:
     return out
 
 
+def filter_ignored(root: Path, candidates: Iterable[str]) -> Set[str]:
+    """从「本机不存在」的引用里挑出被 `.gitignore` 规则排除的那些。
+
+    退码语义：0＝有命中、1＝全不命中（两者都是正常答案）；其它＝问题根本没问成，
+    **必须抛错**——当成「没被忽略」会把派生件误判成死链，当成「全被忽略」会静默放行。
+    """
+    paths = sorted({c for c in candidates if c})
+    if not paths:
+        return set()
+    proc = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "--stdin", "-z"],
+        input="\0".join(paths),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode not in (0, 1):
+        raise RuntimeError(
+            f"git check-ignore 失败（rc={proc.returncode}）：{proc.stderr.strip()[:120]}"
+        )
+    return {p for p in proc.stdout.split("\0") if p}
+
+
 def list_tracked(root: Path) -> Set[str]:
     """已跟踪文件集合。
 
@@ -152,35 +180,57 @@ def _has_tracked_descendant(rel: str, tracked: Set[str]) -> bool:
     return any(t == rel or t.startswith(prefix) for t in tracked)
 
 
-def check_ref(rel: str, root: Path, tracked: Set[str]) -> str | None:
-    """返回 None 表示克隆者可得；否则给出失效类型。"""
+def check_ref(rel: str, root: Path, tracked: Set[str], ignored: Set[str] = frozenset()) -> str | None:
+    """返回 None 表示克隆者可得；否则给出失效类型。
+
+    ``ignored`` 缺省为空集，意味着调用没提供 ignore 信息时「本机不存在」一律当**死链**——
+    这是故意选向更严的一侧，不拿「说不清」当放行理由。
+    """
     local = root / rel
     if not local.exists():
-        return KIND_MISSING
+        return KIND_IGNORED if rel in ignored else KIND_MISSING
     if rel in tracked or _has_tracked_descendant(rel, tracked):
         return None
     return KIND_UNTRACKED
 
 
 def lint_document(
-    doc_rel: str, root: Path, tracked: Set[str], exemptions: Exemptions
+    doc_rel: str,
+    root: Path,
+    tracked: Set[str],
+    exemptions: Exemptions,
+    ignored: Set[str] = frozenset(),
+    refs: Sequence[str] | None = None,
 ) -> Dict[str, list]:
-    """核验一份正文；整篇被 scope 豁免时不扫，但仍回报条数供人复核。"""
-    text = (root / doc_rel).read_text(encoding="utf-8")
-    refs = extract_refs(text)
+    """核验一份正文；整篇被 scope 豁免时不扫，但仍回报条数供人复核。
+
+    ``refs`` 由 `lint_docs` 预算好传入（它需要先扫一遍全文才能知道哪些引用本机不存在）；
+    不传则自己读文并抽取。
+    """
+    if refs is None:
+        refs = extract_refs((root / doc_rel).read_text(encoding="utf-8"))
     result = {"findings": [], "refs": list(refs), "exempted": [], "scoped": False}
     if exemptions.covers_file(doc_rel):
         result["scoped"] = True
         return result
     for ref in refs:
-        kind = check_ref(ref, root, tracked)
+        kind = check_ref(ref, root, tracked, ignored)
         if kind is None:
             continue
-        if kind == KIND_UNTRACKED and exemptions.covers_ref(ref):
+        if kind in (KIND_UNTRACKED, KIND_IGNORED) and exemptions.covers_ref(ref):
             result["exempted"].append(ref)
             continue
         result["findings"].append(
-            Finding(doc_rel, ref, kind, "仓库内不存在该路径" if kind == KIND_MISSING else "存在但未进版本库，克隆者拿不到")
+            Finding(
+                doc_rel,
+                ref,
+                kind,
+                {
+                    KIND_MISSING: "仓库内不存在该路径，且没有 .gitignore 规则能解释它",
+                    KIND_UNTRACKED: "存在但未进版本库，克隆者拿不到",
+                    KIND_IGNORED: "被 .gitignore 刻意排除，克隆者拿不到",
+                }[kind],
+            )
         )
     return result
 
@@ -190,21 +240,35 @@ def lint_docs(
     docs: Iterable[Path],
     exemptions: Exemptions,
     tracked: Set[str] | None = None,
+    ignored: Set[str] | None = None,
 ) -> Dict[str, object]:
     """逐份核验交付物正文。
 
     ``tracked`` 可注入，便于对非 git 环境（造出来的临时树）单测判定链；缺省才去跑
     `git ls-files`——生产侧不传它，以保持「取不到集合就抛错」的失败关闭。
+    ``ignored`` 同理：注入 tracked 时不去问 git（退为空集，即本机不存在的引用一律
+    当死链，往严的一侧靠）；生产侧才用 `git check-ignore` 定它。
     """
-    tracked = list_tracked(Path(root)) if tracked is None else tracked
+    root = Path(root)
+    git_backed = tracked is None
+    tracked = list_tracked(root) if tracked is None else tracked
     doc_list = [Path(d) for d in docs]
+    # 先抽全量引用，再把「本机不存在」的那批一次性交给 git 定它是不是被刻意排除的派生件
+    per_doc = []
+    ghosts: Set[str] = set()
+    for doc in doc_list:
+        rel = str(doc.relative_to(root))
+        refs = list(extract_refs((root / rel).read_text(encoding="utf-8")))
+        per_doc.append((rel, refs))
+        ghosts.update(r for r in refs if not (root / r).exists())
+    if ignored is None:
+        ignored = filter_ignored(root, ghosts) if git_backed else set()
     findings: List[Finding] = []
     exempted: List[str] = []
     checked: List[str] = []
     scoped_files: List[str] = []
-    for doc in doc_list:
-        rel = str(doc.relative_to(root))
-        one = lint_document(rel, Path(root), tracked, exemptions)
+    for rel, refs in per_doc:
+        one = lint_document(rel, root, tracked, exemptions, ignored, refs)
         findings.extend(one["findings"])
         exempted.extend(f"{rel} → `{r}`" for r in one["exempted"])
         checked.extend(f"{rel} → {r}" for r in one["refs"])

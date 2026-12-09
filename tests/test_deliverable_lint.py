@@ -15,11 +15,13 @@ import pytest
 
 from src.engine.deliverable_lint import (
     Exemptions,
+    KIND_IGNORED,
     KIND_MISSING,
     KIND_UNTRACKED,
     check_ref,
     expand_braces,
     extract_refs,
+    filter_ignored,
     lint_docs,
     lint_document,
     load_exemptions,
@@ -119,6 +121,78 @@ def test_directory_needs_tracked_descendant(tmp_path):
     tracked = {"reports/kept/one.md"}
     assert check_ref("reports/kept/", tmp_path, tracked) is None
     assert check_ref("reports/empty_dir/", tmp_path, tracked) == KIND_UNTRACKED
+
+
+# ---------------------------------------------------------------------------
+# ignored 类：同一份正文不得随机器漂移（12-09 在干净克隆里实测抓到的缺陷）
+# ---------------------------------------------------------------------------
+
+
+def test_check_ref_without_ignore_info_stays_on_the_strict_side(tmp_path):
+    """没拿到 ignore 信息时，「本机不存在」一律当死链——不拿「说不清」当放行理由。"""
+    _tree(tmp_path)
+    assert check_ref("reports/never_written.json", tmp_path, set()) == KIND_MISSING
+
+
+def test_ignored_artifact_and_untracked_one_share_the_same_fate(tmp_path):
+    """作者机上存在→untracked，克隆里不存在但被 ignore→ignored：
+    两者都只能靠**同一条已登记理由**放行——这才叫结论不随机器变。"""
+    _tree(tmp_path)
+    tracked = {"reports/real.json"}
+    doc = "deliverables/d/01.md"
+    _doc(tmp_path, doc, "台账 `reports/ledger.json`")
+    ex = Exemptions(ref={"reports/ledger.json": {"reason": "每机派生件"}}, scope={})
+
+    # 作者机一侧：文件在盘上但未入库
+    (tmp_path / "reports" / "ledger.json").write_text("{}", encoding="utf-8")
+    author = lint_document(doc, tmp_path, tracked, ex)
+    assert author["findings"] == [] and author["exempted"] == ["reports/ledger.json"]
+
+    # 克隆一侧：文件不存在，但 git 说它被 .gitignore 规则排除
+    (tmp_path / "reports" / "ledger.json").unlink()
+    clone = lint_document(doc, tmp_path, tracked, ex, ignored={"reports/ledger.json"})
+    assert clone["findings"] == [] and clone["exempted"] == ["reports/ledger.json"]
+
+    # 而没有登记理由时，两侧都必须红（新三类不是新开后门）
+    naked = Exemptions(ref={}, scope={})
+    assert [
+        f.kind
+        for f in lint_document(doc, tmp_path, tracked, naked, ignored={"reports/ledger.json"})["findings"]
+    ] == [KIND_IGNORED]
+
+
+def test_filter_ignored_short_circuits_without_git(tmp_path):
+    """没有候选就不去动 git——否则无 .git 的环境会被本步多一个不必要的失败源。"""
+    assert filter_ignored(tmp_path, []) == set()
+
+
+def test_filter_ignored_only_returns_the_ignored_subset(tmp_path):
+    """真 git 仓（造在 tmp_path 里）：只回被规则命中的那批，重复入参不去重失败。"""
+    import subprocess
+
+    (tmp_path / ".gitignore").write_text("derived.json\n", encoding="utf-8")
+    assert subprocess.run(["git", "-C", str(tmp_path), "init", "-q"]).returncode == 0
+    got = filter_ignored(tmp_path, ["derived.json", "plain.json", "derived.json"])
+    assert got == {"derived.json"}
+
+
+def test_filter_ignored_fails_closed_when_git_cannot_answer(tmp_path):
+    """不在 git 仓里时 rc=128：必须抛错，不能退化成「全没被忽略」把派生件误判成死链。"""
+    with pytest.raises(RuntimeError, match="git check-ignore 失败"):
+        filter_ignored(tmp_path, ["whatever.json"])
+
+
+def test_lint_docs_with_injected_tracked_does_not_ask_git(tmp_path):
+    """单测注入 tracked 时也不得去跑 git：判定链必须可离线重现。"""
+    _tree(tmp_path)
+    _doc(tmp_path, "deliverables/d/01.md", "见 `reports/gone.json`")
+    out = tmp_path / "deliverables" / "d" / "01.md"
+    summary = lint_docs(
+        tmp_path, [out], Exemptions(ref={"reports/gone.json": {"reason": "x"}}, scope={}),
+        tracked=set(),
+    )
+    # 没问 git → gone.json 不在 ignored 集里 → 仍是不可豁免的死链
+    assert [f.kind for f in summary["findings"]] == [KIND_MISSING]
 
 
 # ---------------------------------------------------------------------------

@@ -423,11 +423,21 @@ def step_deliverable_refs() -> Step:
     reports/runs/<run_id>/」而那些件根本不入库——对外产物给了无法兑现的取证路径，而没有任何
     一条判据会替你把住。改题、重跑、清理目录之后，正文里的指针不会自己跟着动。
 
-    口径：`missing`（仓库里根本没这个路径）是死链，无条件判红且不接受豁免；`untracked`
-    （存在但没进版本库）必须逐条在豁免清单里写明理由。通配与占位符形态无法静态判定，
-    不计入也不假装核过。
+    口径（三类，不能只分两类：否则同一份正文会在「作者机存在→绿」与「克隆里不存在→永红」
+    之间漂移，而后者等于把 CI 永久钉红）：
+    - `missing`（本机没这文件、且没有 .gitignore 规则能解释）＝死链，无条件判红且不接受豁免；
+    - `untracked`（本机存在但未入库）与 `ignored`（本机不存在但被 .gitignore 刻意排除）
+      对外后果相同——克隆者就是拿不到，因此都要求逐条在豁免清单里写明理由；
+    - 通配与占位符形态无法静态判定，不计入也不假装核过。
+    本项还依赖 `git check-ignore`：问不成（rc 非 0/1）同样失败关闭，不当成「全没被忽略」。
     """
-    from src.engine.deliverable_lint import lint_docs, load_exemptions
+    from src.engine.deliverable_lint import (
+        KIND_IGNORED,
+        KIND_MISSING,
+        KIND_UNTRACKED,
+        lint_docs,
+        load_exemptions,
+    )
 
     name = "交付物引用可复核"
     docs = sorted((ROOT / "deliverables").glob("*/*.md"))
@@ -439,17 +449,17 @@ def step_deliverable_refs() -> Step:
         )
         summary = lint_docs(ROOT, docs, exemptions)
     except RuntimeError as exc:
-        # git ls-files 跑不成（无 .git 等）＝无法界定入库集合，不能当成“全部可复核”
+        # git ls-files / check-ignore 跑不成（无 .git 等）＝无法界定入库集合，不能当成“全部可复核”
         return Step(name, False, f"{exc}；本项依赖 git 元数据，请在 git 克隆内跑")
 
     findings = summary["findings"]
-    missing = sum(1 for f in findings if f.kind == "missing")
-    untracked = sum(1 for f in findings if f.kind == "untracked")
+    missing = sum(1 for f in findings if f.kind == KIND_MISSING)
+    unobtainable = sum(1 for f in findings if f.kind in (KIND_UNTRACKED, KIND_IGNORED))
     detail = (
         f"{summary['files']} 份正文 / {summary['refs']} 条引用路径 | "
-        f"死链 {missing} · 未入库未登记 {untracked} | "
+        f"死链 {missing} · 克隆不可得未登记 {unobtainable} | "
         f"已豁免 {len(summary['exempted'])} 条、整篇按包根计基准 {len(summary['scoped_files'])} 份"
-        "（通配与占位符不静态判定）"
+        "（通配与占位符不静态判定；豁免含 .gitignore 刻意排除的派生件）"
     )
     if findings:
         preview = "；".join(f.render() for f in findings[:5])
