@@ -18,6 +18,7 @@ from src.engine.dataset import (
     select_smoke,
     write_jsonl,
 )
+from src.engine.lineage import dataset_epoch
 from src.models.schema import TestCase
 
 
@@ -171,7 +172,15 @@ def main() -> int:
     parser.add_argument(
         "--allow-unclassified-metadata",
         action="store_true",
-        help="逃生口：允许不注入分类元数据就重建 core。默认不允许——那种构建会静默换一代 dataset 指纹",
+        help="逃生口：允许不注入分类元数据就重建 core。默认不允许——那种构建会静默换一代 dataset 指纹；"
+        "用它还必须同时给出 --declare-epoch-switch 的切代理由",
+    )
+    parser.add_argument(
+        "--declare-epoch-switch",
+        metavar="REASON",
+        default=None,
+        help="与 --allow-unclassified-metadata 伴生的切代声明：一句可审计的理由，会连同新旧指纹写进 manifest。"
+        "代际由数据集哈希算出、仓里没有独立的切代登记表，所以不留理由就不放行",
     )
     args = parser.parse_args()
 
@@ -218,6 +227,29 @@ def main() -> int:
                 "确要产出未分类 core，请显式加 --allow-unclassified-metadata 并接受换代后果。"
             )
             return 1
+
+    # 逃生口不得单独成立：一个 flag 就能在任何目录造出一代新数据集，而切代在本仓是
+    # 受控事件（CONTRIBUTING：绝不为单项改动单独开切代窗口）。代际本身是由哈希算出来的，
+    # 仓里没有可供比对的切代登记表，所以这里能做的最硬约束是「必须同时留下一句可审计的
+    # 切代理由」：理由连同新旧指纹写进 manifest，让窗口内的人能看到这次换代是谁声明的。
+    # 两条护栏都在任何写操作之前退出（含 --dedupe-inputs 的原地重写）。
+    reason = str(args.declare_epoch_switch or "").strip()
+    if args.allow_unclassified_metadata and not reason:
+        print(
+            "ERROR: --allow-unclassified-metadata 必须与 --declare-epoch-switch \"<切代理由>\" 同现。"
+            "代际是 `dataset_sha256` 前 16 位、由数据内容算出，仓里没有独立的切代登记表："
+            "只要这个 flag 单独生效，任何目录随手一跑都能合法造出新代际。"
+            "现在用了逃生口就得同时写下一句可审计的理由（会连同新旧指纹写进 manifest）。"
+            "本次未写任何文件。"
+        )
+        return 1
+    if reason and not args.allow_unclassified_metadata:
+        print(
+            "ERROR: --declare-epoch-switch 只对 --allow-unclassified-metadata 有意义："
+            "没开逃生口时本次构建根本不换代，留下这条声明就是一条无主记录。"
+            "要么补上逃生口，要么去掉它。本次未写任何文件。"
+        )
+        return 1
 
     if args.dedupe_inputs:
         for path in inputs:
@@ -314,6 +346,14 @@ def main() -> int:
     }
     if args.smoke_inputs is not None:
         manifest["smoke"]["inputs"] = smoke_inputs
+    if args.allow_unclassified_metadata:
+        # 留痕：让「这次换代是声明过的」成为产物里可查的事实，而不是靠人回忆命令行了什么。
+        manifest["epoch_switch"] = {
+            "escape_hatch": True,
+            "declared_reason": reason,
+            "new_dataset_sha256": manifest["core"]["sha256"],
+            "new_epoch": dataset_epoch(manifest["core"]["sha256"]),
+        }
     if args.enrich_t43:
         manifest["t43"] = {
             "enriched": True,

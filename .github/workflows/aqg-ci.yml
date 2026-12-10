@@ -14,9 +14,12 @@ permissions:
 # 两条，**没有 workflow 级 timeout-minutes**。首版误把它放在顶层，push run 48470498719 因此
 # 整个文件解析失败（run 名退化成文件名、jobs 为空、一个 job 都没跑）——`yaml.safe_load` 只证
 # YAML 语法、不证 Actions schema，拦不住这类错。三个 job 各自声明同一上界，见 08 12.14。
+# 12-10 用户拍板把 hzg 纳入触发面：此前只列 main／dev，两次推 hzg 实测零 run
+# （`gh run list` 按 headSha 查不到）——那条线上的提交从未被门禁检过，合入时才是
+# 首次受检。多出的成本几乎为零：本 workflow 全离线、不调模型，一次 run 实测 57~74s。
 on:
   push:
-    branches: [ main, dev ]
+    branches: [ main, dev, hzg ]
   pull_request:
     branches: [ main ]
 
@@ -73,6 +76,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 要拿 PR 基线做对比就必须拿到第二个 commit 对象：默认 checkout 是 depth=1 的
+          # detached HEAD，只有 HEAD 一个 commit，`git diff <base> HEAD` 无从比起。
+          # 代价实测过：本仓全历史 325 提交 / 31.75 MiB pack，拉全量仍是秒级。
+          fetch-depth: 0
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -86,13 +94,44 @@ jobs:
         with:
           name: aqg-sbom
           path: sbom.json
-      - name: Audit pinned dependencies for known vulnerabilities
-        # 咨询级：把已知 CVE 报出来供人判断，不因私有网关镜像里解析不到的包而卡死流水线。
-        # 阻断式的供应链门禁由上面的 lock 完整性校验承担（可离线、可单测、口径稳定）。
-        # 12-10 复核过是否该升阻断，结论是不升：这一步的输出是"上游今天的快照"而不是仓库
-        # 自己的口径——实测 No known vulnerabilities found（约 9s，走 requirements.lock）。
-        # 上游哪天爆一个当下升不动的 CVE，它会直接把 main 线判红，那是运维事件；
-        # 真要给它牙齿，正确形态是只在 PR 触碰 requirements* 时阻断（需 paths 过滤），另立任务。
+      - name: Detect dependency-manifest changes
+        id: deps
+        # 本步只干一件事：把「这次改动有没有动依赖清单」算成一个布尔量。不拿第三方
+        # paths-filter action——那等于给供应链检查自己再引一个外部依赖与信任面。
+        # 只用 PR 事件：push 到 main 没有可比对的基线（base.sha 为空），而上游突发一个
+        # 升不动的 CVE 时，不该让主线因为一次无关提交变红——那是运维事件（12-10 复核结论）。
+        # 取的是全仓路径 glob：依赖三件都在根目录，但不用 `git diff HEAD^`——矩阵/重跑时
+        # HEAD^ 不一定是基线。
+        if: github.event_name == 'pull_request'
+        run: |
+          set -eu
+          base="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$base" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PR 事件里没拿到 base sha，按未触碰依赖处理（只咨询不阻断）"
+            exit 0
+          fi
+          touched="$(git diff --name-only "$base" HEAD -- 'requirements*' 'pyproject.toml' | head -3 | tr '\n' ' ')"
+          if [ -n "$touched" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "本次 PR 触碰依赖清单：$touched"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "本次 PR 未触碰依赖清单：已知漏洞只报告不阻断"
+          fi
+      - name: "Audit pinned dependencies (blocking: manifests changed)"
+        # 12-10 A3 给这一步装上牙齿：只在本次 PR 真的改了 requirements*／pyproject.toml
+        # 时阻断——那才是本次改动引入的供应链风险。本机上无法验证真实生效：只能验
+        # YAML 结构与这段 shell 的分支输出，`if:` 的真值只能等一次真 PR 在 CI 上验。
+        if: steps.deps.outputs.changed == 'true'
+        run: pip-audit -r requirements.lock --progress-spinner off
+      - name: "Audit pinned dependencies (advisory: manifests untouched)"
+        # 咨询级：把已知 CVE 报出来供人判断，不因上游今天的快照或私有网关镜像里
+        # 解析不到的包而卡死流水线（12-10 实测 No known vulnerabilities found，约 9s）。
+        # 两条审计步互斥：同一次 job 只跑其中一条——两条都跑会白多花十秒，还会在
+        # 同一个 run 里留下两份口径不同的审计结论，事后分不清哪条算数。
+        # 可离线、可单测、口径稳定的那份硬度仍由 lock 完整性校验承担（见 offline-checks）。
+        if: steps.deps.outputs.changed != 'true'
         continue-on-error: true
         run: pip-audit -r requirements.lock --progress-spinner off
 

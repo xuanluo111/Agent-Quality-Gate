@@ -38,7 +38,7 @@ make verify        # 提交前基线：离线层全部项（单测/条数声明/
 
 - 数据集指纹（`dataset_epoch`）变化即"切代"，风险台账会跨代重新基线——**不要用数据集变更冒充模型退化**；
 - 修改题面/断言是重大决定：走人工评审，禁止为了让门禁或判据自检"变绿"而放宽裁判与断言；
-- 用 `python scripts/build_suite.py --dedupe-inputs --enrich-t43` 清理回归集重复行；该命令去重后**照样重建 `cases/core_suite.jsonl`**，因此必须带 `--enrich-t43`——`difficulty`／`env_type` 只靠该 flag 注入，漏它会把分类洗成 `unclassified` 并静默换一代 `dataset_epoch`（12-10 起缺 flag 且输入无分类字段时 `build_suite.py` 在任何写操作前非零退出，确要产出未分类 core 须显式加 `--allow-unclassified-metadata`）；构建后 `id` 仍有重复会直接非零退出；
+- 用 `python scripts/build_suite.py --dedupe-inputs --enrich-t43` 清理回归集重复行；该命令去重后**照样重建 `cases/core_suite.jsonl`**，因此必须带 `--enrich-t43`——`difficulty`／`env_type` 只靠该 flag 注入，漏它会把分类洗成 `unclassified` 并静默换一代 `dataset_epoch`（12-10 起缺 flag 且输入无分类字段时 `build_suite.py` 在任何写操作前非零退出，确要产出未分类 core 须显式加 `--allow-unclassified-metadata`，并同时给出 `--declare-epoch-switch "<切代理由>"`——理由会连同新指纹写进 manifest 的 `epoch_switch`，供切代窗口核对）；构建后 `id` 仍有重复会直接非零退出；
 - 新能力用例必须进 smoke（`--must-include feature:<name>`），`select_smoke` 按 tag 轮转且每家族最多占 3 槽位。
 
 ## 判据自检（C01）

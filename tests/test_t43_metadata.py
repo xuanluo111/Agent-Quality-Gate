@@ -309,11 +309,17 @@ def test_build_suite_cli_blocks_uncategorized_rebuild_before_any_write(tmp_path,
 
 
 def test_build_suite_cli_escape_hatch_is_explicit(tmp_path, monkeypatch):
-    """换代只能是主动决定：显式加 `--allow-unclassified-metadata` 才放行未分类产物。"""
+    """换代只能是主动决定：逃生口 + 切代声明两者同现才放行未分类产物。
+
+    12-10 收紧：以前只要一个 flag 就能在任何目录洗出新代际，而代际是由内容哈希算出
+    的、没有可供比对的切代登记表——所以现在必须同时留下一句可审计的理由，并让它进入
+    manifest 成为产物里可查的事实。
+    """
     import scripts.build_suite as build_script
 
     source = tmp_path / "source.jsonl"
     output = tmp_path / "core.jsonl"
+    manifest = tmp_path / "manifest.json"
     # 两条必须用不同 input：构建默认按 id **与输入哈希**去重，同题面会塌成一条
     _write_cases(
         source,
@@ -324,7 +330,8 @@ def test_build_suite_cli_escape_hatch_is_explicit(tmp_path, monkeypatch):
         [
             "build_suite.py", "--inputs", str(source), "--output", str(output),
             "--smoke", str(tmp_path / "smoke.jsonl"), "--smoke-source", str(source),
-            "--manifest", str(tmp_path / "manifest.json"), "--allow-unclassified-metadata",
+            "--manifest", str(manifest), "--allow-unclassified-metadata",
+            "--declare-epoch-switch", "W5b 切代窗口：按新题面重基线台账",
         ],
     )
 
@@ -332,6 +339,105 @@ def test_build_suite_cli_escape_hatch_is_explicit(tmp_path, monkeypatch):
     rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(rows) == 2
     assert all(not row.get("difficulty") for row in rows), "逃生口产出的就是未分类 core（这正是它的代价）"
+
+    record = json.loads(manifest.read_text(encoding="utf-8"))["epoch_switch"]
+    assert record["escape_hatch"] is True
+    assert record["declared_reason"] == "W5b 切代窗口：按新题面重基线台账"
+    assert record["new_dataset_sha256"] and record["new_epoch"] == record["new_dataset_sha256"][:16], (
+        "留痕里的代际必须是新指纹的前 16 位，否则窗口里没法比对"
+    )
+
+
+def test_build_suite_cli_escape_hatch_alone_is_blocked_before_any_write(tmp_path, monkeypatch, capsys):
+    """只带逃生口不带理由 → 非零退出且不写任何产物：这本身就是 A5 要堵的口子。"""
+    import scripts.build_suite as build_script
+
+    source = tmp_path / "source.jsonl"
+    _write_cases(source, [_case(id="a"), _case(id="b")])
+    before = source.read_text(encoding="utf-8")
+    outputs = [tmp_path / name for name in ("core.jsonl", "smoke.jsonl", "manifest.json")]
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "build_suite.py", "--inputs", str(source), "--output", str(outputs[0]),
+            "--smoke", str(outputs[1]), "--smoke-source", str(source),
+            "--manifest", str(outputs[2]), "--allow-unclassified-metadata", "--dedupe-inputs",
+        ],
+    )
+
+    assert build_script.main() == 1
+    assert not any(path.exists() for path in outputs), "被拦下时不应已经写出任何产物"
+    assert source.read_text(encoding="utf-8") == before, "去重排在护栏之后，不得先改输入件"
+    assert "--declare-epoch-switch" in capsys.readouterr().out
+
+
+def test_build_suite_cli_blank_epoch_reason_does_not_open_the_hatch(tmp_path, monkeypatch):
+    """空白理由不算声明：否则 `--declare-epoch-switch \" \"` 就是一个合法的空头通行证。"""
+    import scripts.build_suite as build_script
+
+    source = tmp_path / "source.jsonl"
+    _write_cases(source, [_case(id="a"), _case(id="b")])
+    output = tmp_path / "core.jsonl"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "build_suite.py", "--inputs", str(source), "--output", str(output),
+            "--smoke", str(tmp_path / "smoke.jsonl"), "--smoke-source", str(source),
+            "--manifest", str(tmp_path / "manifest.json"), "--allow-unclassified-metadata",
+            "--declare-epoch-switch", "   ",
+        ],
+    )
+
+    assert build_script.main() == 1
+    assert not output.exists()
+
+
+def test_build_suite_cli_orphan_epoch_declaration_is_rejected(tmp_path, monkeypatch, capsys):
+    """只声明不换代也是错：产物里会躺下一条无主的切代记录，比没有更误人。"""
+    import scripts.build_suite as build_script
+
+    source = tmp_path / "source.jsonl"
+    rows = [
+        {**_case(id="a", input="第一个题面").model_dump(), "difficulty": "easy", "env_type": "programmatic"},
+        {**_case(id="b", input="第二个题面").model_dump(), "difficulty": "hard", "env_type": "programmatic"},
+    ]
+    source.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
+    )
+    output = tmp_path / "core.jsonl"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "build_suite.py", "--inputs", str(source), "--output", str(output),
+            "--smoke", str(tmp_path / "smoke.jsonl"), "--smoke-source", str(source),
+            "--manifest", str(tmp_path / "manifest.json"),
+            "--declare-epoch-switch", "本次其实不换代",
+        ],
+    )
+
+    assert build_script.main() == 1
+    assert not output.exists()
+    assert "无主记录" in capsys.readouterr().out
+
+
+def test_build_suite_cli_normal_build_carries_no_epoch_switch_record(tmp_path, monkeypatch):
+    """护栏不得污染常规路径：带 --enrich-t43 的正式构建 manifest 里不该出现切代痕迹。"""
+    import scripts.build_suite as build_script
+
+    source = tmp_path / "source.jsonl"
+    _write_cases(source, [_case(id="a"), _case(id="b")])
+    manifest = tmp_path / "manifest.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "build_suite.py", "--inputs", str(source), "--output", str(tmp_path / "core.jsonl"),
+            "--smoke", str(tmp_path / "smoke.jsonl"), "--smoke-source", str(source),
+            "--manifest", str(manifest), "--enrich-t43",
+        ],
+    )
+
+    assert build_script.main() == 0
+    assert "epoch_switch" not in json.loads(manifest.read_text(encoding="utf-8"))
 
 
 def test_build_suite_cli_allows_build_when_inputs_are_already_classified(tmp_path, monkeypatch):
