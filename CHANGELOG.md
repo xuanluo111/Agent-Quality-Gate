@@ -32,12 +32,13 @@
 
 ### 2026-12-10（同日续四）：push 后 CI 当场解析失败——上界写错了层级，本机三层自检结构性拦不住
 
-- **触发**：用户拍板「按你建议 达到条件就合」后推 `feat` 线。L3 深度审查 `findings_count=0`、祖先判定成立、纯快进 `27cbe23..0e8d56f`、`ls-remote` 与本地逐位一致；但 PR #3 新 run **`48470498719` conclusion=failure**——合入条件不成立，**本批停在门口未合**。
+- **触发**：用户拍板「按你建议 达到条件就合」后推 `feat` 线。L3 深度审查 `findings_count=0`、祖先判定成立、纯快进 `27cbe23..0e8d56f`、`ls-remote` 与本地逐位一致；但 PR #3 新 run **`48470498719` conclusion=failure**——合入条件不成立，**第一次 push 后真的停在门口没合**（修好后才合，见本节末「四线最终实况」）。
 - **根因（自己的错，不是环境故障）**：上一批把 `timeout-minutes: 15` 写在了 workflow **顶层**。当场核官方 workflow 语法页：`timeout-minutes` 只有 `jobs.<job_id>.timeout-minutes` 与 `jobs.<job_id>.steps[*].timeout-minutes` 两处，**无顶层键**。签名三个：run 的 `name` 退化成 `.github/workflows/aqg-ci.yml`（而非 `AQG CI`）、`/jobs` 返回空、该 commit 的 `check-runs` **0 条**——即文件未通过解析、**一个 job 都没跑**（连失败日志都不存在）。
 - **为什么本机全绿却红在 CI**：`pytest` 1939 条与 `verify` 27 项全查仓库内容与判据，**无一项解析 `.github/workflows/**`**；上一批写进提交信息的「验证方式」`yaml.safe_load` 只证 YAML 合法、不证 Actions schema 合法，当场给了假信心。这不是「为变绿放宽断言」，而是**声称的验证强度超过了验证手段**——错在口径，不在判据。
 - **Fixed（`.github/workflows/aqg-ci.yml`）**：删顶层那行，把**同一个 15 分钟分别写进三个 job**（`offline-checks`／`supply-chain`／`pr-comment`），并把「只能写 job 级」＋本次 run id 写进注释当出处。**不是删上界**：不写该键的默认上界是 360 分钟，等于没有上界。**语义差别**：job 级是「每个 job 至多 15 分钟」而非「整条流水线至多 15 分钟」；三 job 并行、实测最慢 1m7s，per-job 上界同样能把真挂死在一刻钟内判红。
 - **时点实测**（不随后续提交更新）：`yaml.safe_load` 读回顶层键 `['name', 'permissions', 'on', 'jobs']`，比对官方白名单得「不在官方语法表内的顶层键：**无**」；三 job `timeout-minutes=15`；`offline-checks` 10 步无 `continue-on-error`、`supply-chain` 6 步仍留 pip-audit 一处。回归：`pytest -q` **1939 passed**（零代码改动）、`verify` **rc=0 / 27 项全 [OK]**、`baseline.sh check` ✅ 零污染。上一批的登记口径（CHANGELOG 同日上条、`06` 裁决行 12、`08` 12.13）里的「workflow 级」说法**同批就地标改**，不留着误导下一位读者。
 - **登记待拍板（`06` 裁决行 15）**：建议给 `verify` 加一步「workflow 顶层键白名单 ＋ 每个 job 的键白名单」（纯本地读 YAML、零网络、可单测），但**诚实写清它只拦得住「未知键」这一类**，拦不住表达式语义错与取值非法——不得对外说成「CI 可在本机预演」。本批不自用。
+- **四线最终实况（12-10，全部当场命令）**：修复两笔 `8e4a329`／`a7b0dc2` 重推后 run **`48474186181` 四 job 全 success且 run 名回到 `AQG CI`**（即文件真被解析）；其中 `Lint test cases (K13)` 步 `conclusion=success` 且已无 `continue-on-error`——**升阻断后第一次在有牙状态下跑过且未误拦**；干净 runner 上第 27 项实报「76 个 md × 306 张表格 0 违例」、`声明条数自检 1939 == 1939 中英一致`、离线单测 `1938 passed, 1 skipped`（本机 1939，差的仍是台账样本那条 skip，未为此改断言）。PR #3 于 04:46:21Z 以 **merge commit `c6a85085…`** 合入（两父实测为 `7bb1fc5` ＋ `a7b0dc2`，非 squash，五笔提交均保留）；`dev`／`hzg` 纯快进至同一 SHA，`ls-remote` 逐位核验。`main` push run `48474476060` 与 `dev` push run `48475636360` 均 **success**（dev 上 `pr-comment` 按 `if` 正确 skip），而 **`hzg` 的 push 未产生任何 run**——再一次实测证实它不在触发面。
 
 ### 2026-12-10（同日续三）：把三项待拍板按实测拆开——CI 上界与一处豁免升级，并新立第 27 项「表格列数一致」（不切代、零模型调用）
 
