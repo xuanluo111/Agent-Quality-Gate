@@ -5,7 +5,8 @@
 - 默认（离线）：pytest、六项能力端到端自检、数据集重建与确定性、题面地基体检
   （C01 判据自检 / C04 可判率与重复率 / C03 spec_leak / K13 case lint /
   C14′ fixture 预检）、台账责任入账体检（M1）、入库件本机身份扫描（T19）、
-  判据支路承载扫描（无桩支路改死了也不会红）、README 中英事实一致性扫描（T48）。
+  判据支路承载扫描（无桩支路改死了也不会红）、表格列数扫描（单元里一个未转义的裸竖线
+  会把表格行静默拆列）、README 中英事实一致性扫描（T48）。
   全程 0 成本，不读 API Key，可以反复跑。
 - --live：真机跑 smoke 前几条，体检产物与报告章节；再加 --repeat 验证 pass^k。
 
@@ -797,6 +798,110 @@ def step_guidance_branch_coverage() -> Step:
     )
 
 
+# GFM 表格分隔行：`|---|:--:|` 形态。要求前后都有竖线，单独的 `---`（水平线／front matter）
+# 不是表格，不进扫描面。
+TABLE_SEP_RX = re.compile(r"^\|[\s:|-]+\|$")
+TABLE_FENCE_PREFIXES = ("```", "~~~")
+
+
+def md_cell_count(line: str) -> int:
+    """按 GFM 口径数一行的列数：先摘掉 `\\|` 转义竖线，再按剩下的竖线切分。
+
+    只摘转义、**不摘行内代码里的裸竖线**——裸竖线照样参与拆列，正是本检要抓的缺陷：
+    12-10 实测待做清单里一个写进反引号样本的未转义 `|`，把那行从 4 列裂成 9 列。
+    """
+    return len(line.replace("\\|", "").split("|")) - 2
+
+
+def markdown_table_column_gaps(entries: list) -> tuple:
+    """列出「数据行列数 ≠ 表头列数」的表格行（entries 为 `(相对路径, 正文)` 序列）。
+
+    返回 `(violations, tables)`：`tables` 是扫到的表格块数，用来把「扫过了且干净」
+    与「什么都没扫到」区分开。围栏代码块内部一律跳过——那里的竖线是示例而不是排版。
+    识别口径故意取窄（表头以竖线开头 + 下一行是带首尾竖线的分隔行）：12-10 实测本仓
+    全部表格都落在该口径内（**0 处盖不住**，单独的 `---` 共 833 处正确排除），
+    宁窄不漏比宁漏不误判重要。表格张数不写进注释：它随文档新增而变，钉死就是埋假红。
+    """
+    violations = []
+    tables = 0
+    for rel, text in entries:
+        lines = text.splitlines()
+        fence = False
+        index = 0
+        while index < len(lines):
+            stripped = lines[index].strip()
+            if stripped.startswith(TABLE_FENCE_PREFIXES):
+                fence = not fence
+                index += 1
+                continue
+            following = lines[index + 1].strip() if index + 1 < len(lines) else ""
+            if fence or not stripped.startswith("|") or not TABLE_SEP_RX.match(following):
+                index += 1
+                continue
+            declared = md_cell_count(stripped)
+            tables += 1
+            cursor = index + 2
+            while cursor < len(lines):
+                row = lines[cursor].strip()
+                if row.startswith(TABLE_FENCE_PREFIXES) or not row.startswith("|"):
+                    break
+                actual = md_cell_count(row)
+                if actual != declared:
+                    hint = "（多出的列往往来自单元里未转义的裸竖线）" if actual > declared else "（丢了闭合竖线？）"
+                    violations.append(f"{rel}:{cursor + 1} 表头 {declared} 列而该行 {actual} 列{hint}")
+                cursor += 1
+            index = cursor
+    return violations, tables
+
+
+def step_markdown_table_integrity() -> Step:
+    """每一张已入库表格的数据行列数必须等于表头列数（12-10 由待做清单裁决行立起）。
+
+    为何它该进机器而 `CONTRIBUTING.md`「文档内引用写法」那三条故意不进：行号天然会漂，
+    把它做成硬门禁会把无关提交持续判红、反而诱使人删引用；而「数据行列数 ≠ 表头」是
+    **零假阳、不依赖存量位置**的事实错——它不会自己变对，只会静默把表格渲染成错位。
+    12-10 那处 9 列 vs 4 列就躺了一整批，当时 26 项自检无一拦得住，靠人眼才看见。
+
+    扫描面走 `git ls-files`（同构建口径项，必须关 `core.quotepath`，否则中文命名路径被
+    转义成八进制后 `endswith(".md")` 静默失配）。12-10 落地时实测全仓表格 **0 处违例**，
+    所以本项从第一天起就是**全量断言、不带豁免清单**——按增量作用域判反而要依赖 diff 基线，
+    而 CI 的 PR 事件是 detached HEAD，基线本身不可靠。取不到扫描面一律**失败关闭**。
+    """
+    name = "表格列数一致"
+    listed = _run(["git", "-c", "core.quotepath=false", "ls-files", "*.md"])
+    if listed.returncode != 0:
+        return Step(
+            name,
+            False,
+            f"git ls-files 执行失败（rc={listed.returncode}）：无法界定扫描面，{_tail(listed.stderr, 2)}",
+        )
+    entries = []
+    unreadable = 0
+    for rel in listed.stdout.splitlines():
+        if not rel.endswith(".md"):
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        try:
+            entries.append((rel, path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError):
+            unreadable += 1
+    if not entries:
+        return Step(name, False, "扫描面里没有可读的 .md：无法判定表格是否拆列，按失败关闭")
+
+    violations, tables = markdown_table_column_gaps(entries)
+    tail = f"，另跳过 {unreadable} 个不可读 md" if unreadable else ""
+    if violations:
+        shown = "、".join(violations[:6]) + ("…" if len(violations) > 6 else "")
+        return Step(
+            name,
+            False,
+            f"{len(violations)} 行表格列数与表头不一致（渲染时会静默错位）：{shown}{tail}",
+        )
+    return Step(name, True, f"{len(entries)} 个 md × {tables} 张表格的数据行列数均与表头一致{tail}")
+
+
 def step_dataset() -> Step:
     before = {name: _sha256(ROOT / "cases" / name) for name in DATASET_FILES if (ROOT / "cases" / name).is_file()}
     # manifest 带 generated_at，重建必然改动时间戳。数据集内容没变时把它还原，
@@ -1484,6 +1589,7 @@ def main() -> int:
         step_dataset(),
         step_build_command_parity(),
         step_guidance_branch_coverage(),
+        step_markdown_table_integrity(),
         step_coverage(),
         step_oracle_selfcheck(),
         step_judgeability(),
