@@ -38,6 +38,34 @@ DEFAULT_MUST_INCLUDE = [
 # 通用能力扩展集每个家族只留一条快速回归探针，避免 20 条同族题挤掉旧高风险用例。
 DEFAULT_SMOKE_ONCE = ["capability:data-analysis", "capability:fact-reliability"]
 
+# `difficulty`／`env_type` 不在任何输入源里（三个源共 334 行实测 0 条带该两字段），
+# 全靠 `--enrich-t43` 注入。漏它**不报错**：分类全塌成 unclassified、core 内容变、
+# 指纹当场换一代（12-10 实测 `3d1afcb71bb78c99` → `4d4e81074db8c69b`）。而 `--dedupe-inputs`
+# 去重后照样走到写盘，也会顺手重建 core——故闸必须落在**任何写操作之前**：
+# `src.engine.dataset.build_suite()` 是先写盘后算 audit，事后检就晚了。
+CLASSIFICATION_FIELDS = ("difficulty", "env_type")
+
+
+def missing_classification_counts(paths: list[str]) -> dict:
+    """按原始行统计缺分类字段的条数（不经 Schema，避免默认值歧义）。"""
+    rows = 0
+    missing = {field: 0 for field in CLASSIFICATION_FIELDS}
+    for path in paths:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # 坏行交给 load_cases 去报错，此处不抢先定性
+            if not isinstance(record, dict):
+                continue
+            rows += 1
+            for field in CLASSIFICATION_FIELDS:
+                if not record.get(field):
+                    missing[field] += 1
+    return {"rows": rows, "missing": missing}
+
 
 def dedupe_file(path: Path) -> dict:
     """按 id 保留首条、原地重写。
@@ -140,6 +168,11 @@ def main() -> int:
         action="store_true",
         help="先把输入文件按 id 去重（保留首条）再构建：重复条目只会让 --suite regression 白烧一遍钱",
     )
+    parser.add_argument(
+        "--allow-unclassified-metadata",
+        action="store_true",
+        help="逃生口：允许不注入分类元数据就重建 core。默认不允许——那种构建会静默换一代 dataset 指纹",
+    )
     args = parser.parse_args()
 
     transform = None
@@ -170,6 +203,21 @@ def main() -> int:
     if not inputs:
         print("没有可用的输入数据集")
         return 1
+
+    # 失败关闭：不带 --enrich-t43 而输入缺分类字段，必然洗出一个新代际。
+    # 放在 --dedupe-inputs 之前：去重会原地重写输入文件，被拦下时不应已经改到了仓库。
+    if not args.enrich_t43 and not args.allow_unclassified_metadata:
+        probe = missing_classification_counts(inputs)
+        blocked = {field: n for field, n in probe["missing"].items() if n}
+        if blocked:
+            preview = "、".join(f"{field} 缺 {n} 条" for field, n in blocked.items())
+            print(
+                f"ERROR: 未开 --enrich-t43，而输入里 {preview}（共 {probe['rows']} 行）。"
+                "这两个分类字段全靠该 flag 注入，照此构建会把它们洗成 unclassified，"
+                "core 内容变、dataset 指纹当场换一代——不是报错，是静默换代。"
+                "确要产出未分类 core，请显式加 --allow-unclassified-metadata 并接受换代后果。"
+            )
+            return 1
 
     if args.dedupe_inputs:
         for path in inputs:

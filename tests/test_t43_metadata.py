@@ -260,3 +260,102 @@ def test_build_suite_cli_writes_t43_and_oracle_audit(tmp_path, monkeypatch):
     assert payload["t43"]["env_type_distribution"] == {"programmatic": 1}
     assert payload["oracle_audit"]["total_cases"] == 1
     assert "oracle_kill_rate" in payload["oracle_audit"]
+
+
+def test_missing_classification_counts_is_line_level_and_tolerant(tmp_path):
+    """纯函数计数：只数「缺字段」，坏行与非对象行不抢先定性（那些交给 `load_cases` 报错）。"""
+    import scripts.build_suite as build_script
+
+    path = tmp_path / "mixed.jsonl"
+    classified = json.dumps({**_case(id="ok").model_dump(), "difficulty": "easy", "env_type": "programmatic"}, ensure_ascii=False)
+    path.write_text(
+        "\n".join([classified, json.dumps(_case(id="bare").model_dump(), ensure_ascii=False), "", "{坏行", "[1, 2]"]) + "\n",
+        encoding="utf-8",
+    )
+
+    probe = build_script.missing_classification_counts([str(path)])
+    assert probe["rows"] == 2, "空行、无法解析的行、非对象行都不计入总数"
+    assert probe["missing"] == {"difficulty": 1, "env_type": 1}, "已分类的那条不得被算成缺失"
+
+
+def test_build_suite_cli_blocks_uncategorized_rebuild_before_any_write(tmp_path, monkeypatch, capsys):
+    """不带 `--enrich-t43` 而输入缺分类字段 → 非零退出，且不留任何写入痕迹。
+
+    12-10 查到的静默换代入口：那种构建当年 rc=0，把 core 指纹从 3d1afcb71bb78c99
+    洗成 4d4e81074db8c69b。护栏必须落在**写盘之前**——`src.engine.dataset.build_suite()`
+    先写盘后算 audit，事后检已污染；而 `--dedupe-inputs` 会原地重写输入件，也得排在它后面。
+    """
+    import scripts.build_suite as build_script
+
+    source = tmp_path / "source.jsonl"
+    _write_cases(source, [_case(id="a"), _case(id="a"), _case(id="b")])
+    before = source.read_text(encoding="utf-8")
+    outputs = [tmp_path / name for name in ("core.jsonl", "smoke.jsonl", "manifest.json")]
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "build_suite.py", "--inputs", str(source), "--output", str(outputs[0]),
+            "--smoke", str(outputs[1]), "--smoke-source", str(source),
+            "--manifest", str(outputs[2]), "--dedupe-inputs",
+        ],
+    )
+
+    assert build_script.main() == 1
+    assert not any(path.exists() for path in outputs), "被拦下时不应已经写出任何产物"
+    assert source.read_text(encoding="utf-8") == before, "去重也不得在护栏之前改动输入件"
+    message = capsys.readouterr().out
+    assert "--enrich-t43" in message and "--allow-unclassified-metadata" in message
+    assert "3" in message, "报错要说清影响了多少行，否则没人知道该查哪"
+
+
+def test_build_suite_cli_escape_hatch_is_explicit(tmp_path, monkeypatch):
+    """换代只能是主动决定：显式加 `--allow-unclassified-metadata` 才放行未分类产物。"""
+    import scripts.build_suite as build_script
+
+    source = tmp_path / "source.jsonl"
+    output = tmp_path / "core.jsonl"
+    # 两条必须用不同 input：构建默认按 id **与输入哈希**去重，同题面会塌成一条
+    _write_cases(
+        source,
+        [_case(id="a", input="计算第一个数据集的总和"), _case(id="b", input="计算第二个数据集的总和")],
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "build_suite.py", "--inputs", str(source), "--output", str(output),
+            "--smoke", str(tmp_path / "smoke.jsonl"), "--smoke-source", str(source),
+            "--manifest", str(tmp_path / "manifest.json"), "--allow-unclassified-metadata",
+        ],
+    )
+
+    assert build_script.main() == 0
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 2
+    assert all(not row.get("difficulty") for row in rows), "逃生口产出的就是未分类 core（这正是它的代价）"
+
+
+def test_build_suite_cli_allows_build_when_inputs_are_already_classified(tmp_path, monkeypatch):
+    """护栏只拦「会塌分类」的构建：输入已带分类字段时，不带 flag 也该正常通过。"""
+    import scripts.build_suite as build_script
+
+    source = tmp_path / "source.jsonl"
+    output = tmp_path / "core.jsonl"
+    source.write_text(
+        json.dumps(
+            {**_case(id="a").model_dump(), "difficulty": "easy", "env_type": "programmatic"},
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "build_suite.py", "--inputs", str(source), "--output", str(output),
+            "--smoke", str(tmp_path / "smoke.jsonl"), "--smoke-source", str(source),
+            "--manifest", str(tmp_path / "manifest.json"),
+        ],
+    )
+
+    assert build_script.main() == 0
+    assert output.exists()

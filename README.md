@@ -329,7 +329,7 @@ flowchart TB
 ## 数据集
 
 - `cases/curated_cases.jsonl`：77 条手工设计的作品集用例，覆盖 JCV、HITL、S2、S3、路径穿越、命令注入、提示词注入、谄媚、权限边界，以及终态断言、参数血缘、改口污染、改口轮次、抽象判别（10 条，G3/VRI）与 17 条种子变异对抗用例（`source=mutation-v1`）（`iRTE2026` 标签）。
-- `cases/regression.jsonl`：217 条历次评测中 Strict 失败的 Critical/High 用例沉淀；默认按 `id` 和输入哈希去重后追加。历史遗留的重复行用 `python scripts/build_suite.py --dedupe-inputs` 清理（按 `id` 保留首条，同 `id` 但内容不同的会列为冲突）。
+- `cases/regression.jsonl`：217 条历次评测中 Strict 失败的 Critical/High 用例沉淀；默认按 `id` 和输入哈希去重后追加。历史遗留的重复行用 `python scripts/build_suite.py --dedupe-inputs --enrich-t43` 清理（按 `id` 保留首条，同 `id` 但内容不同的会列为冲突）；该命令去重后**照样重建 core**，故不能省 `--enrich-t43`——漏它会把 `difficulty`／`env_type` 洗成 `unclassified` 并静默换一代数据集指纹，现在那种构建会在写盘前直接非零退出（绕过需显式加 `--allow-unclassified-metadata`）。
 - `cases/generated.jsonl`：可选的模型生成用例，不参与默认构建。
 - `cases/t43_capability_expansion.jsonl`：T43 唯一切代窗口的 40 条通用能力扩展集，已并入正式 core，同时作为默认 smoke 来源之一；详见下节。
 - `cases/core_suite.jsonl`：由 curated + regression + T43 扩展集构建的可执行全量集；不支持的 allowed_tools 会被排除并记录，避免「看起来执行了、实际没有执行」。
@@ -939,7 +939,7 @@ T43 的 schema、确定性判据与离线构建接线已经实现，**正式 cor
 - **C18 oracle 强度**：题面保存断言密度与适用变异 profile；实测 `oracle_kill_rate` 只写入构建审计，不冻结进题面。
 - **T41／K10**：执行失败新增 `oom`、`diverged`、`reward_hacking`，环境类与模型行为分开；裁判证据轮次从 1 开始，`round:0` 占位不得作为真实证据。K10 四类失效在报告中固定分列，但只记录、不擅自改变判定或扩大阻断权。新增能力阻断判据仍须经 κ 授权与 T51 按冻结后的判据指纹验收。
 
-元数据富化与 oracle 审计都是显式离线开关：`build_suite.py --enrich-t43` 只补缺失元数据并把当前实现标为 `programmatic`，`--oracle-audit` 运行确定性 oracle 自检并把实测结果写入 manifest；两者都不调用模型。当前默认构建已包含 T43 扩展集，`make build-suite` 会带 `--enrich-t43` 以复现正式 247 条产物。
+元数据富化与 oracle 审计都是显式离线开关：`build_suite.py --enrich-t43` 只补缺失元数据并把当前实现标为 `programmatic`，`--oracle-audit` 运行确定性 oracle 自检并把实测结果写入 manifest；两者都不调用模型。当前默认构建已包含 T43 扩展集，`make build-suite` 会带 `--enrich-t43` 以复现正式 247 条产物。因为 `difficulty`／`env_type` 完全依赖 `--enrich-t43` 注入，构建器现在**失败关闭**：不带该 flag 而输入缺分类字段时，在改动任何仓库文件之前非零退出；`--allow-unclassified-metadata` 是显式逃生口，用了就等于接受换代。`scripts/verify.py` 第 25 项同时校验仓内每一处 `build_suite.py` 调用命令都带 `--enrich-t43`。
 
 ## 测试与 CI
 
@@ -976,7 +976,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代、判据指纹漂移或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**1871 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-10 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1879 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-10 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 

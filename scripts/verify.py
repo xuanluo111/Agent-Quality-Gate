@@ -585,9 +585,16 @@ def step_capabilities() -> Step:
 # 重建 core 的唯一权威口径：Makefile 与本脚本都带它。difficulty／env_type 两个分类
 # 字段不在任何输入源里（334 行输入实测 0 命中），全靠该 flag 注入。
 BUILD_SUITE_ENRICH_FLAG = "--enrich-t43"
+BUILD_SUITE_SCRIPT = "scripts/build_suite.py"
 BUILD_COMMAND_SCAN_SUFFIXES = (".md", ".yml", ".yaml")
 # 历史时点叙述按「已归档原文不重写」豁免：它们是当时看到的样子，不是给读者的执行指令。
 BUILD_COMMAND_SCAN_SKIP = ("docs/priority-2026q4/", "CHANGELOG.md")
+# 「出现脚本名」不等于「一条会被执行的命令」：12-10 把扫描面从 40 扩到 63 后，新进来的
+# 中文命名设计文档里就有表格单元格把 `scripts/build_suite.py` 当**文件名**罗列（实测
+# 摘掉本判定会在仓内多出一处假阳）。假阳比漏报更快毁掉自检的信用，故要求脚本名**之前**
+# 出现解释器前缀：`python`／`python3`、Makefile 与 CI 里的 `$(VAR)`、或 `sys.executable`。
+# 已知边界：`./scripts/build_suite.py`、`bash -c` 包装这类写法不在识别范围内（全仓实测 0 处）。
+BUILD_INVOCATION = re.compile(r"(python3?(?=\s|$)|sys\.executable|\$\([A-Za-z_][A-Za-z0-9_]*\))")
 
 
 def is_build_command_scan_target(rel: str) -> bool:
@@ -597,17 +604,24 @@ def is_build_command_scan_target(rel: str) -> bool:
     return rel.endswith(BUILD_COMMAND_SCAN_SUFFIXES) or Path(rel).name == "Makefile"
 
 
+def looks_like_invocation(line: str) -> bool:
+    """这一行是把脚本当命令调用，还是在文字里提到它。"""
+    head = line.split(BUILD_SUITE_SCRIPT)[0]
+    return bool(BUILD_INVOCATION.search(head))
+
+
 def logical_build_commands(text: str) -> list:
     """把含 `scripts/build_suite.py` 的命令按行尾 `\\` 拼成整条，返回 [(起始行号, 拼平命令)]。
 
     必须拼续行：README 里完整的重建命令分行写、flag 落在倒数第二行，只按单行判定
     会把一条**已合规**的命令误报成缺 flag（12-10 第一版就误报了 README 的两处）。
+    起始行还须过 `looks_like_invocation`：纯提及不参与口径判定。
     """
     found, buffer, start = [], [], 0
     for index, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if start == 0:
-            if "scripts/build_suite.py" not in line:
+            if BUILD_SUITE_SCRIPT not in line or not looks_like_invocation(line):
                 continue
             start = index
         buffer.append(line)
@@ -623,13 +637,14 @@ def logical_build_commands(text: str) -> list:
 def build_command_violations(entries: list) -> list:
     """纯函数：喂 [(仓库相对路径, 文件内容)]，返回缺 flag 的重建命令定位 `path:line`。
 
-    `--dedupe-inputs` 只清理输入行、不产出 core_suite，故不计入。
+    `--dedupe-inputs` **不是**豁免项：12-10 克隆实测它去重后照样走到 `build_suite()` 写盘，
+    单独跑一次 rc=0 且把 core 指纹从 3d1afcb71bb78c99 换成 4d4e81074db8c69b——它同样是重建
+    命令，而且还会原地重写输入件。早期版本把它当「只清理输入行」豁免掉，是被错断言钉住的
+    假口径（见 `tests/test_verify.py` 同名反转例）。
     """
     violations = []
     for rel, text in entries:
         for line_no, command in logical_build_commands(text):
-            if "--dedupe-inputs" in command:
-                continue
             if BUILD_SUITE_ENRICH_FLAG not in command:
                 violations.append(f"{rel}:{line_no}")
     return violations
@@ -644,10 +659,13 @@ def step_build_command_parity() -> Step:
     时才暴露，而那时没人会怀疑到构建口径。CI 第 6 步正是这样静默漂了整整一批提交。
 
     扫描面是**已跟踪**的 .md／.yml／Makefile（`git ls-files` 自然跳过 .gitignore 的归档）。
+    必须带 `-c core.quotepath=false`：默认会把非 ASCII 路径转义成双引号包裹的八进制序列，尾字符
+    是引号 → `endswith(".md")` 静默失配。12-10 实测本仓 49 条中文命名路径因此被排除，扫描面
+    只报 40 而真值是 63——漏的正是全部中文命名的交付物正文。
     没有 `.git` 的分发包扫不出扫描面，此处按**失败关闭**——那是无法界定范围，不是合规。
     """
     name = "构建口径一致"
-    listed = _run(["git", "ls-files"])
+    listed = _run(["git", "-c", "core.quotepath=false", "ls-files"])
     if listed.returncode != 0:
         return Step(
             name,
@@ -679,8 +697,8 @@ def step_build_command_parity() -> Step:
     return Step(
         name,
         True,
-        f"{scanned} 个扫描面对象里的 build_suite 调用均带 {BUILD_SUITE_ENRICH_FLAG}"
-        "（续行已拼合判定；--dedupe-inputs 与历史叙述目录豁免）",
+        f"{scanned} 个扫描面对象里的 build_suite 调用命令均带 {BUILD_SUITE_ENRICH_FLAG}"
+        "（续行已拼合、纯提及已排除；历史叙述目录豁免）",
     )
 
 

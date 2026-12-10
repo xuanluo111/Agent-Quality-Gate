@@ -531,12 +531,57 @@ def test_build_command_violations_catches_missing_enrich_flag():
     ]
 
 
-def test_build_command_violations_exempts_dedupe_only_call():
-    """--dedupe-inputs 只清理输入行、不产出 core_suite，不该被算成重建命令。"""
+def test_build_command_violations_counts_dedupe_only_call():
+    """`--dedupe-inputs` 去重后照样写盘——它是重建命令，缺 flag 必须算违规。
+
+    这是一条**反转例**：上一版把「--dedupe-inputs 只清理输入行、不产出 core_suite」当成
+    豁免理由写进断言，12-10 在克隆里实测被推翻（单独跑 rc=0，core 指纹从 3d1afcb71bb78c99
+    变成 4d4e81074db8c69b）。留着那条断言等于把错世界观钉成护栏——它只会防纠正，不防回归。
+    """
     import scripts.verify as verify
 
     text = "用 `python scripts/build_suite.py --dedupe-inputs` 清理回归集重复行\n"
-    assert verify.build_command_violations([("CONTRIBUTING.md", text)]) == []
+    assert verify.build_command_violations([("CONTRIBUTING.md", text)]) == ["CONTRIBUTING.md:1"]
+    # 判据认的是 flag，不是 flag 的组合：补上它就合规
+    fixed = text.replace("--dedupe-inputs", "--dedupe-inputs --enrich-t43")
+    assert verify.build_command_violations([("CONTRIBUTING.md", fixed)]) == []
+
+
+def test_logical_build_commands_ignore_prose_mentions():
+    """表格单元格、mermaid 节点、目录树注释只是提到脚本名，不是会被抄执行的命令。
+
+    12-10 把扫描面从 40 扩到 63 后实测有这类纯提及，按「出现脚本名即算」会被集体误报。
+    假阳比漏报更快毁掉自检的信用，所以这里钉的是「不收形」的那一半。
+    """
+    import scripts.verify as verify
+
+    text = (
+        "| 冒烟配额 | `select_smoke` 新增 `per_tag_limit` | `src/engine/dataset.py`、`scripts/build_suite.py` |\n"
+        '    curated["cases/curated_cases.jsonl"] --> build["scripts/build_suite.py"]\n'
+        "├── scripts/build_suite.py          # 构建可执行数据集与 manifest\n"
+        "重建器 `scripts/build_suite.py` 会注入这两个字段。\n"
+    )
+    assert verify.logical_build_commands(text) == []
+    assert verify.looks_like_invocation("python scripts/build_suite.py") is True
+    assert verify.looks_like_invocation("`scripts/build_suite.py`") is False
+
+
+def test_logical_build_commands_accept_non_python_interpreter_prefixes():
+    """`$(PY)`／`sys.executable` 前缀同样是命令——Makefile 与 CI 都用这种写法。
+
+    反面教训来自 12-10 自己的第一版正则：给 `$(PY)` 加了尾词边界，`)` 后接空格并不
+    构成边界 → Makefile 那行被判成纯提及，自检当场漏掉了它自己的权威口径。
+    """
+    import scripts.verify as verify
+
+    makefile = "build-suite:\n\t$(PY) scripts/build_suite.py --enrich-t43\n"
+    assert [cmd for _, cmd in verify.logical_build_commands(makefile)] == [
+        "$(PY) scripts/build_suite.py --enrich-t43"
+    ]
+    assert verify.build_command_violations([("Makefile", "x:\n\t$(PY) scripts/build_suite.py\n")]) == [
+        "Makefile:2"
+    ]
+    assert verify.looks_like_invocation("[sys.executable, BUILD_SUITE_SCRIPT]") is True
 
 
 def test_scan_target_excludes_narrative_paths_but_keeps_pipelines():
@@ -551,6 +596,72 @@ def test_scan_target_excludes_narrative_paths_but_keeps_pipelines():
     assert verify.is_build_command_scan_target("CHANGELOG.md") is False
     # 代码与用例本体不属于「给人抄的命令」
     assert verify.is_build_command_scan_target("scripts/build_suite.py") is False
+
+
+def test_build_scan_surface_matches_git_truth_not_escaped_paths():
+    """自检报的扫描面必须等于 `git ls-files` 真值，不得被默认转义悄悄缩小。
+
+    `core.quotepath` 默认把非 ASCII 路径转义成双引号包裹的八进制序列（本仓形如
+    `"docs/...\\350\\257\\204..."`），尾字符是引号 →
+    `endswith(".md")` 静默失配。12-10 实测本仓 49 条中文命名路径因此被排除，扫描面
+    只报 40 而真值是 63——漏的正是全部中文命名的交付物正文。
+    """
+    import subprocess
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    def surface(*extra: str) -> list:
+        rows = subprocess.run(
+            ["git", *extra, "ls-files"],
+            capture_output=True,
+            text=True,
+            cwd=str(verify.ROOT),
+        ).stdout.splitlines()
+        return [
+            rel
+            for rel in rows
+            if verify.is_build_command_scan_target(rel) and (verify.ROOT / rel).is_file()
+        ]
+
+    escaped = surface()
+    decoded = surface("-c", "core.quotepath=false")
+    assert len(decoded) > len(escaped), "本仓有中文命名文档：不关 quotepath 扫描面必然更小"
+    assert any(not rel.isascii() for rel in decoded), "修好了就该真的扫到中文命名件"
+    step = verify.step_build_command_parity()
+    assert int(step.detail.split()[0]) == len(decoded), "自检报的扫描面对象数必须等于 git 真值"
+
+
+def test_form_filter_is_load_bearing_on_the_real_repo(monkeypatch):
+    """形态判定的变异反证：在真实仓库里摘掉它，扩面后必须立刻冒出一处假阳。
+
+    这条测试的意义是把「只扩面不收形必假阳」从一次手测变成机器可查的约束——否则
+    下个人会以为形态判定是防不存在的鬼。
+    """
+    import subprocess
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    assert verify.step_build_command_parity().ok is True, "带上判定：全仓实况应当无违规"
+    monkeypatch.setattr(verify, "looks_like_invocation", lambda line: True)
+    step = verify.step_build_command_parity()
+    assert step.ok is False, "摘掉判定后必须变红，否则形态判定根本没在承重"
+    assert "docs/x-agi-2026" in step.detail, "红的应当是那张把脚本名当文件名罗列的表格"
 
 
 def test_repo_build_commands_share_one_authoritative_reading():
