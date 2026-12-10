@@ -610,6 +610,17 @@ def main() -> int:
         action="store_true",
         help="允许把失败用例追加进 cases/regression.jsonl（默认关闭，避免模型间数据集不一致）",
     )
+    parser.add_argument(
+        "--prune-prev",
+        action="store_true",
+        help="批次汇总写完后回收本机旧批原始层（只留最近若干批；硬保护 git 跟踪证据与交付/回滚件，见 scripts/prune_run_raw.py）",
+    )
+    parser.add_argument(
+        "--prune-keep",
+        type=int,
+        default=1,
+        help="--prune-prev 时每个区域保留最近 N 批（默认 1，即只留当次）",
+    )
     args = parser.parse_args()
 
     defaults, raw_specs = load_specs(args.matrix)
@@ -786,6 +797,31 @@ def main() -> int:
             + "、".join(row["name"] for row in invalid)
             + "\n   请先检查 API Key 状态/套餐配额/网关可用性，再重跑这几个模型。"
         )
+
+    if args.prune_prev and not args.dry_run:
+        # 汇总已写完，再回收旧批原始层；清理失败绝不影响本轮评测结果本身。
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import prune_run_raw as _prune
+
+            keep = args.prune_keep if args.prune_keep >= 1 else 1
+            tracked = _prune.git_tracked(ROOT)
+            # 本轮为单一代际时，把该 epoch 作为额外护栏传入，护住它的 results.jsonl/workspace，
+            # 以免混入更早 mtime 的同代旧批被误删（多代混跑时不传，沿用 keep-latest 即可）。
+            prune_epoch = run_epochs[0] if len(run_epochs) == 1 else ""
+            dels, _skip = _prune.plan_deletions(ROOT, keep, False, tracked, keep_epoch=prune_epoch)
+            if dels:
+                freed = sum(b for _, b in dels)
+                _prune.execute_deletions(ROOT, dels)
+                print(
+                    f"\n[prune-prev] 已回收旧批原始层 {len(dels)} 个目录，约 {_prune.human(freed)}"
+                    f"（每区域保留最近 {keep} 批；含证据/受保护目录已跳过）"
+                )
+            else:
+                print("\n[prune-prev] 无可回收的旧批（已是最少）")
+        except Exception as exc:  # noqa: BLE001 —— 清理是尽力而为，不连带改变批次退出码
+            print(f"\n⚠️  [prune-prev] 回收失败（不影响本轮评测结果）：{exc}")
+
     return 1 if failed or invalid else 0
 
 

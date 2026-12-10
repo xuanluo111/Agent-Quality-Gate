@@ -66,3 +66,8 @@ clean:
 	rm -rf .pytest_cache reports/runs reports/batch-* workspace
 	@echo "保留 reports/charts（已入库的快照）与 reports/risk_ledger.json（不入库：.gitignore 已排除，只是本地跨运行状态，克隆仓库后不存在）"
 	@echo "只清运行数据请用：git clean -Xdf reports/"
+
+# 受控回收旧批原始层：默认 dry-run，硬保护 git 跟踪证据与交付/回滚件（与上面粗放的 clean 不同，不碰 force-add 的 summary）。
+# 预览： make prune-raw        真正删除： make prune-raw PRUNE_ARGS=--execute
+prune-raw:
+	$(PY) scripts/prune_run_raw.py --keep-latest 1 $(PRUNE_ARGS)
