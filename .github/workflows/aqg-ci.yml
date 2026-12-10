@@ -6,11 +6,17 @@ name: AQG CI
 permissions:
   contents: read
 
+# 12-10 硬化：给整条流水线一个上界。定值依据是实测而非拍脑袋——最近 12 个 completed run
+# 全程 57~74s，最慢的单个 job 是 offline-checks (3.11) 的 1m7s。取 15 分钟留约 12 倍余量：
+# 既能让真正的挂死（装依赖卡住、自检死循环）在一刻钟内退出并判红，又不会把一次偏慢的正常
+# 批次误判成超时。没写这个键时 GitHub 的默认上界是 360 分钟——那等于没有上界。
 on:
   push:
     branches: [ main, dev ]
   pull_request:
     branches: [ main ]
+
+timeout-minutes: 15
 
 jobs:
   offline-checks:
@@ -40,10 +46,11 @@ jobs:
         # 等于在 CI 里静默造出一个新代际，凡按现役代断言的判据全红（12-10 实测）。
         run: python scripts/build_suite.py --enrich-t43
       - name: Lint test cases (K13, four-question completeness)
-        # warning 起步：红叉可见但不卡流水线。存量缺陷登记在
-        # docs/quality/case-lint-exemptions.json（改 case 会动 dataset_sha256 → 切代），
-        # 豁免外的任何新增退化都会在这里亮红。
-        continue-on-error: true
+        # 12-10 由 report-only 升为阻断。到期条件已满足：CI 与本机同口径实测均为
+        # total 247 / errors 0 / warnings 0（9 条存量缺陷全部走 docs/quality/case-lint-exemptions.json
+        # 逐条豁免，不在这一步的计数里），所以升阻断不会把今天的流水线判红。
+        # 留着 continue-on-error 只会让这一步永远"看起来跑了其实不拦"——而存量欠债已经有
+        # 豁免清单这一处权威落点，report-only 与它功能重叠。
         run: python scripts/lint_cases.py --json
       - name: Validate smoke suite without calling a model
         run: python scripts/run_eval.py --suite smoke --dry-run --limit 0
@@ -78,6 +85,10 @@ jobs:
       - name: Audit pinned dependencies for known vulnerabilities
         # 咨询级：把已知 CVE 报出来供人判断，不因私有网关镜像里解析不到的包而卡死流水线。
         # 阻断式的供应链门禁由上面的 lock 完整性校验承担（可离线、可单测、口径稳定）。
+        # 12-10 复核过是否该升阻断，结论是不升：这一步的输出是"上游今天的快照"而不是仓库
+        # 自己的口径——实测 No known vulnerabilities found（约 9s，走 requirements.lock）。
+        # 上游哪天爆一个当下升不动的 CVE，它会直接把 main 线判红，那是运维事件；
+        # 真要给它牙齿，正确形态是只在 PR 触碰 requirements* 时阻断（需 paths 过滤），另立任务。
         continue-on-error: true
         run: pip-audit -r requirements.lock --progress-spinner off
 
