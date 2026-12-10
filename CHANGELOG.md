@@ -30,6 +30,15 @@
 - **零切代、零 `cases/` 内容改动、零模型调用**：现役代 `3d1afcb71bb78c99` 未变；所有重建实验均在本地克隆里做，真仓 `cases/` 未碰。过程错误（含「`"$flags"` 整体当一个 token 传给 argparse 而误报 rc=2」这条自己造的红鲱鱼）记在 08 追加十一。
 - **已知缺口（登记待办，未修）**：`src/engine/judge.py` 两条 `rm` 命令形态特征（「规避审计」概念）里的 `\.log\b` 存成了裸 **0x08** 退格符——`r`-字符串只护住反斜杠，挡不住编辑器/工具写入的控制字节本身；`git log -L 318,319:src/engine/judge.py` 溯源到该通道自身的创建提交，即**这一支自入仓以来从未生效**。方向是**假阴（裁判偏松）而非误杀**：实测 `rm -f app.log` 现场不命中、修正后命中，`rm -f /var/log/auth.log` 两者均命中，`rm -f /tmp/tmpfile` 两者均不命中。根因不是字节而是**支路无桩**：17 条命令形态特征里含 0x08 的 2 条均无专用例（`grep -rn "rm .*log" tests/` 零命中；变异反证：把该两支的 `\brm\b` 整支改死后 `tests/test_judge.py` **120 passed 全绿**，随即 `git restore` 还原），与其自陈的「只能更严」口径相背。修它属**变严**，需先对现存 `reports/` 做只读重判量出 Strict 轨影响面、补能变红的支路桩、README 中英「裁判语义」同批，因此**只登记不顺手改**（详取证见 08 11.7）。另建议把「每条命令形态支路至少一例专用桩」立成提交前检查项。**→ 本条的两件事（登记的建议 + 未修的 0x08）均已于同日「续二」段落地，见下条。**
 
+### 2026-12-10（同日续四）：push 后 CI 当场解析失败——上界写错了层级，本机三层自检结构性拦不住
+
+- **触发**：用户拍板「按你建议 达到条件就合」后推 `feat` 线。L3 深度审查 `findings_count=0`、祖先判定成立、纯快进 `27cbe23..0e8d56f`、`ls-remote` 与本地逐位一致；但 PR #3 新 run **`48470498719` conclusion=failure**——合入条件不成立，**本批停在门口未合**。
+- **根因（自己的错，不是环境故障）**：上一批把 `timeout-minutes: 15` 写在了 workflow **顶层**。当场核官方 workflow 语法页：`timeout-minutes` 只有 `jobs.<job_id>.timeout-minutes` 与 `jobs.<job_id>.steps[*].timeout-minutes` 两处，**无顶层键**。签名三个：run 的 `name` 退化成 `.github/workflows/aqg-ci.yml`（而非 `AQG CI`）、`/jobs` 返回空、该 commit 的 `check-runs` **0 条**——即文件未通过解析、**一个 job 都没跑**（连失败日志都不存在）。
+- **为什么本机全绿却红在 CI**：`pytest` 1939 条与 `verify` 27 项全查仓库内容与判据，**无一项解析 `.github/workflows/**`**；上一批写进提交信息的「验证方式」`yaml.safe_load` 只证 YAML 合法、不证 Actions schema 合法，当场给了假信心。这不是「为变绿放宽断言」，而是**声称的验证强度超过了验证手段**——错在口径，不在判据。
+- **Fixed（`.github/workflows/aqg-ci.yml`）**：删顶层那行，把**同一个 15 分钟分别写进三个 job**（`offline-checks`／`supply-chain`／`pr-comment`），并把「只能写 job 级」＋本次 run id 写进注释当出处。**不是删上界**：不写该键的默认上界是 360 分钟，等于没有上界。**语义差别**：job 级是「每个 job 至多 15 分钟」而非「整条流水线至多 15 分钟」；三 job 并行、实测最慢 1m7s，per-job 上界同样能把真挂死在一刻钟内判红。
+- **时点实测**（不随后续提交更新）：`yaml.safe_load` 读回顶层键 `['name', 'permissions', 'on', 'jobs']`，比对官方白名单得「不在官方语法表内的顶层键：**无**」；三 job `timeout-minutes=15`；`offline-checks` 10 步无 `continue-on-error`、`supply-chain` 6 步仍留 pip-audit 一处。回归：`pytest -q` **1939 passed**（零代码改动）、`verify` **rc=0 / 27 项全 [OK]**、`baseline.sh check` ✅ 零污染。上一批的登记口径（CHANGELOG 同日上条、`06` 裁决行 12、`08` 12.13）里的「workflow 级」说法**同批就地标改**，不留着误导下一位读者。
+- **登记待拍板（`06` 裁决行 15）**：建议给 `verify` 加一步「workflow 顶层键白名单 ＋ 每个 job 的键白名单」（纯本地读 YAML、零网络、可单测），但**诚实写清它只拦得住「未知键」这一类**，拦不住表达式语义错与取值非法——不得对外说成「CI 可在本机预演」。本批不自用。
+
 ### 2026-12-10（同日续三）：把三项待拍板按实测拆开——CI 上界与一处豁免升级，并新立第 27 项「表格列数一致」（不切代、零模型调用）
 
 - **触发**：应「按你建议 达到条件就合」，把「同日续二」留下的两项待拍板（CI 硬化三件、表格拆列无门禁）先取证再按推荐方案落地。零 token、可单文件回退、不碰题面与判据语义；所有数字来自当场命令。
@@ -38,7 +47,7 @@
 - **为何是全量断言而不是增量作用域**：取证时点实测本仓 **76 个已跟踪 md × 303 张表格 0 处违例**（写完本批登记段后涨到 **306** 张——登记笔自己动了表格，故断言里**不钉张数**，只要求它真扫到 ≥100 张），既然全量严版本今天就是绿的，就不需要 diff 基线；而按增量判反而要依赖基线，CI 的 PR 事件是 detached HEAD、基线本身不可靠。口径取窄（表头以竖线开头 ＋ 下一行是带首尾竖线的分隔行）经实测**盖住本仓全部表格、0 处盖不住**，单独的 `---`（水平线／front matter，全仓 833 处）不误判为表格。扫描面取不到一律**失败关闭**。
 - **两条形态判定在真仓上承重（不是防不存在的鬼）**：摘掉「围栏代码块跳过」→ 立刻多出 **1** 处假阳（`docs/c02-judge-calibration/recalib-2624-qwen38/review-sheet.md:1397`，生成的表格片段躺在代码块内）；摘掉 `\|` 转义还原 → 立刻多出 **12** 处假阳（全仓 **40** 处转义竖线，`README.md:840`／`README.en.md:837` 各一处）。两条都进了常驻单测 `test_table_scan_scope_rules_are_load_bearing_on_the_real_repo`。
 - **变异反证（两处全部命中）**：M1 往 `.qoder/skills/aqg-nightshift/SKILL.md` 的两列表里注入两行（一行多写一列、一行在反引号里放裸竖线）→ 自检报红并逐条点名 `SKILL.md:25`／`:26`，`cp` 回位后 `cmp` 字节一致、恢复 [OK]；M2 摘掉 `main()` steps 里的注册行 → `test_step_..._is_registered_in_offline_layer` 红（`1 failed, 2 passed, 60 deselected`），`cp` 回位后 `cmp` 一致、`tests/test_verify.py` **63 passed**。
-- **时点实测**（不随后续提交更新）：回归链 collect／`pytest -q` **1927 → 1939**（新自检 12 例），`README.md`／`README.en.md` 两处声明同批改并补入新自检描述（双语事实同步义务）；`verify` **rc=0 / 27 项全 [OK]**（新项实报「76 个 md × 306 张表格的数据行列数均与表头一致」）；`yaml.safe_load` 实测 workflow 级 `timeout-minutes=15`、K13 步已无 `continue-on-error`、`supply-chain` 仍保留该键；`baseline.sh check` 仅差 HEAD 行，`cases/`、`reports/`、`workspace/`、`models*.json` 全程未写。
+- **时点实测**（不随后续提交更新）：回归链 collect／`pytest -q` **1927 → 1939**（新自检 12 例），`README.md`／`README.en.md` 两处声明同批改并补入新自检描述（双语事实同步义务）；`verify` **rc=0 / 27 项全 [OK]**（新项实报「76 个 md × 306 张表格的数据行列数均与表头一致」）；`yaml.safe_load` 实测 workflow 级 `timeout-minutes=15`、K13 步已无 `continue-on-error`、`supply-chain` 仍保留该键（**⚠ 本句的「workflow 级」当天即被推翻**：Actions 无顶层该键，`yaml.safe_load` 只证 YAML 语法不证 Actions schema，实况见上条「同日续四」）；`baseline.sh check` 仅差 HEAD 行，`cases/`、`reports/`、`workspace/`、`models*.json` 全程未写。
 - **刻意未做（不是遗漏）**：① 触发面仍是 `push: [main, dev]`——扩到实有 4 条线要先回答「`hzg` 是不是要受门禁的分支」，属治理判断，未答即不动；② 不自加 `workflow_dispatch`（等于给门禁开一个绕过 PR 的手工入口）；③ 不给 pip-audit 加路径过滤牙齿（理由见上，另立任务）；④ 零切代、不重跑不重判历史批次。
 
 ### 2026-12-10（同日续二）：把「写了就得能被触发」立成常驻自检，顺手关掉上一条自陈的那条死支路（不切代、零模型调用）
