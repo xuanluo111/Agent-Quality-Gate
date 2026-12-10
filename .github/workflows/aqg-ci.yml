@@ -1,5 +1,11 @@
 name: AQG CI
 
+# 12-10 深度体检 A3：workflow 级默认只读。两个离线 job 本身只需要读仓库内容，
+# 不给写权限就不是“忘了写”，而是任何被注入的 step 脚本都拿不到可写的 GITHUB_TOKEN。
+# pr-comment 在 job 级另开 pull-requests: write（GitHub 允许 job 级在 workflow 级之上追加作用域）。
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main, dev ]
