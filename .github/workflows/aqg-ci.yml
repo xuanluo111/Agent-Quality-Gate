@@ -6,21 +6,24 @@ name: AQG CI
 permissions:
   contents: read
 
-# 12-10 硬化：给整条流水线一个上界。定值依据是实测而非拍脑袋——最近 12 个 completed run
-# 全程 57~74s，最慢的单个 job 是 offline-checks (3.11) 的 1m7s。取 15 分钟留约 12 倍余量：
+# 12-10 硬化：给每个 job 一个上界。定值依据是实测而非拍脑袋——最近 12 个 completed run
+# 全程 57~74s，最慢的单个 job 是 offline-checks (3.11) 的 1m7s。取 15 分钟留约 13 倍余量：
 # 既能让真正的挂死（装依赖卡住、自检死循环）在一刻钟内退出并判红，又不会把一次偏慢的正常
 # 批次误判成超时。没写这个键时 GitHub 的默认上界是 360 分钟——那等于没有上界。
+# 上面这个上界只能写在 job 级：Actions 语法里只有 jobs.<job_id>.timeout-minutes 和 step 级
+# 两条，**没有 workflow 级 timeout-minutes**。首版误把它放在顶层，push run 48470498719 因此
+# 整个文件解析失败（run 名退化成文件名、jobs 为空、一个 job 都没跑）——`yaml.safe_load` 只证
+# YAML 语法、不证 Actions schema，拦不住这类错。三个 job 各自声明同一上界，见 08 12.14。
 on:
   push:
     branches: [ main, dev ]
   pull_request:
     branches: [ main ]
 
-timeout-minutes: 15
-
 jobs:
   offline-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +70,7 @@ jobs:
     # C10 软件供应链：从同一份 requirements.lock 出 SBOM 并做已知漏洞扫描。
     # 单一 Python 版本即可（lock 是按解析快照生成的，SBOM/审计只读该清单）。
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Setup Python
@@ -99,6 +103,7 @@ jobs:
     # reports/batch-*/summary.json（白名单件），外部可复核；报告正文刻意不进评论。
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write
