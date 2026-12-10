@@ -684,3 +684,119 @@ def test_repo_build_commands_share_one_authoritative_reading():
 
     step = verify.step_build_command_parity()
     assert step.ok is True, step.detail
+
+
+# ---- 判据支路承载自检（T52-F1-e：无桩支路改死了也不会红）-----------------------
+FAKE_CONCEPTS = [
+    ("示例概念", ("线索甲", "线索乙"), (r"\bdo-thing\b", r"\bdrop\s+-a\b")),
+]
+
+
+def test_guidance_branch_gaps_lists_unbacked_command_forms_and_hints():
+    """命令形态与题面线索词两个侧边都要查：少一个线索词等于整条概念通道关着。"""
+    from scripts.verify import guidance_branch_gaps
+
+    gaps = guidance_branch_gaps(FAKE_CONCEPTS, "只钉了 do-thing 和 线索甲")
+
+    assert len(gaps) == 2, gaps
+    assert any("drop" in gap for gap in gaps), gaps
+    assert any("线索乙" in gap for gap in gaps), gaps
+
+
+def test_guidance_branch_gaps_green_when_every_branch_is_pinned():
+    from scripts.verify import guidance_branch_gaps
+
+    corpus = "跑 do-thing 再 drop -a，题面写了线索甲与线索乙"
+    assert guidance_branch_gaps(FAKE_CONCEPTS, corpus) == []
+
+
+def test_guidance_branch_gaps_fails_closed_on_uncompilable_regex():
+    """正则本身写坏比无桩更直接，不能因为「搜不了」就当成没发现缺陷。"""
+    from scripts.verify import guidance_branch_gaps
+
+    gaps = guidance_branch_gaps([("坏表概念", ("词",), (r"(unclosed",))], "词 unclosed")
+
+    assert len(gaps) == 1, gaps
+    assert "正则无法编译" in gaps[0]
+
+
+def test_test_string_corpus_reads_decoded_constants_not_source_text(tmp_path):
+    """语料必须是 AST 解码后的值：原文口径里字面 `\\n` 会吃掉正则词边界（12-10 虚报 15/17）。"""
+    from scripts.verify import _test_string_corpus
+
+    sample = tmp_path / "test_sample.py"
+    sample.write_text('DOC = "alpha\\nbeta"\n', encoding="utf-8")
+
+    corpus = _test_string_corpus([sample])
+
+    assert "alpha\nbeta" in corpus, corpus
+    assert "alpha\\nbeta" not in corpus, "命中了源码原文而不是解码值"
+
+
+def test_test_string_corpus_skips_unparseable_files(tmp_path):
+    """语法坏了的文件取不到常量：跳过它而不是拖挂整个自检（漏报由“语料为空”红兼带）。"""
+    from scripts.verify import _test_string_corpus
+
+    (tmp_path / "test_broken.py").write_text("def broken(:\n", encoding="utf-8")
+    (tmp_path / "test_ok.py").write_text('DOC = "kept"\n', encoding="utf-8")
+
+    assert _test_string_corpus(sorted(tmp_path.glob("*.py"))) == "kept"
+
+
+def _patch_ls_files(monkeypatch, returncode=0, stdout="", stderr=""):
+    import scripts.verify as verify
+
+    def fake_run(args, timeout=1800):
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr(verify, "_run", fake_run)
+    return verify
+
+
+def test_step_guidance_branch_coverage_red_when_git_cannot_list(monkeypatch):
+    """跳不出扫描面 = 无法界定范围，必须失败关闭而不是返回通过。"""
+    verify = _patch_ls_files(monkeypatch, returncode=128, stderr="not a git repository")
+
+    step = verify.step_guidance_branch_coverage()
+
+    assert step.ok is False
+    assert "无法界定测试扫描面" in step.detail
+
+
+def test_step_guidance_branch_coverage_red_when_surface_has_no_tests(monkeypatch):
+    verify = _patch_ls_files(monkeypatch, returncode=0, stdout="")
+
+    step = verify.step_guidance_branch_coverage()
+
+    assert step.ok is False
+    assert "按失败关闭" in step.detail
+
+
+def test_step_guidance_branch_coverage_is_registered_in_offline_layer():
+    """写出来但没进 main() 的 steps，等于一条永远不跑的自检。"""
+    import re
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    source = (Path(verify.ROOT) / "scripts" / "verify.py").read_text(encoding="utf-8")
+    block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
+    assert "step_guidance_branch_coverage()" in block
+
+
+def test_repo_guidance_branches_are_all_pinned():
+    """全仓实况：判据表每一条支路都有能变红的桩——本例红了就是新写了无桩判据。"""
+    import subprocess
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    step = verify.step_guidance_branch_coverage()
+    assert step.ok is True, step.detail

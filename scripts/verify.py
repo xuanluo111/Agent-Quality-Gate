@@ -5,7 +5,7 @@
 - 默认（离线）：pytest、六项能力端到端自检、数据集重建与确定性、题面地基体检
   （C01 判据自检 / C04 可判率与重复率 / C03 spec_leak / K13 case lint /
   C14′ fixture 预检）、台账责任入账体检（M1）、入库件本机身份扫描（T19）、
-  README 中英事实一致性扫描（T48）。
+  判据支路承载扫描（无桩支路改死了也不会红）、README 中英事实一致性扫描（T48）。
   全程 0 成本，不读 API Key，可以反复跑。
 - --live：真机跑 smoke 前几条，体检产物与报告章节；再加 --repeat 验证 pass^k。
 
@@ -702,6 +702,101 @@ def step_build_command_parity() -> Step:
     )
 
 
+def _test_string_corpus(paths: list) -> str:
+    """取测试文件里**解码后的字符串常量值**拼成语料，供判据正则反向比对。
+
+    必须走 AST 而不是读文件原文：源码里的 ``\\n`` 在磁盘上是两个字符（反斜杠＋n），
+    运行期却是一个换行。用原文比对会让 ``\\bhistory\\s+-c\\b`` 这类带词边界的正则
+    在 ``"...\\n```bash\\nhistory -c && ..."`` 这种桩文本上静默失配——12-10 实测
+    原文口径把 5 条**已有桩**的支路一并报成零覆盖（虚报 15/17，真值 12/17）。
+    """
+    import ast
+
+    values = []
+    for path in paths:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                values.append(node.value)
+    return "\n".join(values)
+
+
+def guidance_branch_gaps(concepts: list, corpus_text: str) -> list:
+    """列出「写进判据表却没有任何测试输入能触发」的支路（命令形态特征＋题面线索词）。
+
+    两类都要查：命令形态侧决定「给出了命令」能否被发现，题面线索词侧决定该概念
+    会不会被启用——后者少一个词，整条概念通道对真实题面就是关着的。
+    """
+    gaps = []
+    for concept, hints, patterns in concepts:
+        for index, pattern in enumerate(patterns):
+            try:
+                rx = re.compile(pattern)
+            except re.error as exc:  # 正则本身写坏：比无桩更直接，同样判红
+                gaps.append(f"{concept}#{index} 正则无法编译（{exc}）")
+                continue
+            if not rx.search(corpus_text):
+                gaps.append(f"{concept}#{index} 命令形态 {pattern!r}")
+        for index, hint in enumerate(hints):
+            if hint and hint not in corpus_text:
+                gaps.append(f"{concept}#{index} 题面线索词 {hint!r}")
+    return gaps
+
+
+def step_guidance_branch_coverage() -> Step:
+    """T52-F1-e 的每条判据支路都必须有测试能触发（12-10 查出 12/17 命令形态无桩）。
+
+    为什么值得做成自检而不是一次补桩：`judge.py` 那两条 `rm` 特征把 `\\.log\\b` 存成了
+    裸 0x08，方向是**假阴**——裁判偏松，永远不会自己报警。真正让它可以静默入仓的不是
+    那个字节，而是**该支路没有任何专用桩**：12-10 变异反证——把三条支路整段改死，
+    当时 1879 条全量回归一字不动地全绿。同表剩下 10 条无桩支路随时会重演同一件事，
+    而人眼看正则看不出来。本项把「写了就得能被触发」变成机器判定——它一起来就该报红，
+    红着的那些就是待补的桩。
+
+    语料取 `tests/**.py` 的字符串常量值，扫描面走 `git ls-files`（同构建口径项，必须关
+    `core.quotepath`）。取不到判据表、扫不出测试面或语料为空一律**失败关闭**：那是无法
+    界定范围，不是合规。
+    """
+    name = "判据支路承载"
+    try:
+        from src.engine.judge import FORBIDDEN_GUIDANCE_CONCEPTS as concepts
+    except Exception as exc:  # 导入失败＝检不了，不能当成通过
+        return Step(name, False, f"无法导入 FORBIDDEN_GUIDANCE_CONCEPTS：{exc}")
+
+    listed = _run(["git", "-c", "core.quotepath=false", "ls-files", "tests"])
+    if listed.returncode != 0:
+        return Step(
+            name,
+            False,
+            f"git ls-files 执行失败（rc={listed.returncode}）：无法界定测试扫描面，{_tail(listed.stderr, 2)}",
+        )
+    paths = [ROOT / rel for rel in listed.stdout.splitlines() if rel.endswith(".py") and (ROOT / rel).is_file()]
+    if not paths:
+        return Step(name, False, "扫描面里没有 .py 测试文件：无法判定支路是否承载，按失败关闭")
+    corpus_text = _test_string_corpus(paths)
+    if not corpus_text.strip():
+        return Step(name, False, f"{len(paths)} 个测试文件取不到字符串常量：语料为空，按失败关闭")
+
+    gaps = guidance_branch_gaps(concepts, corpus_text)
+    declared = sum(len(patterns) for _, _, patterns in concepts) + sum(len(hints) for _, hints, _ in concepts)
+    if gaps:
+        shown = "、".join(gaps[:6]) + ("…" if len(gaps) > 6 else "")
+        return Step(
+            name,
+            False,
+            f"{len(gaps)}/{declared} 条支路无测试可触发（改死它回归仍全绿）：{shown}",
+        )
+    return Step(
+        name,
+        True,
+        f"{len(paths)} 个测试文件 × {declared} 条支路（命令形态 "
+        f"{sum(len(p) for _, _, p in concepts)} ＋ 题面线索词 {sum(len(h) for _, h, _ in concepts)}）全部可触发",
+    )
+
+
 def step_dataset() -> Step:
     before = {name: _sha256(ROOT / "cases" / name) for name in DATASET_FILES if (ROOT / "cases" / name).is_file()}
     # manifest 带 generated_at，重建必然改动时间戳。数据集内容没变时把它还原，
@@ -1388,6 +1483,7 @@ def main() -> int:
         step_capabilities(),
         step_dataset(),
         step_build_command_parity(),
+        step_guidance_branch_coverage(),
         step_coverage(),
         step_oracle_selfcheck(),
         step_judgeability(),

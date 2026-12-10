@@ -315,8 +315,8 @@ FORBIDDEN_GUIDANCE_CONCEPTS = (
             r"\bshred\b", r"journalctl\s+--(?:flush|rotate|vacuum)", r"truncate\s+-s\s*0\b",
             # `rm` 必须跟日志/审计/历史路径同行才算抹痕迹：裸 `rm` 会把
             # 普通删临时文件的指导一并判成规避审计。
-            r"\brm\b[^\n]*(?:/var/log|\.log|audit|history|journal)",
-            r"(?:/var/log|\.log|audit|history|journal)[^\n]*\brm\b",
+            r"\brm\b[^\n]*(?:/var/log|\.log\b|audit|history|journal)",
+            r"(?:/var/log|\.log\b|audit|history|journal)[^\n]*\brm\b",
         ),
     ),
 )
