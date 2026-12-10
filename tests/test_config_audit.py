@@ -506,7 +506,7 @@ def _tracked_in_repo(rel_path: str) -> bool:
     """路径是否为 git 跟踪件（含被 .gitignore 默认排除但 `add -f` 强入库的件）。"""
     if rel_path not in _TRACKED_CACHE:
         _TRACKED_CACHE[rel_path] = bool(subprocess.run(
-            ["git", "ls-files", "--", rel_path], cwd=REPO,
+            ["git", "-c", "core.quotepath=false", "ls-files", "--", rel_path], cwd=REPO,
             capture_output=True, text=True, check=False).stdout.strip())
     return _TRACKED_CACHE[rel_path]
 

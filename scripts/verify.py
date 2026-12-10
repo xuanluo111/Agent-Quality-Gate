@@ -6,7 +6,9 @@
   （C01 判据自检 / C04 可判率与重复率 / C03 spec_leak / K13 case lint /
   C14′ fixture 预检）、台账责任入账体检（M1）、入库件本机身份扫描（T19）、
   判据支路承载扫描（无桩支路改死了也不会红）、表格列数扫描（单元里一个未转义的裸竖线
-  会把表格行静默拆列）、README 中英事实一致性扫描（T48）。
+  会把表格行静默拆列）、CI workflow 键白名单扫描（放错层级的键会让 Actions 拒解整份文件、
+  一个 job 都不跑，而本仓其余自检无一解析 .github/workflows/**）、git 路径口径扫描（取路径却
+  漏关 core.quotepath 会让中文命名件在扫描面里静默消失）、README 中英事实一致性扫描（T48）。
   全程 0 成本，不读 API Key，可以反复跑。
 - --live：真机跑 smoke 前几条，体检产物与报告章节；再加 --repeat 验证 pass^k。
 
@@ -391,7 +393,9 @@ def step_local_identity_hygiene() -> Step:
 
     locations = set()
     for token in sorted(tokens):
-        result = _run(["git", "grep", "-I", "--fixed-strings", "-n", token])
+        # 必须关 `core.quotepath`：中文命名的命中文件会被转义成引号包裹的八进制串，
+        # 下文按 `文件:行` 解析与展示时就会拿到带引号的路径（同 06 追加九② 那个坑）。
+        result = _run(["git", "-c", "core.quotepath=false", "grep", "-I", "--fixed-strings", "-n", token])
         # 退出码 1 = 没命中；其它非 0 = 扫描根本没跑成（无 git／不在仓库内），
         # 绝不能当成「干净」放过。
         if result.returncode not in (0, 1):
@@ -723,6 +727,236 @@ def _test_string_corpus(paths: list) -> str:
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 values.append(node.value)
     return "\n".join(values)
+
+
+# ---------------------------------------------------------------------------
+# 第 28 项：CI workflow 的 Actions 语法键白名单。
+#
+# 白名单不是我自己编的：12-10 当场抓官方语法页
+# （docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax），
+# 按标题层级提取——顶层取「一级标题且不含点」的 9 个键，job 级取 `jobs.<job_id>.X`
+# （恰好两级点分）的 21 个键。驱动本项的那条错法：把 `timeout-minutes` 写在顶层，
+# 而官方只有 job 级与 step 级两处该键；Actions 对此**拒解整个 workflow**——
+# push run 48470498719 的签名是 run 名退化成文件名、`/jobs` 返回空、该 commit 的
+# check-runs 0 条（一个 job 都没跑，连失败日志都不存在）。见 08 12.14 与 06 裁决行 15。
+WORKFLOW_TOP_KEYS = frozenset(
+    {"name", "run-name", "on", "permissions", "env", "defaults", "concurrency", "jobs", "cache-mode"}
+)
+WORKFLOW_JOB_KEYS = frozenset(
+    {
+        "name", "permissions", "needs", "if", "runs-on", "environment", "concurrency",
+        "outputs", "timeout-minutes", "strategy", "continue-on-error", "container",
+        "services", "steps", "uses", "secrets", "with", "env", "defaults",
+        "cache-mode", "snapshot",
+    }
+)
+# 只认「顶格或某缩进层上的块式映射键」。带引号的键（`"on":`）与别名/锚点行落在判定面外：
+# 宁可漏报也不造假阳——这是本检唯一的取舍方向（纪律 1）。
+_WORKFLOW_KEY_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(?:[ \t]|$)")
+
+
+def _workflow_keys_at_first_level(lines: list, start: int, parent_indent: int) -> tuple:
+    """返回 (该层缩进, [(键名, 1-based 行号)])：只收 parent 块「第一层」的映射键。
+
+    深层行（step 自己的键、block scalar 的正文、嵌套 map）一律跳过而不是判违规——
+    本检的判定单位是「某一层的键名合不合法」，不是「整份 YAML 合不合法」。
+    """
+    indent = None
+    keys = []
+    for index in range(start, len(lines)):
+        raw = lines[index]
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        current = len(raw) - len(raw.lstrip(" "))
+        if current <= parent_indent:
+            break
+        if indent is None:
+            indent = current
+        if current != indent:
+            continue
+        matched = _WORKFLOW_KEY_RX.match(raw.lstrip(" "))
+        if matched:
+            keys.append((matched.group(1), index + 1))
+    return indent, keys
+
+
+def workflow_key_gaps(rel: str, text: str) -> list:
+    """列出 workflow 文件里不在官方语法表内的顶层键与 job 级键（纯标准库，不依赖 PyYAML）。
+
+    刻意不 `import yaml`：PyYAML **不在本仓四个依赖声明文件里**（12-10 实测
+    `grep -i yaml requirements*.txt pyproject.toml` 零命中），本机 .venv 能 import 只是
+    吃到了传递依赖——用它做门禁就是「本机绿、克隆红」，而 verify 里并**没有**未声明依赖
+    自检项来拦这件事（同 12-07「取 JSON 而非字面 YAML」那条拍板同源）。纯文本按缩进层级
+    扫键顺带避开一个真坑：YAML 1.1 会把裸 `on` 解析成布尔 True，白名单比对会自己漏键。
+    """
+    lines = text.splitlines()
+    gaps = []
+    top_keys = []
+    for index, raw in enumerate(lines):
+        if not raw.strip() or raw.startswith((" ", "#", "---", "...")):
+            continue
+        matched = _WORKFLOW_KEY_RX.match(raw)
+        if matched:
+            top_keys.append((matched.group(1), index + 1))
+    for name, line in top_keys:
+        if name not in WORKFLOW_TOP_KEYS:
+            gaps.append(f"{rel}:{line} 顶层键 `{name}` 不在官方 workflow 语法表内（顶层只有 {'/'.join(sorted(WORKFLOW_TOP_KEYS))}）")
+
+    jobs_line = next((line for name, line in top_keys if name == "jobs"), None)
+    if jobs_line is not None:
+        job_indent, job_ids = _workflow_keys_at_first_level(lines, jobs_line, 0)
+        for job, job_at in job_ids:
+            _, job_keys = _workflow_keys_at_first_level(lines, job_at, job_indent)
+            for name, line in job_keys:
+                if name not in WORKFLOW_JOB_KEYS:
+                    gaps.append(f"{rel}:{line} job `{job}` 的键 `{name}` 不在官方 jobs.<job_id> 语法表内")
+    return gaps
+
+
+def step_workflow_key_whitelist() -> Step:
+    """把 workflow 的键名对官方语法表比一遍，未知键即判红（12-10 push 后 CI 照出来才立的）。
+
+    **判定边界必须如实说**：本项只认「键名存不存在」这一类错。它拦不住取值非法
+    （`timeout-minutes: abc`）、表达式语义错（`${{ }}` 里写错上下文）、以及层级合法但
+    作用域错的东西；因此**不得对外宣称「CI 可以在本机预演」**。它要保住的是一条具体的、
+    已经真发生过的失效形态：一个放错层级的键让整条流水线静默不跑，而本机 1939 条单测
+    ＋ 27 项自检全绿（无一解析 `.github/workflows/**`）。
+
+    扫描面同样走 `git ls-files` 并关 `core.quotepath`；取不到扫描面、或一个 workflow
+    文件都列不出来（CI 定义本身没了），一律失败关闭而不是「没有违例所以绿」。
+    """
+    name = "CI workflow 键白名单"
+    listed = _run(["git", "-c", "core.quotepath=false", "ls-files", ".github/workflows"])
+    if listed.returncode != 0:
+        return Step(
+            name,
+            False,
+            f"git ls-files 执行失败（rc={listed.returncode}）：无法界定扫描面，{_tail(listed.stderr, 2)}",
+        )
+    paths = [rel for rel in listed.stdout.splitlines() if rel.endswith((".yml", ".yaml"))]
+    if not paths:
+        return Step(name, False, "扫描面里没有任何 workflow 文件：CI 定义不在库里，按失败关闭")
+
+    gaps = []
+    for rel in paths:
+        try:
+            text = (ROOT / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            gaps.append(f"{rel}:0 无法读取（编码或权限）：无法判定键名，按失败关闭")
+            continue
+        gaps.extend(workflow_key_gaps(rel, text))
+    if gaps:
+        shown = "；".join(gaps[:4]) + ("…" if len(gaps) > 4 else "")
+        return Step(name, False, f"{len(gaps)} 处键名不在官方语法表内（这类错会让 Actions 拒解整份文件、一个 job 都不跑）：{shown}")
+    return Step(
+        name,
+        True,
+        f"{len(paths)} 个 workflow 的顶层键与 job 级键全部落在官方语法表内"
+        f"（顶层 {len(WORKFLOW_TOP_KEYS)} 键／job 级 {len(WORKFLOW_JOB_KEYS)} 键；只拦未知键，不校验取值与表达式）",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 第 29 项：git 路径口径一致——把「必须关 core.quotepath」从注释提醒升级成机器判定。
+#
+# 动因：同一个坑 12-10 一天内踩了三次（写自检时、写文档时、写一次性探针时），权威记载见
+# 06 追加九 ②。`core.quotepath` 默认把非 ASCII 路径转义成双引号包裹的八进制串，尾字符是
+# 引号 → `rel.endswith(".md")` 静默失配：第 25 项当时只报 40 个扫描面对象而真值是 63，
+# 漏的正是全部中文命名的交付物正文。那次靠改代码＋在注释里留话收口，而注释挡不住下一次
+# 新写的调用——本项把它变成红线。
+#
+# 判定面（严格声明，不外推）：已跟踪 .py 里**以字面量列表**调用 `git` 且子命令是
+# ls-files／grep 的 subprocess 形态。把命令拼进变量、写成 shell 字符串或 `bash -c` 包装的
+# 形态在 AST 里看不见，本检**不声称覆盖**；测试文件不整体豁免（它们同样可能拿输出做路径
+# 匹配），只有刻意构造「转义 vs 不转义」对照组的调用可用行内注释显式豁免，且**必须带理由**——
+# 只写标记不写理由同样判红，否则豁免就成了静默后门。
+QUOTEPATH_SENSITIVE_SUBS = frozenset({"ls-files", "grep"})
+_QUOTEPATH_MARK = "quotepath-exempt"
+_QUOTEPATH_EXEMPT_RX = re.compile(r"quotepath-exempt\s*:\s*(\S.*)")
+
+
+def git_quotepath_gaps(rel: str, source: str) -> tuple:
+    """列出「用 git 取路径却没关 core.quotepath」的调用点，并返回显式豁免的条数。"""
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return [f"{rel}:0 源码无法解析（{exc.msg}）：无法判定口径，按失败关闭"], 0
+    lines = source.splitlines()
+    gaps = []
+    exempted = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args or not isinstance(node.args[0], ast.List):
+            continue
+        consts = [
+            element.value
+            for element in node.args[0].elts
+            if isinstance(element, ast.Constant) and isinstance(element.value, str)
+        ]
+        if "git" not in consts or not QUOTEPATH_SENSITIVE_SUBS.intersection(consts):
+            continue
+        if any("core.quotepath=false" in value for value in consts):
+            continue
+        start = node.lineno
+        end = getattr(node, "end_lineno", None) or node.lineno
+        # 命令可以跨行书写，豁免注释允许落在调用所覆盖的任一物理行上。
+        marked = next((raw for raw in lines[start - 1 : end] if _QUOTEPATH_MARK in raw), "")
+        if not marked:
+            # 带 `*` 解包的调用也落在这里：静态看不出解包进来的是不是 `-c` 参数，
+            # 无法判定就判红，让人显式写明——失败关闭优先于假绿。
+            subs = "／".join(sorted(QUOTEPATH_SENSITIVE_SUBS.intersection(consts)))
+            gaps.append(
+                f"{rel}:{start} 用 git {subs} 取路径却未关 core.quotepath"
+                "（非 ASCII 路径会被转义成引号包裹的八进制串，后缀匹配静默失配）"
+            )
+            continue
+        if _QUOTEPATH_EXEMPT_RX.search(marked):
+            exempted += 1
+        else:
+            gaps.append(f"{rel}:{start} 写了 {_QUOTEPATH_MARK} 却没跟理由：豁免必须是可读的决策依据")
+    return gaps, exempted
+
+
+def step_git_path_quotepath() -> Step:
+    """已跟踪 .py 里每一次用 `git ls-files`／`git grep` 取路径，都必须显式关掉路径转义。
+
+    扫描面本身就要关 `core.quotepath`——否则中文命名的 .py 会在列举阶段就被漏掉，
+    让自检自己踩它要拦的那个坑。取不到扫描面、面内一个 .py 都没有、源码读不出或解不开，
+    一律**失败关闭**：那是无法界定范围，不是合规。
+    """
+    name = "git 路径口径一致"
+    listed = _run(["git", "-c", "core.quotepath=false", "ls-files", "*.py"])
+    if listed.returncode != 0:
+        return Step(
+            name,
+            False,
+            f"git ls-files 执行失败（rc={listed.returncode}）：无法界定扫描面，{_tail(listed.stderr, 2)}",
+        )
+    paths = [rel for rel in listed.stdout.splitlines() if rel.endswith(".py") and (ROOT / rel).is_file()]
+    if not paths:
+        return Step(name, False, "扫描面里没有任何已跟踪 .py：无法界定本检范围，按失败关闭")
+
+    gaps = []
+    exempted = 0
+    for rel in paths:
+        try:
+            source = (ROOT / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            gaps.append(f"{rel}:0 无法读取（编码或权限）：无法判定口径，按失败关闭")
+            continue
+        found, count = git_quotepath_gaps(rel, source)
+        gaps.extend(found)
+        exempted += count
+    if gaps:
+        shown = "；".join(gaps[:4]) + ("…" if len(gaps) > 4 else "")
+        return Step(name, False, f"{len(gaps)} 处 git 路径口径不合规：{shown}")
+    return Step(
+        name,
+        True,
+        f"{len(paths)} 个已跟踪 .py 里取路径的 git 字面量调用均已关 core.quotepath"
+        f"（含 {exempted} 处显式豁免并注明理由）；变量拼接与 shell 字符串形态在本检面外",
+    )
 
 
 def guidance_branch_gaps(concepts: list, corpus_text: str) -> list:
@@ -1588,6 +1822,8 @@ def main() -> int:
         step_capabilities(),
         step_dataset(),
         step_build_command_parity(),
+        step_workflow_key_whitelist(),
+        step_git_path_quotepath(),
         step_guidance_branch_coverage(),
         step_markdown_table_integrity(),
         step_coverage(),

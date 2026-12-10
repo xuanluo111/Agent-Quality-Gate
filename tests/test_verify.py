@@ -620,6 +620,8 @@ def test_build_scan_surface_matches_git_truth_not_escaped_paths():
 
     def surface(*extra: str) -> list:
         rows = subprocess.run(
+            # quotepath-exempt: 本例刻意比对「默认转义」与「关掉转义」两种口径下的扫描面大小，
+            # `extra` 由调用方传入（其中一组必须不带 -c），静态判定看不到参数值故显式豁免。
             ["git", *extra, "ls-files"],
             capture_output=True,
             text=True,
@@ -962,3 +964,414 @@ def test_table_scan_scope_rules_are_load_bearing_on_the_real_repo(monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(verify, "md_cell_count", lambda line: len(line.split("|")) - 2)
     assert len(verify.markdown_table_column_gaps(entries)[0]) >= 10, "转义还原没在承重"
+
+
+# ---------------------------------------------------------------------------
+# 第 28 项：CI workflow 的 Actions 语法键白名单（12-10 push 后 CI 照出来才立的）
+# ---------------------------------------------------------------------------
+
+VALID_WORKFLOW = """name: CI
+on:
+  push:
+    branches: [ main ]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: run tests
+        continue-on-error: true
+        run: |
+          echo hi
+"""
+
+SCALAR_BODY_WITH_BOGUS_KEYS = VALID_WORKFLOW.replace(
+    "          echo hi\n",
+    "          echo hi\n          timeout-minutes: 5\njobs-at-top-level: nope\n",
+)
+
+
+def test_workflow_key_gaps_green_on_valid_workflow():
+    from scripts.verify import workflow_key_gaps
+
+    assert workflow_key_gaps("ci.yml", VALID_WORKFLOW) == []
+
+
+def test_workflow_key_gaps_catches_top_level_timeout_minutes():
+    """本检存在的全部理由：12-10 真把 timeout-minutes 写在顶层，Actions 拒解整份文件。"""
+    from scripts.verify import workflow_key_gaps
+
+    body = VALID_WORKFLOW.replace("on:\n", "timeout-minutes: 15\non:\n")
+    gaps = workflow_key_gaps("ci.yml", body)
+
+    assert len(gaps) == 1, gaps
+    assert "顶层键 `timeout-minutes`" in gaps[0], gaps[0]
+    assert gaps[0].startswith("ci.yml:2 "), gaps[0]
+
+
+def test_workflow_key_gaps_catches_unknown_job_key_and_names_the_job():
+    from scripts.verify import workflow_key_gaps
+
+    body = VALID_WORKFLOW.replace("    runs-on: ubuntu-latest\n", "    runs-onn: ubuntu-latest\n")
+    gaps = workflow_key_gaps("ci.yml", body)
+
+    assert len(gaps) == 1, gaps
+    assert "job `build` 的键 `runs-onn`" in gaps[0], gaps[0]
+
+
+def test_workflow_key_gaps_do_not_flag_step_level_keys_but_do_flag_job_level():
+    """steps／with 之下的键属于另一张语法表，不扫；但同一份正文里 job 级的错键必须仍被抓到。
+
+    后半句是对照组：没它时「深层不报」会因为深层压根没被扫而恒真，变成一条假绿护栏。
+    """
+    from scripts.verify import workflow_key_gaps
+
+    body = VALID_WORKFLOW.replace(
+        "      - uses: actions/checkout@v4\n",
+        "      - uses: actions/checkout@v4\n        bogus-step-key: 1\n    with:\n      some-input: x\n",
+    )
+
+    assert workflow_key_gaps("ci.yml", body) == []
+
+    both = body.replace("    timeout-minutes: 15\n", "    bogus-job-key: 1\n")
+    gaps = workflow_key_gaps("ci.yml", both)
+
+    assert len(gaps) == 1, gaps
+    assert "job `build` 的键 `bogus-job-key`" in gaps[0], gaps[0]
+    assert not any("bogus-step-key" in g for g in gaps), gaps
+
+
+def test_workflow_key_gaps_ignore_block_scalar_bodies():
+    """`run: |` 正文里长得像键的行是 shell，不是 Actions 语法；且它不影响顶层判定。"""
+    from scripts.verify import workflow_key_gaps
+
+    gaps = workflow_key_gaps("ci.yml", SCALAR_BODY_WITH_BOGUS_KEYS)
+
+    assert len(gaps) == 1 and "顶层键 `jobs-at-top-level`" in gaps[0], gaps
+    assert not any("timeout-minutes" in g for g in gaps), gaps
+
+
+WIDE_INDENT_WORKFLOW = """name: CI
+on:
+    push:
+        branches: [ main ]
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@v4
+"""
+
+
+def test_workflow_key_gaps_follow_the_actual_indent_width():
+    """缩进宽度不写死：整个 jobs 块用 4／8／12 空格时，合法键不误报、未知键仍能抓。
+
+    fixture 刻意显式写宽缩进而不用 replace 派生：链式 replace 会把 job id 与它的键
+    顶到同一缩进层，那种例子过了也证明不了什么。本例在写死缩进（只认 2／4）的
+    实现下会转红——那正是它要钉的行为。
+    """
+    from scripts.verify import workflow_key_gaps
+
+    assert workflow_key_gaps("ci.yml", WIDE_INDENT_WORKFLOW) == []
+
+    broken = WIDE_INDENT_WORKFLOW.replace(
+        "        runs-on: ubuntu-latest\n",
+        "        runs-on: ubuntu-latest\n        runs-onn: also-bad\n",
+    )
+    gaps = workflow_key_gaps("ci.yml", broken)
+
+    assert len(gaps) == 1, gaps
+    assert "job `build` 的键 `runs-onn`" in gaps[0], gaps[0]
+
+
+def test_step_workflow_key_whitelist_red_when_git_cannot_list(monkeypatch):
+    verify = _patch_ls_files(monkeypatch, returncode=128, stderr="not a git repository")
+
+    step = verify.step_workflow_key_whitelist()
+
+    assert step.ok is False
+    assert "无法界定扫描面" in step.detail
+
+
+def test_step_workflow_key_whitelist_fails_closed_when_no_workflow_listed(monkeypatch):
+    """列不出 workflow＝CI 定义不在库里，这不是「没有违例」，必须红。"""
+    verify = _patch_ls_files(monkeypatch, returncode=0, stdout="README.md\n")
+
+    step = verify.step_workflow_key_whitelist()
+
+    assert step.ok is False
+    assert "按失败关闭" in step.detail
+
+
+def test_step_workflow_key_whitelist_is_registered_in_offline_layer():
+    """写出来但没进 main() 的自检，等于一条永远不跑的门禁。"""
+    import re
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    source = (Path(verify.ROOT) / "scripts" / "verify.py").read_text(encoding="utf-8")
+    block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
+    assert "step_workflow_key_whitelist()" in block
+
+
+def test_repo_workflow_keys_pass_and_whitelist_is_not_widenable():
+    """全仓实况绿 ＋ 把白名单钉死在官方口径上。
+
+    两个方向都要住：现役文件必须 0 违例（否则本项一入库就把 CI 说成坏的）；而
+    `timeout-minutes` 永远不许出现在顶层集合里——它是本检要拦的那条错。集合大小一并
+    钉住，防止将来有人靠往白名单里加键把红灯变绿（那是纪律 1 禁止的放宽方向）。
+    """
+    import subprocess
+
+    import scripts.verify as verify
+
+    listed = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files", ".github/workflows"],
+        cwd=verify.ROOT, capture_output=True, text=True,
+    ).stdout.splitlines()
+    paths = [rel for rel in listed if rel.endswith((".yml", ".yaml"))]
+    assert paths, "本仓应有至少一个 workflow 文件"
+    entries = [(rel, (verify.ROOT / rel).read_text(encoding="utf-8")) for rel in paths]
+    assert sum((verify.workflow_key_gaps(rel, text) for rel, text in entries), []) == []
+
+    assert "timeout-minutes" not in verify.WORKFLOW_TOP_KEYS
+    assert "timeout-minutes" in verify.WORKFLOW_JOB_KEYS
+    assert len(verify.WORKFLOW_TOP_KEYS) == 9, verify.WORKFLOW_TOP_KEYS
+    assert len(verify.WORKFLOW_JOB_KEYS) == 21, verify.WORKFLOW_JOB_KEYS
+
+
+# ---------- 第 29 项：git 路径口径一致（core.quotepath 常驻自检） ----------
+
+QUOTEPATH_CLEAN_SOURCE = '''\
+import subprocess
+
+
+def list_md(root):
+    out = subprocess.run(["git", "-c", "core.quotepath=false", "ls-files", "*.md"], capture_output=True)
+    return [rel for rel in out.stdout.decode().splitlines() if rel.endswith(".md")]
+
+
+def hits(token):
+    return subprocess.run(["git", "-c", "core.quotepath=false", "grep", "-n", token], capture_output=True)
+'''
+
+QUOTEPATH_DIRTY_SOURCE = '''\
+import subprocess
+
+
+def list_md(root):
+    out = subprocess.run(["git", "ls-files", "*.md"], capture_output=True)
+    return [rel for rel in out.stdout.decode().splitlines() if rel.endswith(".md")]
+'''
+
+QUOTEPATH_DIRTY_GREP_SOURCE = '''\
+import subprocess
+
+
+def hits(token):
+    return subprocess.run(["git", "grep", "-I", "--fixed-strings", "-n", token], capture_output=True)
+'''
+
+QUOTEPATH_OUT_OF_SCOPE_SOURCE = '''\
+import subprocess
+
+
+def probe(root):
+    a = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True)
+    b = subprocess.run(["git", "config", "user.name"], capture_output=True)
+    c = subprocess.run("git ls-files | grep md", shell=True, capture_output=True)
+    d = subprocess.run(["python", "-m", "pytest", "-q"], capture_output=True)
+    return a, b, c, d
+'''
+
+QUOTEPATH_STARRED_SOURCE = (
+    "def surface(*extra):\n"
+    "    return subprocess.run([\"git\", *extra, \"ls-files\"], capture_output=True, text=True)\n"
+)
+
+
+def test_quotepath_gaps_green_on_compliant_calls():
+    from scripts.verify import git_quotepath_gaps
+
+    assert git_quotepath_gaps("a.py", QUOTEPATH_CLEAN_SOURCE) == ([], 0)
+
+
+def test_quotepath_gaps_catch_ls_files_without_quotepath():
+    """本项存在的全部理由：新写一处漏参调用必须当场变红，而不是靠人记注释。"""
+    from scripts.verify import git_quotepath_gaps
+
+    gaps, exempted = git_quotepath_gaps("a.py", QUOTEPATH_DIRTY_SOURCE)
+
+    assert exempted == 0
+    assert len(gaps) == 1, gaps
+    assert gaps[0].startswith("a.py:5 "), gaps
+    assert "未关 core.quotepath" in gaps[0], gaps[0]
+
+
+def test_quotepath_gaps_catch_git_grep_without_quotepath():
+    """`git grep` 的输出同样是 `文件:行:内容`，路径转义会污染解析与展示。"""
+    from scripts.verify import git_quotepath_gaps
+
+    gaps, _ = git_quotepath_gaps("a.py", QUOTEPATH_DIRTY_GREP_SOURCE)
+
+    assert len(gaps) == 1 and gaps[0].startswith("a.py:5 "), gaps
+    assert "grep" in gaps[0], gaps[0]
+
+
+def test_quotepath_gaps_ignore_out_of_scope_forms_but_still_catch_in_scope():
+    """判定面边界：非路径子命令、shell 字符串、非 git 调用都不该报——但同层真漏参仍须抓到。
+
+    没有后半段的对照，本例在「判定面被改坏成什么都不抓」时也会绿（假绿）。
+    """
+    from scripts.verify import git_quotepath_gaps
+
+    assert git_quotepath_gaps("a.py", QUOTEPATH_OUT_OF_SCOPE_SOURCE) == ([], 0)
+
+    loaded = QUOTEPATH_OUT_OF_SCOPE_SOURCE + 'subprocess.run(["git", "ls-files", "-z"], capture_output=True)\n'
+    gaps, _ = git_quotepath_gaps("a.py", loaded)
+
+    assert len(gaps) == 1 and gaps[0].startswith("a.py:10 "), gaps
+
+
+def test_quotepath_gaps_treat_uninspectable_starred_call_as_violation_until_exempted():
+    """`*` 解包让静态判定看不见参数值：先判红，再由带理由的行内注释放行。"""
+    from scripts.verify import git_quotepath_gaps
+
+    gaps, exempted = git_quotepath_gaps("a.py", QUOTEPATH_STARRED_SOURCE)
+    assert len(gaps) == 1 and exempted == 0, gaps
+
+    marked = QUOTEPATH_STARRED_SOURCE.replace(
+        "text=True)",
+        "text=True)  # quotepath-exempt: 刻意对照组，extra 由调用方决定带不带 -c",
+    )
+    assert git_quotepath_gaps("a.py", marked) == ([], 1)
+
+
+def test_quotepath_gaps_reject_exemption_without_reason():
+    """只写标记不写理由一律判红——否则豁免就是一个可以批量静默逃检的后门。"""
+    from scripts.verify import git_quotepath_gaps
+
+    bare = QUOTEPATH_STARRED_SOURCE.replace("text=True)", "text=True)  # quotepath-exempt:")
+    gaps, exempted = git_quotepath_gaps("a.py", bare)
+
+    assert exempted == 0
+    assert len(gaps) == 1 and "没跟理由" in gaps[0], gaps
+
+
+def test_quotepath_gaps_accept_exemption_on_any_line_of_a_multiline_call():
+    from scripts.verify import git_quotepath_gaps
+
+    src = (
+        "subprocess.run(\n"
+        "    [\n"
+        "        \"git\",\n"
+        "        *flags,\n"
+        "        \"grep\",\n"
+        "    ],  # quotepath-exempt: 参数由 fixture 拼装，跨行调用也应被识别\n"
+        "    capture_output=True,\n"
+        ")\n"
+    )
+
+    assert git_quotepath_gaps("a.py", src) == ([], 1)
+
+
+def test_quotepath_gaps_fail_closed_on_unparsable_source():
+    from scripts.verify import git_quotepath_gaps
+
+    gaps, exempted = git_quotepath_gaps("broken.py", "def broken(:\n    pass\n")
+
+    assert exempted == 0
+    assert len(gaps) == 1 and gaps[0].startswith("broken.py:0 "), gaps
+    assert "按失败关闭" in gaps[0], gaps[0]
+
+
+def test_step_git_path_quotepath_red_when_git_cannot_list(monkeypatch):
+    verify = _patch_ls_files(monkeypatch, returncode=128, stderr="not a git repository")
+
+    step = verify.step_git_path_quotepath()
+
+    assert step.ok is False
+    assert "无法界定扫描面" in step.detail
+
+
+def test_step_git_path_quotepath_fails_closed_when_no_py_listed(monkeypatch):
+    verify = _patch_ls_files(monkeypatch, returncode=0, stdout="")
+
+    step = verify.step_git_path_quotepath()
+
+    assert step.ok is False
+    assert "按失败关闭" in step.detail
+
+
+def test_step_git_path_quotepath_is_registered_in_offline_layer():
+    """写出来却没进 main() 的 steps，等于一条永远不跑的自检。"""
+    import re
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    source = (Path(verify.ROOT) / "scripts" / "verify.py").read_text(encoding="utf-8")
+    block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
+    assert "step_git_path_quotepath()" in block
+
+
+def test_repo_quotepath_scope_is_not_shrinkable_and_every_call_is_compliant():
+    """全仓实况：172 个已跟踪 .py 里 0 处违例，且敏感子命令集合不得被人偷偷缩小。
+
+    后半段钉的是「把 grep 从面里摘掉就能让某次漏参调用变绿」这条退路——判定面一旦
+    可以随意缩，本项就失去意义（纪律：新自检只能更严或持平）。
+    """
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    assert verify.QUOTEPATH_SENSITIVE_SUBS == frozenset({"ls-files", "grep"})
+
+    rows = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files", "*.py"],
+        capture_output=True,
+        text=True,
+        cwd=str(verify.ROOT),
+    ).stdout.splitlines()
+    assert rows, "已跟踪 .py 列表为空：无法判定本检是否真的扫过东西"
+
+    gaps = []
+    for rel in rows:
+        found, _ = verify.git_quotepath_gaps(
+            rel, (Path(verify.ROOT) / rel).read_text(encoding="utf-8")
+        )
+        gaps.extend(found)
+
+    assert gaps == [], gaps
+
+
+def test_quotepath_exemption_only_covers_the_call_it_sits_on():
+    """豁免的作用域必须是它所在的那一次调用，不能升成整文件通行证。
+
+    没有这条，把行范围判定改坏成「文件里任何位置出现过标记就放行」也能全绿——
+    那时一处注释就能掩护同文件其余所有漏参调用（12-10 变异反证 M6 实测到这点）。
+    """
+    from scripts.verify import git_quotepath_gaps
+
+    src = (
+        "subprocess.run([\"git\", \"ls-files\", \"-z\"], capture_output=True)  # quotepath-exempt: 只放行本处\n"
+        "subprocess.run([\"git\", \"grep\", \"-n\", token], capture_output=True)\n"
+    )
+    gaps, exempted = git_quotepath_gaps("a.py", src)
+
+    assert exempted == 1, exempted
+    assert len(gaps) == 1 and gaps[0].startswith("a.py:2 "), gaps
