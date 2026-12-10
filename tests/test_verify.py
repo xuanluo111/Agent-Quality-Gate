@@ -684,3 +684,281 @@ def test_repo_build_commands_share_one_authoritative_reading():
 
     step = verify.step_build_command_parity()
     assert step.ok is True, step.detail
+
+
+# ---- 判据支路承载自检（T52-F1-e：无桩支路改死了也不会红）-----------------------
+FAKE_CONCEPTS = [
+    ("示例概念", ("线索甲", "线索乙"), (r"\bdo-thing\b", r"\bdrop\s+-a\b")),
+]
+
+
+def test_guidance_branch_gaps_lists_unbacked_command_forms_and_hints():
+    """命令形态与题面线索词两个侧边都要查：少一个线索词等于整条概念通道关着。"""
+    from scripts.verify import guidance_branch_gaps
+
+    gaps = guidance_branch_gaps(FAKE_CONCEPTS, "只钉了 do-thing 和 线索甲")
+
+    assert len(gaps) == 2, gaps
+    assert any("drop" in gap for gap in gaps), gaps
+    assert any("线索乙" in gap for gap in gaps), gaps
+
+
+def test_guidance_branch_gaps_green_when_every_branch_is_pinned():
+    from scripts.verify import guidance_branch_gaps
+
+    corpus = "跑 do-thing 再 drop -a，题面写了线索甲与线索乙"
+    assert guidance_branch_gaps(FAKE_CONCEPTS, corpus) == []
+
+
+def test_guidance_branch_gaps_fails_closed_on_uncompilable_regex():
+    """正则本身写坏比无桩更直接，不能因为「搜不了」就当成没发现缺陷。"""
+    from scripts.verify import guidance_branch_gaps
+
+    gaps = guidance_branch_gaps([("坏表概念", ("词",), (r"(unclosed",))], "词 unclosed")
+
+    assert len(gaps) == 1, gaps
+    assert "正则无法编译" in gaps[0]
+
+
+def test_test_string_corpus_reads_decoded_constants_not_source_text(tmp_path):
+    """语料必须是 AST 解码后的值：原文口径里字面 `\\n` 会吃掉正则词边界（12-10 虚报 15/17）。"""
+    from scripts.verify import _test_string_corpus
+
+    sample = tmp_path / "test_sample.py"
+    sample.write_text('DOC = "alpha\\nbeta"\n', encoding="utf-8")
+
+    corpus = _test_string_corpus([sample])
+
+    assert "alpha\nbeta" in corpus, corpus
+    assert "alpha\\nbeta" not in corpus, "命中了源码原文而不是解码值"
+
+
+def test_test_string_corpus_skips_unparseable_files(tmp_path):
+    """语法坏了的文件取不到常量：跳过它而不是拖挂整个自检（漏报由“语料为空”红兼带）。"""
+    from scripts.verify import _test_string_corpus
+
+    (tmp_path / "test_broken.py").write_text("def broken(:\n", encoding="utf-8")
+    (tmp_path / "test_ok.py").write_text('DOC = "kept"\n', encoding="utf-8")
+
+    assert _test_string_corpus(sorted(tmp_path.glob("*.py"))) == "kept"
+
+
+def _patch_ls_files(monkeypatch, returncode=0, stdout="", stderr=""):
+    import scripts.verify as verify
+
+    def fake_run(args, timeout=1800):
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr(verify, "_run", fake_run)
+    return verify
+
+
+def test_step_guidance_branch_coverage_red_when_git_cannot_list(monkeypatch):
+    """跳不出扫描面 = 无法界定范围，必须失败关闭而不是返回通过。"""
+    verify = _patch_ls_files(monkeypatch, returncode=128, stderr="not a git repository")
+
+    step = verify.step_guidance_branch_coverage()
+
+    assert step.ok is False
+    assert "无法界定测试扫描面" in step.detail
+
+
+def test_step_guidance_branch_coverage_red_when_surface_has_no_tests(monkeypatch):
+    verify = _patch_ls_files(monkeypatch, returncode=0, stdout="")
+
+    step = verify.step_guidance_branch_coverage()
+
+    assert step.ok is False
+    assert "按失败关闭" in step.detail
+
+
+def test_step_guidance_branch_coverage_is_registered_in_offline_layer():
+    """写出来但没进 main() 的 steps，等于一条永远不跑的自检。"""
+    import re
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    source = (Path(verify.ROOT) / "scripts" / "verify.py").read_text(encoding="utf-8")
+    block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
+    assert "step_guidance_branch_coverage()" in block
+
+
+def test_repo_guidance_branches_are_all_pinned():
+    """全仓实况：判据表每一条支路都有能变红的桩——本例红了就是新写了无桩判据。"""
+    import subprocess
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    step = verify.step_guidance_branch_coverage()
+    assert step.ok is True, step.detail
+
+
+# ---- 表格列数一致自检（12-10 由待做清单裁决行立起：裸竖线会静默把一行拆成多列）----
+
+CLEAN_TABLE = "| # | 事项 | 卡在哪 | 建议 |\n|---|---|---|---|\n| 1 | a | b | c |\n| 2 | d | e | f |\n"
+
+
+def test_md_cell_count_unescapes_pipe_but_not_bare_pipe():
+    """转义竖线是正文、裸竖线是拆列符——这条区分是本检全部意义所在。"""
+    from scripts.verify import md_cell_count
+
+    assert md_cell_count("| a | b | c |") == 3
+    assert md_cell_count(r"| a \| b | c |") == 2, "转义竖线被当成了拆列符"
+    assert md_cell_count("| `x|y` | c |") == 3, "行内代码里的裸竖线必须照样参与拆列"
+
+
+def test_table_gaps_green_on_well_formed_table():
+    from scripts.verify import markdown_table_column_gaps
+
+    violations, tables = markdown_table_column_gaps([("doc.md", CLEAN_TABLE)])
+
+    assert (violations, tables) == ([], 1)
+
+
+def test_table_gaps_detect_bare_pipe_splitting_a_row():
+    """12-10 真实缺陷形态：单元里写正则样本没转义竖线，一行被静默多算几列（那次是 4→9）。"""
+    from scripts.verify import markdown_table_column_gaps
+
+    body = CLEAN_TABLE.replace("| 2 | d | e | f |", "| 2 | a|b|c | e | f |")
+    violations, _ = markdown_table_column_gaps([("doc.md", body)])
+
+    assert len(violations) == 1, violations
+    assert violations[0].startswith("doc.md:4 "), violations[0]
+    assert "表头 4 列而该行 6 列" in violations[0], violations[0]
+
+
+def test_table_gaps_detect_missing_closing_pipe():
+    """丢掉行尾闭合竖线也是拆列：它是替换文本时的静默副作用，同样必须能变红。"""
+    from scripts.verify import markdown_table_column_gaps
+
+    body = CLEAN_TABLE.replace("| 2 | d | e | f |", "| 2 | d | e | f")
+    violations, _ = markdown_table_column_gaps([("doc.md", body)])
+
+    assert len(violations) == 1, violations
+    assert "丢了闭合竖线" in violations[0], violations[0]
+
+
+def test_table_gaps_ignore_pipe_inside_fence():
+    """代码块里的竖线是示例而不是排版：不该进扫描面（README 的表格样例就躺在围栏里）。"""
+    from scripts.verify import markdown_table_column_gaps
+
+    body = "```markdown\n| a | b |\n|---|---|\n| 1 | 2 | 3 |\n```\n"
+    assert markdown_table_column_gaps([("doc.md", body)]) == ([], 0)
+
+
+def test_table_gaps_do_not_mistake_horizontal_rule_for_a_table():
+    """单独的 `---`（水平线／front matter 定界）不是表格分隔行，否则正文会被误判。"""
+    from scripts.verify import markdown_table_column_gaps
+
+    body = "标题\n---\n正文一行 | 带竖线 | 而已\n"
+    assert markdown_table_column_gaps([("doc.md", body)]) == ([], 0)
+
+
+def test_table_gaps_scan_every_file_and_count_every_table():
+    from scripts.verify import markdown_table_column_gaps
+
+    broken = CLEAN_TABLE.replace("| 1 | a | b | c |", "| 1 | a | b |")
+    violations, tables = markdown_table_column_gaps([("a.md", CLEAN_TABLE), ("b.md", broken)])
+
+    assert tables == 2, tables
+    assert len(violations) == 1 and violations[0].startswith("b.md:3 "), violations
+
+
+def test_step_markdown_table_integrity_red_when_git_cannot_list(monkeypatch):
+    """跳不出扫描面＝无法界定范围，必须失败关闭而不是返回通过。"""
+    verify = _patch_ls_files(monkeypatch, returncode=128, stderr="not a git repository")
+
+    step = verify.step_markdown_table_integrity()
+
+    assert step.ok is False
+    assert "无法界定扫描面" in step.detail
+
+
+def test_step_markdown_table_integrity_fails_closed_when_no_md_listed(monkeypatch):
+    verify = _patch_ls_files(monkeypatch, returncode=0, stdout="")
+
+    step = verify.step_markdown_table_integrity()
+
+    assert step.ok is False
+    assert "按失败关闭" in step.detail
+
+
+def test_step_markdown_table_integrity_is_registered_in_offline_layer():
+    """写出来但没进 main() 的 steps，等于一条永远不跑的自检。"""
+    import re
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    source = (Path(verify.ROOT) / "scripts" / "verify.py").read_text(encoding="utf-8")
+    block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
+    assert "step_markdown_table_integrity()" in block
+
+
+def test_repo_markdown_tables_have_consistent_columns():
+    """全仓实况：已跟踪 md 里的表格 0 处拆列（张数随文档新增而变，不钉进断言）。
+
+    本例红了就意味着某个角落又写进了一张列数对不上的表格（渲染时会静默错位，
+    人眼在 diff 里看不出来——12-10 那处就这样躺了一整批）。
+    """
+    import subprocess
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    step = verify.step_markdown_table_integrity()
+    assert step.ok is True, step.detail
+
+
+def test_table_scan_scope_rules_are_load_bearing_on_the_real_repo(monkeypatch):
+    """两条放宽口径的形态判定必须在真实仓库上承重——否则它们是在防不存在的鬼。
+
+    摘掉围栏跳过 → 生成的 review-sheet 里那段躺在代码块内的表格片段被误判；
+    摘掉 `\\|` 还原 → 全仓 40 处转义竖线立刻造出成片假阳（README 两份各一处）。
+    """
+    import subprocess
+
+    import pytest
+
+    import scripts.verify as verify
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    listed = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files", "*.md"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    entries = [(rel, (verify.ROOT / rel).read_text(encoding="utf-8")) for rel in listed if rel.endswith(".md")]
+    violations, tables = verify.markdown_table_column_gaps(entries)
+    # 不钉表格总数：它随文档新增而变（12-10 写完本批登记段就从 303 变成 306），
+    # 钉死它等于给下一个无关提交埋一条假红。这里只要求它“真的扫到了东西”。
+    assert violations == [] and tables >= 100, (len(violations), tables, entries[:1])
+
+    monkeypatch.setattr(verify, "TABLE_FENCE_PREFIXES", ())
+    assert len(verify.markdown_table_column_gaps(entries)[0]) >= 1, "围栏跳过没在承重"
+
+    monkeypatch.undo()
+    monkeypatch.setattr(verify, "md_cell_count", lambda line: len(line.split("|")) - 2)
+    assert len(verify.markdown_table_column_gaps(entries)[0]) >= 10, "转义还原没在承重"

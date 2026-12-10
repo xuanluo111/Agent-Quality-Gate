@@ -37,7 +37,7 @@ make oracle-selfcheck  # C01 判据自检：题目本身可不可信（0 成本�
 
 | 你要做什么 | 先读 |
 |---|---|
-| 改判据 / 裁判 / 门禁阈值 | `README.md`「裁判语义」「发布门禁」；`src/engine/judge.py`、`gate.py`；改动需 κ 授权口径（`gate.kappa_authority`：≥0.80 可阻断 / 0.60~0.80 仅报告 / <0.60 判 invalid） |
+| 改判据 / 裁判 / 门禁阈值 | `README.md`「裁判语义」「发布门禁」；`src/engine/judge.py`、`gate.py`；改动需 κ 授权口径（`gate.kappa_authority`：≥0.80 可阻断 / 0.60~0.80 仅报告 / <0.60 判 invalid）；改检测表正则（含 `(?:…)` 里的单个备选分支）同批必须配**能变红的独占桩**，见 `CONTRIBUTING.md`「提交前检查」① |
 | 动用例、加用例、修题 | `README.md`「数据集」；`CONTRIBUTING.md`「评测用例与切代」；`docs/quality/case-lint-exemptions.json`（存量缺陷登记，改 case 前先看是否在豁免里） |
 | 看重复失败该怎么处置 | `docs/quality/02-台账消费与SDD迭代纪律.md` |
 | 给 AQG 自己立验收 | `docs/quality/01-自验收与规约五层.md` |
