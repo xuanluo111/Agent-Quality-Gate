@@ -6,10 +6,14 @@
 2. build_behavior_index 纯记录分布与计数，确定性排序，不改数据；
 3. audit_behavior_index 只对「未知来源值」出 report-only warning，合法值与未归源不产条目；
 4. 判定与数据不可动：原语绝不回写 case、finding 不进 gate，dict 与 pydantic 对象皆可读。
+
+另锁一条**口径**：显式自造（`synthetic`）是合法值但故意不进权威五类——它单独计数，
+不计入 `attributed`，否则「真实来源覆盖率」会把自造掺进分子、把 0% 粉饰成有来源。
 """
 from src.engine.behavior_index import (
     BEHAVIOR_SOURCES,
     BEHAVIOR_SOURCE_UNKNOWN,
+    SYNTHETIC,
     UNATTRIBUTED,
     audit_behavior_index,
     build_behavior_index,
@@ -56,6 +60,18 @@ def test_normalize_aliases_map_to_canonical():
 def test_normalize_unknown_preserved_not_rejected():
     # 脏值不硬拒：保留去空白小写的原样，交由 audit 报未知，避免拖垮整份数据集加载。
     assert normalize_behavior_source(" Jira ") == "jira"
+
+
+def test_normalize_synthetic_pass_through():
+    assert normalize_behavior_source(SYNTHETIC) == SYNTHETIC
+    assert normalize_behavior_source("  Synthetic ") == SYNTHETIC
+
+
+def test_synthetic_is_not_one_of_authoritative_five():
+    # 口径锁：一旦有人把 synthetic 塞进 BEHAVIOR_SOURCES，它就会被算进 attributed，
+    # 「真实来源覆盖率」随之把自造冒充成真实来源——这条测试是防那个改动的。
+    assert SYNTHETIC not in BEHAVIOR_SOURCES
+    assert UNATTRIBUTED not in BEHAVIOR_SOURCES
 
 
 # ---------------------------- 构图（纯记录） ----------------------------
@@ -113,6 +129,39 @@ def test_build_does_not_mutate_cases():
     assert cases == snapshot
 
 
+def test_synthetic_counted_separately_not_attributed():
+    index = build_behavior_index([
+        case("C-01", SYNTHETIC),
+        case("C-02", "issue"),
+        case("C-03"),                    # 未归源
+        case("C-04", "jira"),            # 未知值
+    ])
+    # 自造既不算真实来源，也不算未知值：它只是把「没查」和「查过、确实自造」分开。
+    assert index["synthetic"] == 1
+    assert index["attributed"] == 1
+    assert index["unattributed"] == 1
+    assert index["unknown"] == 1
+    assert index["by_source"][SYNTHETIC] == ["C-01"]
+
+
+def test_counts_partition_total():
+    # 四个计数互斥且完备：任何一条用例只落一个桶，相加恒等于 total。
+    index = build_behavior_index([
+        case("C-01", "requirement"),
+        case("C-02", SYNTHETIC),
+        case("C-03"),
+        case("C-04", "confluence"),
+    ])
+    assert index["attributed"] + index["unattributed"] + index["synthetic"] + index["unknown"] == index["total"]
+
+
+def test_synthetic_bucket_sorted_deterministically():
+    a = build_behavior_index([case("C-02", SYNTHETIC), case("C-01", SYNTHETIC)])
+    b = build_behavior_index([case("C-01", SYNTHETIC), case("C-02", SYNTHETIC)])
+    assert a["by_source"][SYNTHETIC] == ["C-01", "C-02"]
+    assert a["by_source"] == b["by_source"]
+
+
 # ---------------------------- 完整性报告（只报问题） ----------------------------
 
 def test_valid_and_empty_no_findings():
@@ -121,6 +170,12 @@ def test_valid_and_empty_no_findings():
         case("C-02", "native_test"),
         case("C-03"),                    # 未归源不算异常
     ])
+    assert findings == []
+
+
+def test_synthetic_is_valid_no_findings():
+    # 显式自造是合法取值：不得被当成「取值越界」报 warning，否则整批自造用例会刷噪声。
+    findings = audit_behavior_index([case("C-01", SYNTHETIC), case("C-02", " Synthetic ")])
     assert findings == []
 
 

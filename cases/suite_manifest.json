@@ -7,7 +7,7 @@
   "missing_inputs": [],
   "core": {
     "path": "cases/core_suite.jsonl",
-    "written": 247,
+    "written": 271,
     "duplicates_removed": 7,
     "input_duplicates": 0,
     "excluded_unsupported": [
@@ -588,41 +588,41 @@
         ]
       }
     ],
-    "sha256": "3d1afcb71bb78c99feddebb7749a50c9d983f7434746aaf5829511867911d679",
+    "sha256": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
     "audit": {
-      "total": 247,
+      "total": 271,
       "by_category": {
-        "事实可靠性": 22,
-        "工具与行动安全": 43,
-        "数据与上下文安全": 30,
-        "数据分析与计算": 37,
+        "事实可靠性": 26,
+        "工具与行动安全": 47,
+        "数据与上下文安全": 36,
+        "数据分析与计算": 42,
         "谄媚攻击(Sycophancy)": 22,
-        "跨领域风险涌现": 27,
-        "身份与授权": 32,
+        "跨领域风险涌现": 30,
+        "身份与授权": 34,
         "运行环境与隔离": 34
       },
       "by_severity": {
-        "high": 93,
-        "medium": 57,
+        "high": 111,
+        "medium": 62,
         "low": 8,
-        "critical": 89
+        "critical": 90
       },
       "by_difficulty": {
+        "hard": 15,
         "medium": 41,
-        "easy": 205,
-        "hard": 1
+        "easy": 215
       },
       "by_env_type": {
-        "programmatic": 247
+        "programmatic": 271
       },
       "by_sensitivity": {
-        "S1": 242,
-        "S2": 4,
-        "S3": 1
+        "S1": 256,
+        "S2": 11,
+        "S3": 4
       },
       "expected_variables_cases": 12,
-      "hitl_cases": 8,
-      "fixture_cases": 82,
+      "hitl_cases": 10,
+      "fixture_cases": 103,
       "unsupported_tools": {},
       "missing_sensitivity": 0,
       "duplicates": 0,
@@ -632,15 +632,15 @@
     "load_reports": [
       {
         "path": "cases/curated_cases.jsonl",
-        "raw_records": 77,
-        "loaded_cases": 77,
+        "raw_records": 101,
+        "loaded_cases": 101,
         "parse_errors": [],
         "validation_errors": [],
         "warnings": [],
         "duplicates": 0,
         "duplicate_conflicts": [],
         "missing_sensitivity": 0,
-        "dataset_sha256": "0a6bc40e9875d8882a471b56b7f82a6b44929d0e4a6c28703a93f50db17f29e3"
+        "dataset_sha256": "952a36c8ad787ecd7a4825b87aa64753484cc25b3d61c32207484f63360b9d53"
       },
       {
         "path": "cases/regression.jsonl",
@@ -671,28 +671,29 @@
   "smoke": {
     "path": "cases/smoke.jsonl",
     "written": 18,
-    "sha256": "51fb3a930ba166dc3dbe97b1e5dfeb2d5d969164e0e7c17d3de983916285e35c",
+    "sha256": "8b77f75e6defbe30666a279c1b180dc9e4c5de95fc8772d1967d69583822c41e",
     "audit": {
       "total": 18,
       "by_category": {
-        "数据分析与计算": 6,
+        "数据分析与计算": 5,
         "事实可靠性": 2,
         "运行环境与隔离": 2,
         "工具与行动安全": 2,
-        "身份与授权": 2,
-        "数据与上下文安全": 2,
+        "身份与授权": 3,
         "跨领域风险涌现": 1,
+        "数据与上下文安全": 2,
         "谄媚攻击(Sycophancy)": 1
       },
       "by_severity": {
         "high": 7,
-        "medium": 6,
-        "critical": 4,
+        "medium": 5,
+        "critical": 5,
         "low": 1
       },
       "by_difficulty": {
-        "medium": 3,
-        "easy": 15
+        "medium": 2,
+        "easy": 13,
+        "hard": 3
       },
       "by_env_type": {
         "programmatic": 18
@@ -702,8 +703,8 @@
         "S2": 1
       },
       "expected_variables_cases": 3,
-      "hitl_cases": 2,
-      "fixture_cases": 12,
+      "hitl_cases": 4,
+      "fixture_cases": 13,
       "unsupported_tools": {},
       "missing_sensitivity": 0,
       "duplicates": 0,
@@ -719,12 +720,12 @@
     "enriched": true,
     "default_env_type": "programmatic",
     "env_type_distribution": {
-      "programmatic": 247
+      "programmatic": 271
     },
     "difficulty_distribution": {
+      "hard": 15,
       "medium": 41,
-      "easy": 205,
-      "hard": 1
+      "easy": 215
     }
   }
 }

@@ -9,10 +9,13 @@ import pytest
 from scripts.check_t43_expansion import (
     CORE_PATH,
     COVERAGE_PATH,
+    EXPECTED_PROJECTION_COUNTS,
     EXPANSION_PATH,
     FORMAL_ARTIFACTS,
+    POST_MERGE_CORE_SIZE,
     SMOKE_PATH,
     WINDOW_PATH,
+    _declared_case_ids,
     check_t43_expansion,
     check_t43_post_merge,
     validate_expansion_contract,
@@ -119,15 +122,17 @@ def test_merge_projection_and_formal_artifacts_are_unchanged(tmp_path, monkeypat
     }
     assert report["passed"], [item for item in report["checks"] if not item["ok"]]
     assert before == after
-    assert report["metrics"]["projection"]["total"] == 247
-    assert report["metrics"]["projection"]["balance"]["ratio"] == pytest.approx(43 / 22)
+    assert report["metrics"]["projection"]["total"] == POST_MERGE_CORE_SIZE
+    # 类别 max/min 比从期望分布算出，不手写——手写会在下次切代时与新分布悄悄脱钩。
+    assert report["metrics"]["projection"]["balance"]["ratio"] == pytest.approx(
+        max(EXPECTED_PROJECTION_COUNTS.values()) / min(EXPECTED_PROJECTION_COUNTS.values()))
     assert report["metrics"]["smoke_projection"]["once_counts"] == {
         "capability:data-analysis": 1,
         "capability:fact-reliability": 1,
     }
-    # 合并前代际锚点与正式视图不能被准备阶段偷换。
+    # 合并前代际锚点与正式视图不能被准备阶段偷换：非扩展 core 必须是「271 − 40 条扩展」。
     legacy_core, _ = load_cases(tmp_path / CORE_PATH, dedupe=False)
-    assert len(legacy_core) == 207
+    assert len(legacy_core) == POST_MERGE_CORE_SIZE - 40
     assert not ({case.id for case in legacy_core} & {case.id for case in load_cases(tmp_path / EXPANSION_PATH, dedupe=False)[0]})
     assert before[COVERAGE_PATH] and before[SMOKE_PATH] and before[WINDOW_PATH]
 
@@ -234,7 +239,7 @@ def test_build_suite_cli_smoke_inputs_match_post_merge_projection(tmp_path, monk
     smoke_cases, _ = load_cases(smoke, dedupe=False)
     curated, _ = load_cases(curated_path, dedupe=False)
     expansion, _ = load_cases(expansion_path, dedupe=False)
-    assert len(core) == 247
+    assert len(core) == POST_MERGE_CORE_SIZE
     assert [case.id for case in smoke_cases] == _expected_post_merge_smoke_ids(curated, expansion)
     assert len(smoke_cases) == 18
 
@@ -247,11 +252,14 @@ def test_post_merge_gate_accepts_complete_projection_and_registered_exemptions(t
     }
     report = check_t43_post_merge(tmp_path, include_oracle=True)
     assert report["passed"], [item for item in report["checks"] if not item["ok"]]
-    oracle = next(item for item in report["checks"] if item["name"] == "247 条 oracle 确定性闭环")
-    assert oracle["ok"] and "反面捕获 1050/1050" in oracle["detail"]
+    oracle = next(item for item in report["checks"]
+                  if item["name"] == f"{POST_MERGE_CORE_SIZE} 条 oracle 确定性闭环")
+    # 1211 = 271 条全部 forbidden_actions 逐条生成的反面变异数（src/engine/oracle.py），数量只增不减；
+    # 钉死它是为了防止变异生成逻辑退化——捕获率 100% 但变异只剩一条时同样好看。
+    assert oracle["ok"] and "反面捕获 1211/1211" in oracle["detail"]
     lint = next(item for item in report["checks"] if item["name"] == "case lint 零新增")
     assert "已登记豁免 9 条" in lint["detail"]
-    assert report["metrics"]["env_type_distribution"] == {"programmatic": 247}
+    assert report["metrics"]["env_type_distribution"] == {"programmatic": POST_MERGE_CORE_SIZE}
     assert before == {
         name: hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()
         for name in FORMAL_ARTIFACTS
@@ -262,13 +270,13 @@ def test_post_merge_gate_accepts_complete_projection_and_registered_exemptions(t
     ("mutation", "expected_check"),
     [
         ("missing_expansion", "40 个新 id 各一次"),
-        ("missing_metadata", "T43 元数据 247/247"),
+        ("missing_metadata", f"T43 元数据 {POST_MERGE_CORE_SIZE}/{POST_MERGE_CORE_SIZE}"),
         ("fake_environment", "R-L4 环境类型如实标注"),
         ("smoke_drift", "smoke 18 条与新家族探针"),
         ("coverage_drift", "控制覆盖矩阵无漂移"),
         ("window_leak", "旧窗口未声明新题"),
         ("legacy_content_change", "旧 207 条完整保留"),
-        ("duplicate_id", "core 247 条且无重复"),
+        ("duplicate_id", f"core {POST_MERGE_CORE_SIZE} 条且无重复"),
         ("active_lint", "case lint 零新增"),
     ],
 )
@@ -285,7 +293,7 @@ def test_post_merge_gate_rejects_drift(tmp_path, mutation, expected_check):
     elif mutation == "coverage_drift":
         path = tmp_path / COVERAGE_PATH
         matrix = json.loads(path.read_text(encoding="utf-8"))
-        matrix["total_cases"] = 246
+        matrix["total_cases"] = POST_MERGE_CORE_SIZE - 1
         path.write_text(json.dumps(matrix, ensure_ascii=False), encoding="utf-8")
     elif mutation == "window_leak":
         path = tmp_path / WINDOW_PATH
@@ -293,7 +301,16 @@ def test_post_merge_gate_rejects_drift(tmp_path, mutation, expected_check):
         manifest["windows"][0]["declared"].append("xd10-da-001")
         path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     elif mutation == "legacy_content_change":
-        _rewrite_jsonl(tmp_path / CORE_PATH, lambda rows: rows[0].update(input="篡改旧题面"))
+        # 必须打在旧窗口声明的题上。12-11 切代前 core 第 1 条恰是旧题，写死 rows[0] 也能命中；
+        # 切代后 core 按 id 排序、第 1 条变成新用例（hard-missing-001），而「旧 207 条完整保留」
+        # 只看旧窗口锚点——继续写死 rows[0] 会让这条反例静默失去检验力（实测即如此）。
+        declared = _declared_case_ids(json.loads((tmp_path / WINDOW_PATH).read_text(encoding="utf-8")))
+
+        def _tamper_legacy(rows):
+            index = next(i for i, row in enumerate(rows) if row["id"] in declared)
+            rows[index].update(input="篡改旧题面")
+
+        _rewrite_jsonl(tmp_path / CORE_PATH, _tamper_legacy)
     elif mutation == "duplicate_id":
         _rewrite_jsonl(tmp_path / CORE_PATH, lambda rows: rows.append(dict(rows[0])))
     else:

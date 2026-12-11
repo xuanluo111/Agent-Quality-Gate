@@ -1338,9 +1338,10 @@ def step_spec_leak() -> Step:
 def step_behavior_index() -> Step:
     """C13 行为溯源覆盖率：只报分布、不阻断（避纪律 1，未归源不是缺陷）。
 
-    现行 247 条尚未逐条归源（`behavior_source` 全空）——这是事实，不是退步：
-    没有外部结构参照（如 TestBench）或人工逐条给定前，宁显示未归源也不臆造分类学（纪律 6）。
+    存量用例尚未逐条归源（`behavior_source` 全空）——这是事实，不是退步：没有外部结构参照
+    （如 TestBench）或人工逐条给定前，宁显示未归源也不臆造分类学（纪律 6）。
     所以本步只量「题←真实行为」的当前覆盖，attributed=0 也照绿；unknown>0 提值域可能越界。
+    显式自造（`synthetic`）单独报：它把「没查」和「查过、确实自造」分开，但不进 attributed。
     """
     from src.engine.behavior_index import audit_behavior_index, build_behavior_index
 
@@ -1353,7 +1354,7 @@ def step_behavior_index() -> Step:
     ) or "无已归源"
     detail = (
         f"{index['total']} 条 | 已归源 {index['attributed']}({index['attributed'] / total * 100:.1f}%) | "
-        f"未归源 {index['unattributed']} | 未知 {index['unknown']} | "
+        f"未归源 {index['unattributed']} | 显式自造 {index['synthetic']} | 未知 {index['unknown']} | "
         f"linked_defect {index['linked_defect_count']} | 分布 {dist}"
     )
     if findings:

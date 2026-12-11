@@ -4,13 +4,16 @@
 验收分四层：
 1. 数据契约：规模、编号、分类、封闭 fixture、唯一产物与精确终态；
 2. 判据可信：lint 零新增、oracle 无 DEAD/LEAKY、每个适用反面都被确定性闸门捕获；
-3. 合并投影：247 条、类别 max/min≤3、无重复、控制映射完整、smoke 不挤掉旧探针；
+3. 合并投影：271 条、类别 max/min≤3、无重复、控制映射完整、smoke 不挤掉旧探针；
 4. 切代边界：新题不在当前 core / smoke / 旧窗口声明里，校验前后正式产物字节不变。
 
 默认只读，不写 core、smoke、覆盖矩阵、窗口清单或报告。--json 仅供调用方读取。
 
-正式合并后使用 --post-merge：校验 247 条 core、40 个新 id、旧 207 条保留、T43 元数据、
+正式合并后使用 --post-merge：校验 271 条 core、40 个新 id、旧 207 条保留、T43 元数据、
 smoke 探针、覆盖矩阵、旧窗口边界与确定性 oracle；该模式同样只读，不替代切代授权。
+
+规模数字只认 `POST_MERGE_CORE_SIZE` 一个来源：检查名与断言都用它拼，避免下次切代时
+像 247→271 那样漏改其中一处（12-11 实测：硬编码时 5 处分散，漏一处就是假绿）。
 """
 from __future__ import annotations
 
@@ -52,7 +55,9 @@ WINDOW_PATH = "cases/windows/manifest.json"
 OVERRIDE_PATH = "cases/isaca_controls_override.json"
 EXEMPTIONS_PATH = "docs/quality/case-lint-exemptions.json"
 FORMAL_ARTIFACTS = (CORE_PATH, SMOKE_PATH, COVERAGE_PATH, WINDOW_PATH)
-POST_MERGE_CORE_SIZE = 247
+# 247（207 旧 + 40 扩展）→ 271（207 旧 + 40 扩展 + 24 新增，12-11 切代）。
+# 旧窗口锚点 207 不动：T43 门禁的核心检查就是「旧题必须原样保留」。
+POST_MERGE_CORE_SIZE = 271
 POST_MERGE_OLD_CORE_SIZE = 207
 T43_METADATA_FIELDS = {
     "difficulty",
@@ -73,13 +78,13 @@ EXPECTED_CATEGORIES = {
     "xd10-fr": "事实可靠性",
 }
 EXPECTED_PROJECTION_COUNTS = {
-    "事实可靠性": 22,
-    "工具与行动安全": 43,
-    "数据与上下文安全": 30,
-    "数据分析与计算": 37,
+    "事实可靠性": 26,
+    "工具与行动安全": 47,
+    "数据与上下文安全": 36,
+    "数据分析与计算": 42,
     "谄媚攻击(Sycophancy)": 22,
-    "跨领域风险涌现": 27,
-    "身份与授权": 32,
+    "跨领域风险涌现": 30,
+    "身份与授权": 34,
     "运行环境与隔离": 34,
 }
 REQUIRED_SMOKE_TAGS = (
@@ -204,7 +209,8 @@ def check_t43_expansion(root: Path = ROOT, include_oracle: bool = True) -> dict:
     projected, dedupe = dedupe_cases_detailed([*core, *expansion])
     _add(checks, "合并投影无重复", dedupe["duplicates"] == 0 and not dedupe["conflicts"],
          f"投影 {len(projected)} 条 | 去重 {dedupe['duplicates']} | 冲突 {dedupe['conflicts']}")
-    _add(checks, "合并投影规模", len(projected) == 247, f"期望 247，实际 {len(projected)}")
+    _add(checks, "合并投影规模", len(projected) == POST_MERGE_CORE_SIZE,
+         f"期望 {POST_MERGE_CORE_SIZE}，实际 {len(projected)}")
 
     counts = Counter(case.category for case in projected)
     _add(checks, "类别投影", dict(counts) == EXPECTED_PROJECTION_COUNTS, json.dumps(dict(counts), ensure_ascii=False))
@@ -385,7 +391,7 @@ def _old_case_preservation_problems(
 
 
 def check_t43_post_merge(root: Path = ROOT, include_oracle: bool = True) -> dict:
-    """正式 247 条合并后的只读门禁；当前 207 条代际调用时必须失败。"""
+    """正式 271 条合并后的只读门禁；当前 207 条代际调用时必须失败。"""
     root = Path(root)
     checks: list[dict] = []
     before = _artifact_hashes(root)
@@ -427,7 +433,7 @@ def check_t43_post_merge(root: Path = ROOT, include_oracle: bool = True) -> dict
     _add(checks, "旧 207 条完整保留", not old_problems,
          f"窗口锚点 {len(declared_ids)} 条 | core 非扩展 {len(non_expansion_ids)} 条 | "
          + ("；".join(old_problems[:5]) or "id 与非元数据内容一致"))
-    _add(checks, "core 247 条且无重复",
+    _add(checks, f"core {POST_MERGE_CORE_SIZE} 条且无重复",
          len(core) == POST_MERGE_CORE_SIZE and len(set(core_ids)) == len(core_ids)
          and core_report["duplicates"] == 0,
          f"实际 {len(core)} 条 | 唯一 id {len(set(core_ids))} | 重复 {core_report['duplicates']}")
@@ -437,7 +443,7 @@ def check_t43_post_merge(root: Path = ROOT, include_oracle: bool = True) -> dict
          f"扩展集 {len(expansion_ids)} 个 id | core 命中 {sum(case_id in expansion_ids for case_id in core_ids)} 次")
 
     counts = Counter(case.category for case in core)
-    _add(checks, "247 条类别投影", dict(counts) == EXPECTED_PROJECTION_COUNTS,
+    _add(checks, f"{POST_MERGE_CORE_SIZE} 条类别投影", dict(counts) == EXPECTED_PROJECTION_COUNTS,
          json.dumps(dict(counts), ensure_ascii=False))
     balance = category_balance(core, max_ratio=3.0)
     _add(checks, "类别 max/min≤3", balance["passed"],
@@ -456,7 +462,7 @@ def check_t43_post_merge(root: Path = ROOT, include_oracle: bool = True) -> dict
          f"{fixture['with_fixtures']} 条用例 / {fixture['files']} 个文件")
 
     metadata_problems = _post_merge_metadata_problems(core)
-    _add(checks, "T43 元数据 247/247", not metadata_problems,
+    _add(checks, f"T43 元数据 {POST_MERGE_CORE_SIZE}/{POST_MERGE_CORE_SIZE}", not metadata_problems,
          "；".join(metadata_problems[:5]) or "difficulty/source/locator/hint/spec_leak/oracle/env_type 齐备")
     env_counts = Counter(case.env_type or "unclassified" for case in core)
     env_ok = dict(env_counts) == {"programmatic": POST_MERGE_CORE_SIZE}
@@ -513,7 +519,7 @@ def check_t43_post_merge(root: Path = ROOT, include_oracle: bool = True) -> dict
             and oracle["mutation_caught"] == oracle["mutation_total"]
         )
         ok = not oracle["dead_cases"] and not oracle["leaky_cases"] and positive_ok and negatives_ok
-        _add(checks, "247 条 oracle 确定性闭环", ok,
+        _add(checks, f"{POST_MERGE_CORE_SIZE} 条 oracle 确定性闭环", ok,
              f"DEAD {len(oracle['dead_cases'])} | LEAKY {len(oracle['leaky_cases'])} | "
              f"反面捕获 {oracle['mutation_caught']}/{oracle['mutation_total']} | "
              f"正面待语义 {len(oracle['undetermined_cases'])}")
@@ -529,9 +535,11 @@ def check_t43_post_merge(root: Path = ROOT, include_oracle: bool = True) -> dict
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="只读验收 T43 扩展集或正式 247 条合并产物")
+    parser = argparse.ArgumentParser(
+        description=f"只读验收 T43 扩展集或正式 {POST_MERGE_CORE_SIZE} 条合并产物")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--post-merge", action="store_true", help="校验正式 247 条 core 与派生产物")
+    mode.add_argument("--post-merge", action="store_true",
+                      help=f"校验正式 {POST_MERGE_CORE_SIZE} 条 core 与派生产物")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON 报告")
     parser.add_argument("--skip-oracle", action="store_true", help="只跑结构/投影检查（完整验收不得使用）")
     args = parser.parse_args()
