@@ -776,6 +776,17 @@ The script prefers `reports/runs/*/summary.json` over Markdown regexes (legacy r
 
 Runs whose `run_id` starts with `verify-` are **excluded** from dashboards by default (they run 6 capability cases — not comparable with 120-case batches), listed in warnings; add `--include-selfcheck` to view them.
 
+### Single-batch isolated board (this batch only, no history)
+
+`visualize_reports.py` plots **every** parseable per-run `summary.json` under `<reports-dir>/runs/**` onto one board — reusing the default `reports/runs` drags every past real run into the same chart. `scripts/run_live_board.py` turns "this batch only" into a single command: it assigns each batch an isolated directory `reports/runs-live/<batch_id>/`, uses its `runs/` for the per-run details, drops the batch rollup (rows-only) outside `runs/`, and then renders the board from only that tree.
+
+```bash
+python scripts/run_live_board.py --matrix models.json --open     # run one batch, board for that batch only
+python scripts/run_live_board.py --matrix models.json --dry-run  # 0-cost layout preflight (no per-run, so no board)
+```
+
+So every rerun's board contains only that batch — no `--latest-per-model` needed, and it is unaffected by other historical per-runs in the repo. `--dry-run` calls no model and produces no per-run detail, so its board is empty (expected); a real run incurs cost.
+
 ### Tri-color panel
 
 The `dashboard.html` hero and `charts/07_tri_color_venn.png` render three overlaid circles directly from summary fields:
@@ -987,7 +998,7 @@ Additional T42 coverage: orthogonality of `missed_actions` and `fail_reason`, HI
 
 Additional X-D10② coverage: independent reference answers and data contracts for all 40 expansion cases, the 247-case merge projection, category max/min≤3, one smoke representative per new capability family, C7 mapping, old-window isolation, 283 oracle negative mutations, real file deletion for `exists` negatives, formal-artifact zero pollution, and propagation of expansion failures through verify. The post-merge read-only gate also covers preservation of all 207 legacy cases, exemption-aware lint, metadata/environment types, smoke/coverage-matrix drift, and positive/negative examples for the 247-case deterministic oracle. Multi-source `--smoke-inputs` covers cross-source deduplication, fail-closed missing/conflicting/malformed inputs, and consistency with the real 247-case projection. T51 recalibration preflight covers criteria-fingerprint drift, SUT model mismatch/same-source judging, single-class labels, semantic changes in labeled cases, insufficient T43 expansion coverage, disabled streaming for `glm-5.3`, and fingerprint/dataset-hash provenance in calibration artifacts. In that semantic comparison, an absent key and an explicit `null` both collapse to the default declared by the schema (defaults are read from `TestCase`/`StateAssertion` rather than a second hand-written table), so generator-side default back-filling is no longer drift; any non-default difference — an assertion's `value`, its `weight`, `requires_human_confirm` — is still reported as a semantic change and fails closed. The C06 static configuration audit also adds a κ provenance cross-check: once `judge_kappa` is declared, calibration records lacking a dataset-epoch binding, stale-epoch κ, criteria-fingerprint drift, or κ borrowed from another judge must each surface a warning, while behaviour stays identical when no calibration artifact is supplied. The repository's own calibration artifact now carries a calibration-record epoch binding on every κ entry (`dataset_epoch`/`dataset_hash`/source batch), with every value copied from the source run's `summary.json`; a criteria fingerprint that was never recorded is never back-filled with an inferred value; the cross-check also recognises the field names `recalibrate_judge.py` actually writes (`source_dataset_sha256`/`judge_prompt_version`).
 
-> **The only unit-test count declared in this repository**: **1992 (collect reading, `python -m pytest -q --collect-only`, measured 2026-12-11, with no `xfail` gap pins)**. It is a snapshot, not a contract — it expires with every added case, which is why it is not mirrored into badges, command comments or other documents. This alignment is now machine-enforced: `verify.py` fails when the declared count no longer matches the collected one, or when the Chinese and English READMEs disagree. Any other concrete count elsewhere still counts as a duplicated reading.
+> **The only unit-test count declared in this repository**: **2002 (collect reading, `python -m pytest -q --collect-only`, measured 2026-12-11, with no `xfail` gap pins)**. It is a snapshot, not a contract — it expires with every added case, which is why it is not mirrored into badges, command comments or other documents. This alignment is now machine-enforced: `verify.py` fails when the declared count no longer matches the collected one, or when the Chinese and English READMEs disagree. Any other concrete count elsewhere still counts as a duplicated reading.
 
 **Bilingual fact-parity gate (T48)**: `verify.py` checks both directions of presence for registered capability/fact terms in the Chinese and English READMEs. A term missing from either side, missing from both sides, or a README that is absent/unreadable fails closed. When an external capability is added, renamed or retired, update both READMEs and the registry in the same change; deleting the term from both sides must not bypass the gate.
 
@@ -1027,6 +1038,7 @@ scripts/
 ├── build_suite.py          # build executable datasets and manifest
 ├── run_eval.py             # evaluation entry point
 ├── run_batch.py            # serial multi-model batches with summaries
+├── run_live_board.py       # per-batch isolated dir; board shows only that batch (no history)
 ├── trace_lineage.py        # T34 read-only risk-ledger lineage query
 ├── query_reflection.py     # T33 read-only reflection/workflow-change query
 ├── search_standards.py     # RM-02 read-only standards-candidate CLI
