@@ -765,6 +765,17 @@ python scripts/visualize_reports.py --reports-dir reports --output-dir reports/c
 
 `run_id` 以 `verify-` 开头的自检运行默认**不计入**看板（它们在 6 条能力用例上跑，和 120 条的正式批次不能同轴对比），会在 warnings 里列明“已排除”；需要看自检结果时加 `--include-selfcheck`。
 
+### 单批独立画板（只含本批，不混历史）
+
+`visualize_reports.py` 会把 `<reports-dir>/runs/**` 下**所有**可解析的 per-run `summary.json` 画进同一张看板——直接复用默认 `reports/runs` 时，历次真跑的 per-run 会一起进图。`scripts/run_live_board.py` 把“只画本批”固化成一条命令：给每批分配独立目录 `reports/runs-live/<batch_id>/`，用其中的 `runs/` 承载 per-run 明细、批次汇总（rows-only）落在 `runs/` 之外，跑完再只对这棵树出图。
+
+```bash
+python scripts/run_live_board.py --matrix models.json --open     # 跑一批并只对本批出图
+python scripts/run_live_board.py --matrix models.json --dry-run  # 0 成本预检布局（不产 per-run，故不出图）
+```
+
+因此每次重跑的画板都只含当批，无需 `--latest-per-model`，也不受仓内其它历史 per-run 影响。`--dry-run` 不调模型、不产 per-run 明细，画板会是空的（属预期）；真实跑批会产生费用。
+
 ### 三原色图板
 
 `dashboard.html` 首屏与 `charts/07_tri_color_venn.png` 是三原色叠加图，三个圆直接复用 summary 字段：
@@ -976,7 +987,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代、判据指纹漂移或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**1982 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-10 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**1992 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-10 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 
@@ -1016,6 +1027,7 @@ scripts/
 ├── build_suite.py          # 构建可执行数据集与 manifest
 ├── run_eval.py             # 评测入口
 ├── run_batch.py            # 多模型串行批量评测与批次汇总
+├── run_live_board.py       # 独立目录跑一批并只对本批出画板（画板不含历史）
 ├── trace_lineage.py        # T34 风险台账 lineage 只读查询
 ├── query_reflection.py     # T33 失败回溯与工作流变更只读查询
 ├── search_standards.py     # RM-02 规范库引用候选只读 CLI
