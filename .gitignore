@@ -16,6 +16,8 @@ dist/
 # 本地沙箱与运行产物
 workspace/
 reports/runs/
+# runs-live/ 是本批实时看板树（README「可视化」），含模型原始回答，与 reports/runs/ 同级不入库
+reports/runs-live/
 # 补跑/定向重跑的结果单独归档，不与正式批次并列进图表
 reports/reruns/
 reports/batch-*/

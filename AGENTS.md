@@ -26,7 +26,7 @@ make oracle-selfcheck  # C01 判据自检：题目本身可不可信（0 成本�
 | # | 纪律 | 出处 |
 |---|---|---|
 | 1 | **禁止为过门禁放宽断言**。新增判据只能让门禁更严或持平；让 `verify` 或判据自检"变绿"不是修改用例的理由 | `CONTRIBUTING.md`「评测用例与切代」 |
-| 2 | **绝不为单项改动单独开切代窗口**。改题面/断言会动 `dataset_sha256` → 切代，必须打包进同一窗口 | `CONTRIBUTING.md`；当前代际 `3d1afcb71bb78c99` |
+| 2 | **绝不为单项改动单独开切代窗口**。改题面/断言会动 `dataset_sha256` → 切代，必须打包进同一窗口 | `CONTRIBUTING.md`；现态代际**只读 `README.md`「数据集」节**——本文件不复制 hash，切代即飘（12-11 就已飘过一次） |
 | 3 | **环境类故障不是模型失败**。网关拦截、截断、超时、fixture 写不进、沙箱起不来都记 `precondition_failed` / `UNKNOWN`，剔出分母；能力类判据才受 κ 授权约束 | `src/engine/failure_class.py`、`src/engine/gate.py` |
 | 4 | **改 README 的事实性内容（数字、能力、判据、限制）必须同提交更新 `README.en.md`**；来不及就显式写滞后声明，不允许静默漂移 | `CONTRIBUTING.md`「双语文档」 |
 | 5 | **含业务逻辑的代码必须配套单元测试**；文档里的 mermaid 须过校验（≤8.8.3、`classDef`、禁 ASCII 图），没跑解析器不许说"图没问题" | `CONTRIBUTING.md`「提交前检查」 |
@@ -41,7 +41,7 @@ make oracle-selfcheck  # C01 判据自检：题目本身可不可信（0 成本�
 | 动用例、加用例、修题 | `README.md`「数据集」；`CONTRIBUTING.md`「评测用例与切代」；`docs/quality/case-lint-exemptions.json`（存量缺陷登记，改 case 前先看是否在豁免里） |
 | 看重复失败该怎么处置 | `docs/quality/02-台账消费与SDD迭代纪律.md` |
 | 给 AQG 自己立验收 | `docs/quality/01-自验收与规约五层.md` |
-| 查外部意向的落地状态 | `docs/priority-2026q4/00-待做优先级.md`（排序与成本）、`docs/priority-2026q4/01-每日排期.md`（实时进度，唯一进度源） |
+| 查外部意向的落地状态 | `docs/priority-2026q4/00-待做优先级.md`（排序与成本）、`docs/priority-2026q4/06-统一待做与排期-2619.md` §2.3 ＋ §四（**状态唯一来源**）；`01-每日排期.md` §四点六只记逐夜实况，其主体已封存、不再写新状态 |
 | 不知道 docs 里该读哪份 / 两份文件说法冲突 | `docs/README.md`（分层、单一事实源、每份文件“谁读它”） |
 | 改报告 / 看板 | `README.md`「运行产物」「可视化」；`src/engine/report.py` |
 | 换模型 / 配并发 | `README.md`「配置」「多模型批量评测」；免费账户一律 `--workers 1`~`2` |
@@ -50,7 +50,7 @@ make oracle-selfcheck  # C01 判据自检：题目本身可不可信（0 成本�
 
 1. `make test` 全绿（新增逻辑带测试）；**用例数变了就同步 `README.md`／`README.en.md` 两处条数声明**，否则 `verify` 的「声明条数自检」判红；
 2. `make verify` 离线层全部 [OK]；
-3. `git status` 里没有 `.env`、`models.json`、真实日志、`workspace/`、`reports/runs/`；
+3. `git status` 里没有 `.env`、`models.json`、真实日志、`workspace/`、`reports/runs/`、`reports/runs-live/`；
 4. 改了 README 事实 → 英文版同步；
 5. 提交信息写**为什么**与**验证方式**（跑什么、结果数字），沿用 `type(scope): 一句话`。
 

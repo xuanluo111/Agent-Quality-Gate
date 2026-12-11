@@ -20,7 +20,7 @@
   python scripts/prune_run_raw.py                      # 预览：会删哪些、各省多少（不删）
   python scripts/prune_run_raw.py --keep-latest 1      # 每个区域只留最近 1 批
   python scripts/prune_run_raw.py --include-archives    # 连 .reports-archive-*/ 等轮转归档一起纳入
-  python scripts/prune_run_raw.py --keep-epoch 3d1afcb71bb78c99  # 护住现役代，哪怕它不是最近批
+  python scripts/prune_run_raw.py --keep-epoch <现役代>  # 护住现役代，哪怕它不是最近批；hash 读 `README.md`「数据集」节，勿照抄示例
   python scripts/prune_run_raw.py --execute             # 确认清单后真正删除
 """
 from __future__ import annotations

@@ -110,7 +110,7 @@ def render_markdown(ledger: dict, clusters: list, k14: list, k14_keys: set) -> s
         "# 台账消费决策表（triage 产物）",
         "",
         "> 生成口径：`scripts/triage_ledger.py` 只读聚合，台账现态零改动。",
-        f"> 当前代际 `{epoch}`；待签 Critical **{total_crit}** 条，K14 报警 **{len(k14)}** 条，"
+        f"> 本次 triage 时点的代际 `{epoch}`（现态代际以 `README.md`「数据集」节为准）；待签 Critical **{total_crit}** 条，K14 报警 **{len(k14)}** 条，"
         f"两者重叠 **{overlap_total}** 条（处置一次即两处闭环）。",
         f"> 前 {shown} 簇覆盖 {covered}/{total_crit}（{pct}），拍板建议在**簇级**做，签字仍按条目落台账。",
         "",
