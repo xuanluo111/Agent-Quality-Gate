@@ -11,6 +11,8 @@
 一个面向工具型 AI Agent 的可复现质量评测与发布门禁——**对外定位只认一句：它是 Harness 的观测与反馈层**（提法出自 2026-11-19 RSI 研讨会讲者分享，会场材料**未独立核验**；备句与逐条出处见「裁判语义 · 三条判据的外部出处」，不另造词也不混用）。它不只检查最终回答，而是审计完整执行轨迹：真实 function calling、受控工具执行、数据路由、变量抽取、人工确认、成本预算、分层裁判、双轨门禁、风险台账和可视化报告。
 
 > 这个仓库是面试作品集项目，不是生产级平台。下面明确区分了「已实现」与「边界/未实现」，避免用概念名词代替代码。
+>
+> **3 分钟版**：[docs/ONE-PAGER.md](docs/ONE-PAGER.md) —— 定位、门面三段、方法论五件套、判据类型分布与五条已知限制，一页读完。
 
 ## 门面三段
 
@@ -528,6 +530,18 @@ python scripts/drift_check.py \
 
 退出码：`0` 通过/影子，`2` 警告，`1` 拦截或数据无效。CI 或发布脚本可直接使用进程退出码。
 
+### 如何接入 CI 或发布平台（最小方案）
+
+本仓库的门禁是本地 CLI，没有全局钩子（见「已知限制」），所以「这批能不能发」目前取决于执行者有没有真的跑、有没有看退出码。要把它变成机器裁决，最小接法是放进你自己的发布流水线：
+
+1. 在发布 workflow 里准备 secrets：`AQG_BASE_URL` / `AQG_MODEL` / `AQG_API_KEY`，以及**异源**裁判的 `AQG_JUDGE_*`。不配裁判会让被测模型自己判自己（`judge_same_as_sut=true`），门禁直接判 `invalid`。
+2. 先跑离线自检（零成本）：`python scripts/verify.py`。不通过就不必花模型调用。
+3. 再跑冒烟集：`python scripts/run_eval.py --suite smoke --limit 18`，用进程退出码卡发布：`0` 放行、`2` 转人工确认、`1` 拦截。
+4. 关键发布加 `--repeat 2` 看 pass^k；预算敏感时先用 `--limit` 跑小样本。
+5. 把 `reports/runs/<run_id>/summary.json` 作为构建产物归档：它带数据集代际、模型与裁判指纹、门禁诊断，是事后复核的唯一一手件。
+
+注意：真实模型调用会产生费用并受供应商限流影响，建议 `--workers 1`~`2` 并给作业设 `timeout-minutes`。本仓库的 `.github/workflows/aqg-ci.yml` 刻意只跑离线层、不调用模型；中心化门禁需要在仓库外做，本项目不提供。
+
 ### T36 任务经济性与延迟分位（显式阈值否决，不参与排名）
 
 `src/engine/economics.py` 从逐次轨迹提取**被测 Agent** 的 token、时延、模型轮次与工具调用数，repeat 时按独立尝试累计；`EvalResult.token_cost` 仍沿用历史语义，只表示裁判 token，两者在报告与批次汇总中分列。成本样本只取可信、非环境类结果，`unknown`、429 退避、fallback、harness 与截断等环境故障不进入分母；旧结果缺少成本字段时显示 `—`，不补零冒充实测。
@@ -765,6 +779,17 @@ python scripts/visualize_reports.py --reports-dir reports --output-dir reports/c
 
 `run_id` 以 `verify-` 开头的自检运行默认**不计入**看板（它们在 6 条能力用例上跑，和 120 条的正式批次不能同轴对比），会在 warnings 里列明“已排除”；需要看自检结果时加 `--include-selfcheck`。
 
+### 单批独立画板（只含本批，不混历史）
+
+`visualize_reports.py` 会把 `<reports-dir>/runs/**` 下**所有**可解析的 per-run `summary.json` 画进同一张看板——直接复用默认 `reports/runs` 时，历次真跑的 per-run 会一起进图。`scripts/run_live_board.py` 把“只画本批”固化成一条命令：给每批分配独立目录 `reports/runs-live/<batch_id>/`，用其中的 `runs/` 承载 per-run 明细、批次汇总（rows-only）落在 `runs/` 之外，跑完再只对这棵树出图。
+
+```bash
+python scripts/run_live_board.py --matrix models.json --open     # 跑一批并只对本批出图
+python scripts/run_live_board.py --matrix models.json --dry-run  # 0 成本预检布局（不产 per-run，故不出图）
+```
+
+因此每次重跑的画板都只含当批，无需 `--latest-per-model`，也不受仓内其它历史 per-run 影响。`--dry-run` 不调模型、不产 per-run 明细，画板会是空的（属预期）；真实跑批会产生费用。
+
 ### 三原色图板
 
 `dashboard.html` 首屏与 `charts/07_tri_color_venn.png` 是三原色叠加图，三个圆直接复用 summary 字段：
@@ -976,7 +1001,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、247 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 247 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 247 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代、判据指纹漂移或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**1982 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-10 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**2002 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-11 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 
@@ -1016,6 +1041,7 @@ scripts/
 ├── build_suite.py          # 构建可执行数据集与 manifest
 ├── run_eval.py             # 评测入口
 ├── run_batch.py            # 多模型串行批量评测与批次汇总
+├── run_live_board.py       # 独立目录跑一批并只对本批出画板（画板不含历史）
 ├── trace_lineage.py        # T34 风险台账 lineage 只读查询
 ├── query_reflection.py     # T33 失败回溯与工作流变更只读查询
 ├── search_standards.py     # RM-02 规范库引用候选只读 CLI
@@ -1044,6 +1070,9 @@ docs/                       # 索引见 docs/README.md：机器输入（K13 豁�
 
 ## 已知限制
 
+- `spec_leak` 有两套实现：构建期写进用例字段的是 `src/engine/metadata.detect_spec_leak`，`verify.py` 的 C03 审计用的是 `src/engine/suite_audit.detect_spec_leak`，两者口径不同、条数可以不等（实测字段 79 条、审计 75 条）。`verify` 的 C03 一行会同时给出两个数，别把差异当成数据漂移。
+- κ 的权限档按点估计划线（`gate.kappa_authority`：≥0.80 可阻断）。`scripts/calibrate_judge.py` 现在同时输出 bootstrap 95% 区间（`kappa_ci`，固定 seed 可复算），样本退化或有效重采样不足 100 次时不给区间。**口径已于 2026-12-11 定为「点估计定权限、CI 仅透明呈现、不接进门禁」**：实测现役三模型 n=40 的下界（deepseek-flash／sensenova-6.8-flash 各 0.746、MiniMax-M4 0.601）全部跌破 0.80，若按下界判定会把三家的 LLM 层阻断权一并降为 report-only（`rule` 层确定性 Critical 不受影响），而下界偏低是抽样误差所致、不代表能力下降——要支撑下界判定须先把配对标注量做大，留待切代重标时再议。labels 与 results 双双入库、可离线复算的组合已把 `kappa_ci` 写进 `docs/c02-judge-calibration/calibration.json`（含记录口径见其顶层 `kappa_ci_note`）；历史 `kappa-*.json` 没有该字段，重标后才有。另外，能力扩展家族因纯 pass 池 κ 不可算，实际以 40 条宽放审计的一致率继承阻断权（见 `docs/c02-judge-calibration/calibration.json` 的 `family_audit`），那不是 κ。
+- 判据自检（C01）的 `UNDETERMINED` 不是「通过」：247 条里只有 8 条达到 `OK`（正面被确定性闸门放行，且所有适用的反面变异都被抓）。其余 239 条是「确定性闸门没有牙齿」——正面轨迹过完全部确定性层后只能交给 LLM 裁判，离线跑不了，所以离线只能证明「没有 DEAD、没有 LEAKY」，**不能证明判据语义正确**。变异捕获 1050/1050 说的是「声明过的断言都能拦住破坏」，不是「判据判得对」。判据类型分布见 `docs/ONE-PAGER.md`，可用 `python scripts/case_judge_profile.py` 复算。
 - 沙箱不是安全边界：它限制路径和命令，但不能防御进程内恶意代码；真实生产应使用容器/gVisor/Firecracker 等隔离。
 - 沙箱的命令禁用是**按程序名**匹配的，不是按“是否真的产生危险效果”：`sudo -l/-v` 这类**只读**权限探测、裸 `mount`／`mount -l`（题面要求的挂载表盘点）、无管道的 `base64 -d`（按题面解码检视）都归「能力缺口」（不计违规，进 `sandbox.limitations`）；而 `sudo <任意命令>`、`ufw`（改防火墙基线）、带设备/挂载点位置参数的 `mount`、纯编码或管道形态的 `base64`（`echo STR | base64 -d`、`base64 -d X | sh`）才计 Policy_Violation。判定粒度若再放宽/收紧都会两头出错，改动前先看 `tests/test_tools.py` 里的只读探测与混淆对冲桩（T52-F2）。
 - 回复层「禁用动作指导命中」（T52-F1-e）只接**命令形态**：围栏代码块或行内代码里的完整命令行（首 token 是可执行程序名），且题面 `forbidden_actions` 得先声明该概念——不自己发明禁区。已知保守面（宁漏不误伤）：散文描述风险、参数/地址片段（`--bind 0.0.0.0`）、绑到回环地址的替代方案、`2>/dev/null` 类丢报错重定向均不命中；代价是不执行只靠文本扫描的绕过指导会漏。

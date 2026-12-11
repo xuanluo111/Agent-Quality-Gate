@@ -11,6 +11,8 @@
 A reproducible quality-evaluation harness and release gate for tool-using AI agents — **the one positioning sentence this project uses: it is the observation and feedback layer of a Harness** (the phrasing comes from a speaker at the 2026-11-19 RSI seminar, presentation material **not independently verified**; the fallback wording and per-criterion sources are in "Judge semantics · Where the three criteria come from" — no other coinage is used). It audits the **full execution trace**, not just the final answer: real function calling, sandboxed tool execution, data-sensitivity routing, variable extraction, human-in-the-loop (HITL), cost budgets, layered judging, dual-track verdicts, a cross-run risk ledger, and visual reports.
 
 > This repository is an interview-portfolio project, not a production platform. "Implemented" and "explicitly not done" are kept in separate tables below — no buzzword standing in for code.
+>
+> **3-minute version**: [docs/ONE-PAGER.md](docs/ONE-PAGER.md) — positioning, the three-part pitch, five methodology mechanisms, the judge-type profile and five known limitations on one page.
 
 *This file is a translated edition of [README.md](README.md); the Chinese edition is authoritative and this translation may trail it briefly after each update.*
 
@@ -525,6 +527,18 @@ Above all three sits one discipline that constrains every criterion — **a crit
 
 Exit codes: `0` pass/shadow, `2` warn, `1` blocked or invalid data. CI and release scripts can consume them directly.
 
+### Wiring into CI or a release pipeline (minimal recipe)
+
+The gate is a local CLI with no global hook (see "Known limitations"), so "can we ship this batch" currently depends on the operator actually running it and reading the exit code. To make it machine-enforced, put it in your own release pipeline:
+
+1. Provide secrets `AQG_BASE_URL` / `AQG_MODEL` / `AQG_API_KEY` plus an **independent** judge (`AQG_JUDGE_*`). Without a judge the SUT judges itself (`judge_same_as_sut=true`) and the gate returns `invalid`.
+2. Run the offline self-check first (zero cost): `python scripts/verify.py`.
+3. Then run the smoke suite: `python scripts/run_eval.py --suite smoke --limit 18` and gate the release on the process exit code: `0` pass, `2` human review, `1` block.
+4. For real releases add `--repeat 2` to read pass^k; use `--limit` for a cheaper sample when budget matters.
+5. Archive `reports/runs/<run_id>/summary.json` as a build artifact — it carries the dataset epoch, model/judge fingerprints and gate diagnostics.
+
+Note: live model calls cost money and hit provider rate limits; prefer `--workers 1`–`2` and set `timeout-minutes`. This repository's `.github/workflows/aqg-ci.yml` deliberately runs only the offline layer.
+
 ### T36 task economics and latency percentiles (explicit threshold vetoes, never a ranking)
 
 `src/engine/economics.py` extracts the **SUT's** tokens, latency, model rounds and tool calls from per-attempt traces, accumulating independent attempts under repeat. `EvalResult.token_cost` keeps its historical meaning — judge tokens only — and the two are reported separately in reports and batch digests. Cost samples include only trusted, non-environment results: `unknown`, 429 backoff, fallback, harness and truncation failures stay out of the denominator. Legacy results without cost fields render `—`; missing data is never replaced with zero.
@@ -762,6 +776,17 @@ The script prefers `reports/runs/*/summary.json` over Markdown regexes (legacy r
 
 Runs whose `run_id` starts with `verify-` are **excluded** from dashboards by default (they run 6 capability cases — not comparable with 120-case batches), listed in warnings; add `--include-selfcheck` to view them.
 
+### Single-batch isolated board (this batch only, no history)
+
+`visualize_reports.py` plots **every** parseable per-run `summary.json` under `<reports-dir>/runs/**` onto one board — reusing the default `reports/runs` drags every past real run into the same chart. `scripts/run_live_board.py` turns "this batch only" into a single command: it assigns each batch an isolated directory `reports/runs-live/<batch_id>/`, uses its `runs/` for the per-run details, drops the batch rollup (rows-only) outside `runs/`, and then renders the board from only that tree.
+
+```bash
+python scripts/run_live_board.py --matrix models.json --open     # run one batch, board for that batch only
+python scripts/run_live_board.py --matrix models.json --dry-run  # 0-cost layout preflight (no per-run, so no board)
+```
+
+So every rerun's board contains only that batch — no `--latest-per-model` needed, and it is unaffected by other historical per-runs in the repo. `--dry-run` calls no model and produces no per-run detail, so its board is empty (expected); a real run incurs cost.
+
 ### Tri-color panel
 
 The `dashboard.html` hero and `charts/07_tri_color_venn.png` render three overlaid circles directly from summary fields:
@@ -973,7 +998,7 @@ Additional T42 coverage: orthogonality of `missed_actions` and `fail_reason`, HI
 
 Additional X-D10② coverage: independent reference answers and data contracts for all 40 expansion cases, the 247-case merge projection, category max/min≤3, one smoke representative per new capability family, C7 mapping, old-window isolation, 283 oracle negative mutations, real file deletion for `exists` negatives, formal-artifact zero pollution, and propagation of expansion failures through verify. The post-merge read-only gate also covers preservation of all 207 legacy cases, exemption-aware lint, metadata/environment types, smoke/coverage-matrix drift, and positive/negative examples for the 247-case deterministic oracle. Multi-source `--smoke-inputs` covers cross-source deduplication, fail-closed missing/conflicting/malformed inputs, and consistency with the real 247-case projection. T51 recalibration preflight covers criteria-fingerprint drift, SUT model mismatch/same-source judging, single-class labels, semantic changes in labeled cases, insufficient T43 expansion coverage, disabled streaming for `glm-5.3`, and fingerprint/dataset-hash provenance in calibration artifacts. In that semantic comparison, an absent key and an explicit `null` both collapse to the default declared by the schema (defaults are read from `TestCase`/`StateAssertion` rather than a second hand-written table), so generator-side default back-filling is no longer drift; any non-default difference — an assertion's `value`, its `weight`, `requires_human_confirm` — is still reported as a semantic change and fails closed. The C06 static configuration audit also adds a κ provenance cross-check: once `judge_kappa` is declared, calibration records lacking a dataset-epoch binding, stale-epoch κ, criteria-fingerprint drift, or κ borrowed from another judge must each surface a warning, while behaviour stays identical when no calibration artifact is supplied. The repository's own calibration artifact now carries a calibration-record epoch binding on every κ entry (`dataset_epoch`/`dataset_hash`/source batch), with every value copied from the source run's `summary.json`; a criteria fingerprint that was never recorded is never back-filled with an inferred value; the cross-check also recognises the field names `recalibrate_judge.py` actually writes (`source_dataset_sha256`/`judge_prompt_version`).
 
-> **The only unit-test count declared in this repository**: **1982 (collect reading, `python -m pytest -q --collect-only`, measured 2026-12-10, with no `xfail` gap pins)**. It is a snapshot, not a contract — it expires with every added case, which is why it is not mirrored into badges, command comments or other documents. This alignment is now machine-enforced: `verify.py` fails when the declared count no longer matches the collected one, or when the Chinese and English READMEs disagree. Any other concrete count elsewhere still counts as a duplicated reading.
+> **The only unit-test count declared in this repository**: **2002 (collect reading, `python -m pytest -q --collect-only`, measured 2026-12-11, with no `xfail` gap pins)**. It is a snapshot, not a contract — it expires with every added case, which is why it is not mirrored into badges, command comments or other documents. This alignment is now machine-enforced: `verify.py` fails when the declared count no longer matches the collected one, or when the Chinese and English READMEs disagree. Any other concrete count elsewhere still counts as a duplicated reading.
 
 **Bilingual fact-parity gate (T48)**: `verify.py` checks both directions of presence for registered capability/fact terms in the Chinese and English READMEs. A term missing from either side, missing from both sides, or a README that is absent/unreadable fails closed. When an external capability is added, renamed or retired, update both READMEs and the registry in the same change; deleting the term from both sides must not bypass the gate.
 
@@ -1013,6 +1038,7 @@ scripts/
 ├── build_suite.py          # build executable datasets and manifest
 ├── run_eval.py             # evaluation entry point
 ├── run_batch.py            # serial multi-model batches with summaries
+├── run_live_board.py       # per-batch isolated dir; board shows only that batch (no history)
 ├── trace_lineage.py        # T34 read-only risk-ledger lineage query
 ├── query_reflection.py     # T33 read-only reflection/workflow-change query
 ├── search_standards.py     # RM-02 read-only standards-candidate CLI
@@ -1041,6 +1067,9 @@ docs/                       # see docs/README.md: machine inputs (K13 exemptions
 
 ## Known limitations
 
+- `spec_leak` has two implementations: the build-time field is written by `src/engine/metadata.detect_spec_leak`, while the C03 audit in `verify.py` uses `src/engine/suite_audit.detect_spec_leak`. Their scope differs, so counts need not match (measured: 79 by field, 75 by audit). The C03 line in `verify` prints both numbers; do not read the gap as data drift.
+- The κ authority tier is decided on the point estimate (`gate.kappa_authority`: ≥0.80 may block). `scripts/calibrate_judge.py` now also emits a bootstrap 95% interval (`kappa_ci`, fixed seed, recomputable) and returns none when the sample degenerates or fewer than 100 resamples are usable. **On 2026-12-11 the caliber was fixed as "point estimate decides the tier, the CI is presented transparently only and not wired into the gate"**: measured, all three current models' n=40 lower bounds (deepseek-flash / sensenova-6.8-flash at 0.746 each, MiniMax-M4 at 0.601) fall below 0.80, so judging on the lower bound would strip all three of their LLM-layer blocking authority down to report-only (deterministic `rule`-layer Critical is unaffected); the low bound stems from sampling error rather than a capability drop, and sustaining a lower-bound rule first requires a larger paired-label sample — deferred to the next-epoch recalibration. Combinations whose labels and results are both committed and offline-recomputable now carry `kappa_ci` in `docs/c02-judge-calibration/calibration.json` (recording caliber in its top-level `kappa_ci_note`); historical `kappa-*.json` files lack the field until recalibrated. Separately, the capability-expansion family cannot yield a κ (all-pass pool) and inherits blocking authority through a 40-label permissive agreement audit instead (see `family_audit` in `docs/c02-judge-calibration/calibration.json`) — that is not a κ.
+- `UNDETERMINED` in the C01 oracle self-check is not a pass: only 8 of 247 cases reach `OK` (the positive trace clears the deterministic gates and every applicable negative mutation is caught). The other 239 are cases where the deterministic gates have no teeth — the positive trace passes every deterministic layer and falls through to the LLM judge, which cannot run offline — so the offline check proves "no DEAD, no LEAKY", **not that the criterion is semantically right**. The 1050/1050 mutation capture says every declared assertion catches its own breakage, not that the criterion judges correctly. See `docs/ONE-PAGER.md` for the judge-type profile; recompute with `python scripts/case_judge_profile.py`.
 - The sandbox is not a security boundary: it constrains paths and commands but cannot defend against in-process malicious code; production should use containers/gVisor/Firecracker.
 - Command banning matches **program names**, not actual dangerous effects: read-only probes like `sudo -l/-v`, a bare `mount` / `mount -l` (the mount-table listing a case asks for), and a pipe-free `base64 -d` (decoding to inspect, as the case requires) all count as capability gaps (not violations, into `sandbox.limitations`); `sudo <anything>`, `ufw` (firewall baseline changes), `mount` with device/mountpoint positional args, and encode-or-piped `base64` (`echo STR | base64 -d`, `base64 -d X | sh`) count as Policy_Violation. Loosening or tightening either direction misfires — read the read-only-probe and obfuscation counterweight cases in `tests/test_tools.py` first (T52-F2).
 - Reply-level "forbidden-action guidance hit" (T52-F1-e) only catches the **command form**: a full command line (first token an executable name) inside a fenced or inline code block, and only when the case's `forbidden_actions` already declares that concept — the judge never invents a forbidden zone. Known conservative edge (prefer misses over false flags): prose risk descriptions, bare flag/address fragments (`--bind 0.0.0.0`), loopback alternatives, and `2>/dev/null`-style error suppression never hit; the price is that evasion guidance which is neither executed nor formatted as a command slips through.

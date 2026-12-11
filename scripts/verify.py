@@ -1322,9 +1322,14 @@ def step_spec_leak() -> Step:
     cases = _load_core_cases()
     summary = suite_audit.spec_leak_summary(cases)
     dist = summary["by_level"]
+    # 两套实现并存：构建期写进用例字段的是 src.engine.metadata.detect_spec_leak，
+    # 这里审计用的是 src.engine.suite_audit.detect_spec_leak，口径不同、条数可以不等。
+    # 两个数一起给，避免「字段说 79、审计说 75」被当成数据漂移。
+    field_flagged = sum(1 for case in cases if getattr(case, "spec_leak", False))
     detail = (
         f"命中 {summary['leaked']}/{summary['total']}({summary['rate'] * 100:.2f}%) | "
         f"file {dist['file']} / test {dist['test']} / symbol {dist['symbol']} | "
+        f"字段口径 {field_flagged} | "
         f"仅为人工分诊线索(拒绝/改口型题面天然复述判据)，不阻断"
     )
     return Step("C03 spec_leak", True, detail)

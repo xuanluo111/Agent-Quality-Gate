@@ -155,6 +155,12 @@ def main() -> int:
     )
     parser.add_argument("--manifest", default="cases/suite_manifest.json")
     parser.add_argument(
+        "--stamp-time",
+        action="store_true",
+        help="在 manifest 里写 generated_at（默认不写：时间戳会让重建后的工作树变脏，"
+        "也会让按 manifest 哈希钉基线的 C07 约束审计误报改写）",
+    )
+    parser.add_argument(
         "--enrich-t43",
         action="store_true",
         help="显式补齐 C11/G2/R-L4 元数据；当前 fixture/沙箱实现标记为 programmatic",
@@ -324,7 +330,6 @@ def main() -> int:
         )
 
     manifest = {
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "inputs": inputs,
         "missing_inputs": missing,
         "core": {
@@ -344,6 +349,10 @@ def main() -> int:
             "audit": smoke_audit,
         },
     }
+    if args.stamp_time:
+        # 默认不写时间戳：重建应当逐字节可复现，时间戳会让工作树变脏，
+        # 也会让按 manifest 哈希钉基线的 C07 约束审计把一次正常重建误判成改写。
+        manifest["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if args.smoke_inputs is not None:
         manifest["smoke"]["inputs"] = smoke_inputs
     if args.allow_unclassified_metadata:
