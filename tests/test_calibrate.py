@@ -1,6 +1,7 @@
 import json
 
 from calibrate_judge import (
+    bootstrap_kappa_ci,
     calibrate,
     cohens_kappa,
     confusion,
@@ -303,3 +304,31 @@ def test_main_exclude_case_flag_repeats_and_filters(tmp_path):
     assert payload["matched"] == 1
     assert payload["excluded_cases"] == ["env-1", "env-2"]
     assert payload["confusion"] == {"tp": 1, "tn": 0, "fp": 0, "fn": 0}
+
+
+def test_bootstrap_ci_brackets_point_estimate():
+    pairs = [(True, True)] * 18 + [(False, False)] * 14 + [(True, False)] * 4 + [(False, True)] * 4
+    ci = bootstrap_kappa_ci(pairs, n_boot=500, seed=7)
+    assert ci is not None
+    assert ci["low"] <= cohens_kappa(pairs) <= ci["high"]
+    assert ci["n_boot"] == 500 and ci["seed"] == 7
+
+
+def test_bootstrap_ci_is_none_when_every_pair_is_the_same_class():
+    assert bootstrap_kappa_ci([(True, True)] * 20) is None
+
+
+def test_bootstrap_ci_is_none_for_a_single_pair():
+    assert bootstrap_kappa_ci([(True, False)]) is None
+
+
+def test_calibrate_report_carries_kappa_ci():
+    report = calibrate(labels_fixture(), judgements_fixture())
+    assert "kappa_ci" in report
+    assert report["kappa_ci"] is None or {"low", "high", "n_boot", "seed"} <= set(report["kappa_ci"])
+
+
+def test_render_text_mentions_the_interval_or_its_absence():
+    text = render_text(calibrate(labels_fixture(), judgements_fixture()))
+    assert "Cohen" in text
+    assert "区间" in text

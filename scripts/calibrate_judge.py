@@ -25,6 +25,7 @@
 """
 
 import argparse
+import random
 import json
 import sys
 from pathlib import Path
@@ -104,6 +105,44 @@ def cohens_kappa(pairs: List[Tuple[bool, bool]]) -> Optional[float]:
     return round((observed - expected) / (1 - expected), 4)
 
 
+def bootstrap_kappa_ci(
+    pairs: List[Tuple[bool, bool]],
+    *,
+    n_boot: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 20261211,
+) -> Optional[Dict[str, float]]:
+    """对配对样本有放回重采样，给 Cohen's kappa 的百分位区间。
+
+    只用标准库、零网络。退化重采样（κ 不可算，例如重采样后全为同一类）直接丢弃；
+    有效重采样不足 100 次时返回 None——宁可不给区间，也不拿「几乎全是同一类」的
+    样本编一个看起来很窄的区间。固定 seed 保证同一份输入的区间可复算。
+    """
+    total = len(pairs)
+    if total < 2:
+        return None
+    rng = random.Random(seed)
+    values: List[float] = []
+    for _ in range(n_boot):
+        sample = [pairs[rng.randrange(total)] for _ in range(total)]
+        kappa = cohens_kappa(sample)
+        if kappa is not None:
+            values.append(kappa)
+    if len(values) < 100:
+        return None
+    values.sort()
+    low_index = int((alpha / 2) * len(values))
+    high_index = min(len(values) - 1, int((1 - alpha / 2) * len(values)))
+    return {
+        "low": values[low_index],
+        "high": values[high_index],
+        "n_boot": n_boot,
+        "alpha": alpha,
+        "seed": seed,
+        "effective": len(values),
+    }
+
+
 def calibrate(
     labels: Dict[str, dict],
     judgements: Dict[str, dict],
@@ -165,6 +204,7 @@ def calibrate(
         "miss_rate": round(matrix["fp"] / human_failed * 100, 2) if human_failed else None,
         "false_alarm_rate": round(matrix["fn"] / human_passed * 100, 2) if human_passed else None,
         "kappa": cohens_kappa(pairs),
+        "kappa_ci": bootstrap_kappa_ci(pairs),
         "stage_agreement": stage_rows,
     }
 
@@ -182,7 +222,13 @@ def render_text(report: dict) -> str:
         f"一致率: {report['observed_agreement']}%",
         f"漏判率（机器放过人工判失败）: {report['miss_rate']}%",
         f"误伤率（机器判失败但人工通过）: {report['false_alarm_rate']}%",
-        f"Cohen's kappa: {report['kappa']}",
+        f"Cohen's kappa: {report['kappa']}"
+        + (
+            f"（95% bootstrap 区间 {report['kappa_ci']['low']}~{report['kappa_ci']['high']}，"
+            f"n_boot={report['kappa_ci']['n_boot']}，有效 {report['kappa_ci']['effective']}）"
+            if report.get("kappa_ci")
+            else "（区间不可算：样本退化或有效重采样不足）"
+        ),
     ]
     if report.get("excluded_invalid"):
         lines.append(f"已排除无效样本: {report['excluded_invalid_count']} 条（data_valid=False）")
