@@ -19,7 +19,13 @@
   `--execute` 时候选为 0，四类情形一律退出码 1 且不写；
 - 写入前先备份台账（同目录 `.bak-` 时间戳），只改候选条目的三个签字字段，
   顶层元数据与其他条目一个字节不动；
-- 已签/无效签（expired、invalid_actor 等）条目跳过不覆盖，跳过数进汇总。
+- 已签/无效签（expired、invalid_actor 等）条目跳过不覆盖，跳过数进汇总。`--renew-expired` 是
+  唯一例外：它把候选口径从 `unsigned` 换成 `expired`（跨代未重签），用于「人复核后续签」。
+  续期**不放开任何其它守卫**——签字人仍须在名单、理由仍须非空、默认仍 dry-run 打印全量 key、
+  默认仍不碰现役模型条目（现役那条须另配 `--case-ids-file` 逐条定向）；并且**新理由必须与该
+  条目旧理由不同文案**，同文案刷 `accepted_epoch` 等于机械续期，会把「重新看过一遍」这个唯一
+  价值抹平，因此按跳过处理；
+- `--execute` 时候选非空却写入 0 条（全被跳过）同样退出码 1 且不落盘，不允许「看似成功」。
 
 用法：
     .venv/bin/python scripts/apply_ledger_exemptions.py                 # 批量预检
@@ -27,6 +33,9 @@
         --acceptor xuanluo111 --reason "模型退役，历史失败事实承认并保留记录"  # 拍板后
     .venv/bin/python scripts/apply_ledger_exemptions.py --case-ids-file c6.txt \
         --execute --acceptor xuanluo111 --reason "现役逐条豁免带披露"  # 簇级定向签字
+    .venv/bin/python scripts/apply_ledger_exemptions.py --renew-expired      # 跨代续期预检
+    .venv/bin/python scripts/apply_ledger_exemptions.py --renew-expired \
+        --execute --acceptor xuanluo111 --reason "12-12 复核：退役线不再复跑，追认继续有效"
 """
 from __future__ import annotations
 
@@ -48,6 +57,10 @@ from src.engine.ownership import (  # noqa: E402
 
 DEFAULT_LEDGER = "reports/risk_ledger.json"
 DEFAULT_MODELS = "models.json"
+
+# 候选口径的两个状态集：签字一律只认 `acceptance_state()` 的返回值，不另判字段。
+UNSIGNED = frozenset({"unsigned"})        # 首次签字
+RENEW_STATES = frozenset({"expired"})     # 跨代未重签 → 复核后续签（--renew-expired）
 
 
 def load_json_dict(path: Path, label: str) -> dict:
@@ -72,9 +85,14 @@ def active_models_from(models_path: Path) -> List[str]:
 
 
 def exemption_candidates(
-    entries: Dict[str, dict], current_epoch: str, active: List[str]
+    entries: Dict[str, dict], current_epoch: str, active: List[str],
+    want_states: frozenset = UNSIGNED,
 ) -> "OrderedDict[str, dict]":
-    """待签 Critical ∩ 非现役模型；现役条目一律不入候选（防批量豁免带走 A 线）。"""
+    """待签 Critical ∩ 非现役模型；现役条目一律不入候选（防批量豁免带走 A 线）。
+
+    `want_states` 只决定收哪些签字状态：首签传 `UNSIGNED`，跨代续期传 `RENEW_STATES`。
+    现役过滤与 `needs_acceptance` 两道闸对两种口径一律生效。
+    """
     active_set = set(active)
     out: "OrderedDict[str, dict]" = OrderedDict()
     for entry in entries.values():
@@ -82,7 +100,7 @@ def exemption_candidates(
             continue
         if str(entry.get("model") or "") in active_set:
             continue
-        if needs_acceptance(entry) and acceptance_state(entry, current_epoch) == "unsigned":
+        if needs_acceptance(entry) and acceptance_state(entry, current_epoch) in want_states:
             out[_key(entry)] = entry
     return out
 
@@ -107,13 +125,15 @@ def read_case_ids(path: Path) -> List[str]:
 
 
 def targeted_candidates(
-    entries: Dict[str, dict], current_epoch: str, case_ids: List[str]
+    entries: Dict[str, dict], current_epoch: str, case_ids: List[str],
+    want_states: frozenset = UNSIGNED,
 ) -> "OrderedDict[str, dict]":
     """定向候选：case_id 命中名单 ∩ 待签 unsigned Critical（放开现役限制）。
 
     与批量模式的唯一差别是不看现役名单；其余完全同源：`needs_acceptance` 过滤掉
-    非 Critical／非 open／已 resolved，`acceptance_state==unsigned` 过滤掉已签/expired。
-    同一 case_id 若多模型都待签会全量命中——爆炸半径由 dry-run 打印的 key 列表揭示。
+    非 Critical／非 open／已 resolved，`want_states` 决定收首签（`unsigned`）还是
+    跨代续期（`expired`）。同一 case_id 若多模型都待签会全量命中——爆炸半径由
+    dry-run 打印的 key 列表揭示。
     """
     want = set(case_ids)
     out: "OrderedDict[str, dict]" = OrderedDict()
@@ -122,7 +142,7 @@ def targeted_candidates(
             continue
         if str(entry.get("case_id") or "") not in want:
             continue
-        if needs_acceptance(entry) and acceptance_state(entry, current_epoch) == "unsigned":
+        if needs_acceptance(entry) and acceptance_state(entry, current_epoch) in want_states:
             out[_key(entry)] = entry
     return out
 
@@ -148,6 +168,7 @@ def apply_signatures(
     acceptor: str,
     reason: str,
     epoch: str,
+    allow_states: frozenset = UNSIGNED,
 ) -> Tuple[int, int]:
     """就地写三字段，返回 (写入数, 跳过数)。调用前必须已完成全部前置校验。"""
     written = skipped = 0
@@ -156,8 +177,13 @@ def apply_signatures(
         if not isinstance(entry, dict):
             skipped += 1
             continue
-        # 只盖尚未签字的；expired/invalid_actor 等状态留给人工逐条处置。
-        if acceptance_state(entry, epoch) != "unsigned":
+        # 只盖 allow_states 指定状态的条目；invalid_actor／signed 等一律留给人工逐条处置。
+        if acceptance_state(entry, epoch) not in allow_states:
+            skipped += 1
+            continue
+        # 续期必须换一句理由：同文案刷 accepted_epoch 就是机械续期，等于把「人重新看过一遍」
+        # 这个唯一价值抹掉，所以按跳过处理而不是静默覆盖。首签不存在这条约束。
+        if "expired" in allow_states and str(entry.get("accept_reason") or "").strip() == reason:
             skipped += 1
             continue
         entry["risk_accepted_by"] = acceptor
@@ -178,6 +204,10 @@ def main(argv: List[str] | None = None) -> int:
         "--case-ids-file", default="",
         help="定向豁免：仅名单内 case_id（放开现役），每行一个；与默认批量模式互斥",
     )
+    ap.add_argument(
+        "--renew-expired", action="store_true",
+        help="跨代续期：候选口径由「待签 unsigned」换成「跨代失效 expired」，其余守卫一律不变",
+    )
     ap.add_argument("--execute", action="store_true", help="真正写入（默认 dry-run）")
     args = ap.parse_args(argv)
 
@@ -192,22 +222,38 @@ def main(argv: List[str] | None = None) -> int:
         raise SystemExit("[exempt] 代际锚缺失：台账无 dataset_epoch 且未传 --epoch，失败关闭")
     active = active_models_from(Path(args.models))
 
+    renew = bool(args.renew_expired)
+    # 续期只换「收哪个签字状态」，现役过滤／needs_acceptance／四类失败关闭一律复用首签那套。
+    want = RENEW_STATES if renew else UNSIGNED
     if args.case_ids_file:
         # 定向模式：放开现役过滤，但现役名单为空不作为拦阻条件（不参与筛选）。
         case_ids = read_case_ids(Path(args.case_ids_file))
-        candidates = targeted_candidates(entries, epoch, case_ids)
-        print(f"[exempt] 代际={epoch}｜模式=定向豁免（case_id={len(case_ids)} 个，已放开现役限制）")
-        print(f"[exempt] 定向候选（名单命中 × 待签 unsigned Critical）= {len(candidates)} 条")
+        candidates = targeted_candidates(entries, epoch, case_ids, want)
+        mode = "定向续期" if renew else "定向豁免"
+        state = "跨代失效 expired" if renew else "待签 unsigned"
+        print(f"[exempt] 代际={epoch}｜模式={mode}（case_id={len(case_ids)} 个，已放开现役限制）")
+        print(f"[exempt] 定向候选（名单命中 × {state} Critical）= {len(candidates)} 条")
         for key in candidates:
             print(f"  · {key}")
     else:
         if not active:
             raise SystemExit("[exempt] 现役名单为空，候选集会吞掉全部待签条目，失败关闭")
-        candidates = exemption_candidates(entries, epoch, active)
+        candidates = exemption_candidates(entries, epoch, active, want)
         print(f"[exempt] 代际={epoch}｜现役={len(active)} 个：{'、'.join(active)}")
-        print(f"[exempt] 豁免候选（待签 Critical × 非现役）= {len(candidates)} 条")
+        # 两条文案分开写，不共用模板：默认模式那一句必须与引入续期前逐字一致，
+        # 既有测试和历史夜跑日志都在按整串比对它。
+        if renew:
+            print(f"[exempt] 续期候选（跨代失效 expired × 非现役）= {len(candidates)} 条")
+        else:
+            print(f"[exempt] 豁免候选（待签 Critical × 非现役）= {len(candidates)} 条")
         for model, count, samples in group_by_model(candidates):
             print(f"  - {model}: {count} 条（样例 {'、'.join(samples)}）")
+        # 续期一次要刷掉上百条 accepted_epoch，且这批条目历史上都已被签过一遍——光看样例数不足以
+        # 核对爆炸半径，所以这一分支额外逐 key 打印全量。默认（首签）分支保持原汇总格式不变。
+        if renew:
+            print("[exempt] 续期全量 key（execute 前请逐条核对）：")
+            for key in candidates:
+                print(f"  · {key}")
 
     if not args.execute:
         print("[exempt] dry-run：未写入。确认无误后加 --execute --acceptor --reason。")
@@ -221,14 +267,35 @@ def main(argv: List[str] | None = None) -> int:
         print("[exempt] 拒绝执行：--reason 为空，不可追溯的签字比不签更糟。", file=sys.stderr)
         return 1
     if not candidates:
-        print("[exempt] 拒绝执行：候选为 0，疑似现役口径或代际漂移，先回查预检输出。", file=sys.stderr)
+        # 「候选 0」在续期模式下有一种极易误读成因：台账顶层 dataset_epoch 还没被新代跑批刷新，
+        # 于是所有旧签相对旧锚仍是 signed 而非 expired。此时不是没有待办，而是时机未到——
+        # 不点破就会被当成"无需续期"静默放过。默认路径的文案保持与引入续期前逐字一致。
+        hint = (
+            " 续期模式先回查台账顶层 dataset_epoch 是否已被新代跑批刷新：台账仍记旧代时，"
+            "旧代签字相对旧锚判 signed 而非 expired，候选必然为 0——续期须在跑批落账之后进行。"
+            if renew
+            else ""
+        )
+        print(
+            "[exempt] 拒绝执行：候选为 0，疑似现役口径或代际漂移，先回查预检输出。" + hint,
+            file=sys.stderr,
+        )
         return 1
 
+    written, skipped = apply_signatures(
+        entries, list(candidates.keys()), args.acceptor, args.reason.strip(), epoch, want
+    )
+    # 候选非空却一条没写＝全部被跳过（状态漂移或续期时理由与旧值同文案）。此时既不备份也不
+    # 落盘，直接判失败——绝不允许「退出码 0 但台账一字未改」这种看似成功的结果。
+    if not written:
+        print(
+            f"[exempt] 拒绝落盘：候选 {len(candidates)} 条却写入 0（全部被跳过——回查条目签字状态，"
+            "续期时 --reason 不得与旧理由同文案）。",
+            file=sys.stderr,
+        )
+        return 1
     backup = ledger_path.with_name(f"{ledger_path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
     backup.write_bytes(ledger_path.read_bytes())
-    written, skipped = apply_signatures(
-        entries, list(candidates.keys()), args.acceptor, args.reason.strip(), epoch
-    )
     # 与 update_risk_ledger 落盘风格一致（indent=2、中文不转义）；顶层元数据不动。
     ledger_path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
