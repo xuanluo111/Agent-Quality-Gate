@@ -1375,3 +1375,21 @@ def test_quotepath_exemption_only_covers_the_call_it_sits_on():
 
     assert exempted == 1, exempted
     assert len(gaps) == 1 and gaps[0].startswith("a.py:2 "), gaps
+
+
+# ---------- 第 30 项：M1 台账代际参照（滞后只报告、坏声明判红） ----------
+def test_step_ledger_epoch_reference_is_registered_before_m1():
+    """没进 `main()` 的 steps 等于永远不跑的自检；顺序也要钉——滞后提示必须排在 M1 之前。
+
+    把 `step_ledger_epoch_reference()` 挪到 `step_risk_ownership()` 之后，M1 的「已签字
+    191」就会先于「其中 191 条实为 expired」打印，读者按行序读到的仍是那个假绿。
+    """
+    import re
+    from pathlib import Path
+
+    import scripts.verify as verify
+
+    source = (Path(verify.ROOT) / "scripts" / "verify.py").read_text(encoding="utf-8")
+    block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
+    assert "step_ledger_epoch_reference()" in block
+    assert block.index("step_ledger_epoch_reference()") < block.index("step_risk_ownership()")

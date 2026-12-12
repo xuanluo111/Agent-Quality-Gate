@@ -301,3 +301,158 @@ def test_repository_ledger_has_no_unassigned():
     summary = ow.ownership_summary(list(ledger["entries"].values()), ledger.get("dataset_epoch", ""))
     assert summary["unassigned"] == []
     assert summary["invalid_acceptances"] == []
+
+
+# --------------------------------------------------------------------------
+# verify 第 30 项：M1 的代际参照系（台账自述 vs 语料真值）
+# --------------------------------------------------------------------------
+def _fake_corpus(tmp_path, case_id="case-a"):
+    """在假 ROOT 下写一份语料，返回它**现算**的代际。
+
+    真值一律由 `dataset_sha256` 算出来，不在测试里手填 16 位串——手填的指纹一旦与
+    `dataset_epoch()` 的口径（前 16 位、小写）脱钩，本组测试就会跟着一起失真。
+    """
+    from src.engine.dataset import dataset_sha256
+    from src.engine.lineage import dataset_epoch
+
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    path = cases / "core_suite.jsonl"
+    path.write_text(json.dumps({"id": case_id, "category": "state"}) + "\n", encoding="utf-8")
+    return dataset_epoch(dataset_sha256(path))
+
+
+def _fake_ledger(tmp_path, entries, epoch):
+    path = tmp_path / "reports" / "risk_ledger.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "dataset_epoch": epoch,
+                "entries": {f"k{i}": dict(entry) for i, entry in enumerate(entries)},
+                "open_risks": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _signed(entry_epoch):
+    return make_entry(
+        risk_accepted_by="xuanluo111", accept_reason="已评估并接受", accepted_epoch=entry_epoch
+    )
+
+
+def test_epoch_reference_skips_without_ledger(monkeypatch, tmp_path):
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    step = verify.step_ledger_epoch_reference()
+    assert step.ok and "跳过" in step.detail
+
+
+def test_epoch_reference_red_when_ledger_unparseable(monkeypatch, tmp_path):
+    """读不动的台账不能让本项静默过关——自检没跑成不等于干净。"""
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    _fake_corpus(tmp_path)
+    path = tmp_path / "reports" / "risk_ledger.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{不是 json", encoding="utf-8")
+    step = verify.step_ledger_epoch_reference()
+    assert not step.ok and "台账不可解析" in step.detail
+
+
+def test_epoch_reference_red_when_corpus_absent(monkeypatch, tmp_path):
+    """只有台账、没有语料时不许假绿：比对的另一端不存在。"""
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    _fake_ledger(tmp_path, [_signed("3d1afcb71bb78c99")], "3d1afcb71bb78c99")
+    step = verify.step_ledger_epoch_reference()
+    assert not step.ok and "core_suite.jsonl 不在场" in step.detail
+
+
+def test_epoch_reference_red_when_epoch_undeclared(monkeypatch, tmp_path):
+    """空代际必须判红：`acceptance_state()` 里 `if current_epoch and …` 会短路掉过期分支。
+
+    这条是整个自检里最值钱的一根桩——台账一旦丢掉 `dataset_epoch`，M1 会把**所有**跨代
+    旧签字当成 `signed` 报绿，而 M1 自己的断言完全察觉不到（12-12 登记时序问题时才发现）。
+    """
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    _fake_corpus(tmp_path)
+    _fake_ledger(tmp_path, [_signed("3d1afcb71bb78c99")], "")
+    step = verify.step_ledger_epoch_reference()
+    assert not step.ok and "未声明 dataset_epoch" in step.detail
+
+
+@pytest.mark.parametrize("malformed", ["deff7501007cff6", "DEFF7501007CFF61", "view-4582db1db66f94"])
+def test_epoch_reference_red_when_epoch_malformed(monkeypatch, tmp_path, malformed):
+    """位数不对、大写、带前缀的声明值都拦：视图指纹冒充语料代际正是 T49 的事故形态。"""
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    _fake_corpus(tmp_path)
+    _fake_ledger(tmp_path, [_signed(malformed)], malformed)
+    step = verify.step_ledger_epoch_reference()
+    assert not step.ok and "不是 16 位小写十六进制" in step.detail
+
+
+def test_epoch_reference_ok_when_declared_matches_corpus(monkeypatch, tmp_path):
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    epoch = _fake_corpus(tmp_path)
+    _fake_ledger(tmp_path, [_signed(epoch)], epoch)
+    step = verify.step_ledger_epoch_reference()
+    assert step.ok
+    assert epoch in step.detail and "有效签字 1 条" in step.detail
+    # 对齐时不许把续期入口念出来：那是滞后态才有的提示，否则读者以为还要续签。
+    assert "--renew-expired" not in step.detail
+
+
+def test_epoch_reference_reports_lag_without_blocking(monkeypatch, tmp_path):
+    """滞后属切代后的正常状态：只报数与入口，不判红（判红会逼人为变绿去刷签字）。"""
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    corpus_epoch = _fake_corpus(tmp_path)
+    old_epoch = "3d1afcb71bb78c99"
+    assert old_epoch != corpus_epoch
+    _fake_ledger(tmp_path, [_signed(old_epoch), _signed(old_epoch)], old_epoch)
+    step = verify.step_ledger_epoch_reference()
+    assert step.ok
+    assert old_epoch in step.detail and corpus_epoch in step.detail
+    assert "M1 现报「已签字 2」，按真值重算其中 2 条实为 expired" in step.detail
+    assert "--renew-expired" in step.detail
+
+
+def test_epoch_reference_counts_only_expired_flips(monkeypatch, tmp_path):
+    """`invalid_actor`／`missing_reason` 不算滞后翻红的条数——它们是 M1 已经拦住的另一类错。"""
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    corpus_epoch = _fake_corpus(tmp_path)
+    old_epoch = "3d1afcb71bb78c99"
+    _fake_ledger(
+        tmp_path,
+        [
+            _signed(old_epoch),
+            make_entry(case_id="bad-actor", risk_accepted_by="stranger", accept_reason="x", accepted_epoch=old_epoch),
+            make_entry(case_id="no-reason", risk_accepted_by="xuanluo111", accepted_epoch=old_epoch),
+        ],
+        old_epoch,
+    )
+    step = verify.step_ledger_epoch_reference()
+    assert "已签字 1" in step.detail and "其中 1 条实为 expired" in step.detail
+    assert step.ok  # 无效签字归 M1 判红，本项不重复计成滞后
+
+
+def test_repository_epoch_reference_never_red_and_reads_both_epochs():
+    """真仓实况：本项在作者机上必须不判红，且必须真的算出并念出语料现役代。
+
+    断言里不钉「滞后」还是「对齐」——那取决于本机跑没跑过新代批，钉死任何一侧都会在
+    下次落账时假红。要钉的是两件不随机器漂移的事：不判红，以及现役代真值来自现算。
+    """
+    from pathlib import Path
+
+    from src.engine.dataset import dataset_sha256
+    from src.engine.lineage import dataset_epoch
+
+    repo = Path(__file__).resolve().parent.parent
+    if not (repo / "reports" / "risk_ledger.json").is_file():
+        pytest.skip("台账尚未生成（CI 克隆即走此分支）")
+    step = verify.step_ledger_epoch_reference()
+    assert step.ok, step.detail
+    assert "跳过" not in step.detail
+    assert dataset_epoch(dataset_sha256(repo / "cases" / "core_suite.jsonl")) in step.detail
+

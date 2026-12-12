@@ -4,7 +4,8 @@
 分两层：
 - 默认（离线）：pytest、六项能力端到端自检、数据集重建与确定性、题面地基体检
   （C01 判据自检 / C04 可判率与重复率 / C03 spec_leak / K13 case lint /
-  C14′ fixture 预检）、台账责任入账体检（M1）、入库件本机身份扫描（T19）、
+  C14′ fixture 预检）、台账责任入账体检（M1）、台账代际参照（M1 判过期用的代际是否
+  还是语料现役代——台账自述会滞后一整代）、入库件本机身份扫描（T19）、
   判据支路承载扫描（无桩支路改死了也不会红）、表格列数扫描（单元里一个未转义的裸竖线
   会把表格行静默拆列）、CI workflow 键白名单扫描（放错层级的键会让 Actions 拒解整份文件、
   一个 job 都不跑，而本仓其余自检无一解析 .github/workflows/**）、git 路径口径扫描（取路径却
@@ -1622,6 +1623,76 @@ def step_report_state() -> Step:
                 "Current/Target、M2 五块证据/三事实/sourceRefs、bias/ROI/SVG 与 unknown 回退通过；不出总排名、不改门禁")
 
 
+def step_ledger_epoch_reference() -> Step:
+    """M1 台账代际参照：M1 判过期签字所用的那个代际，是否还是语料的现役代际。
+
+    为什么要单列一项：`step_risk_ownership()` 的 `current_epoch` 取的是台账**自己声明**
+    的 `dataset_epoch`（由 `report.py` 落账时刷写），不是 `cases/core_suite.jsonl` 的实时
+    指纹。于是切代之后、下一次真跑批落账之前，台账必然滞后一整代，而那段时间 M1 报的
+    「已签字 N 条」全绿——按现役代际重算，这 N 条一律是 `expired`。12-12 的实况正是如此：
+    12-11 切代后 191 条签字对新代已全部失效，M1 仍报「已签字 191」。本项把这件事从
+    「靠人肉查出」变成每次自检都念出来，并顺手堵住一个能让 M1 静默失效的写法。
+
+    分级（只往更严改，同时不逼出批量签字）：
+    - **阻断**：台账在场却没声明 `dataset_epoch`，或声明值不是 16 位小写十六进制。前者
+      会让 `acceptance_state()` 的过期分支被 `if current_epoch and …` 短路，**过期签字
+      一律算 signed**，M1 等于关着跑；后者通常是拿子集视图指纹冒充语料代际（T49 那类事故）。
+      台账 JSON 读不动同样判红——自检没跑成不能当成干净。
+    - **只报告**：声明值 ≠ 语料真值。切代后尚未跑批属正常滞后，此时判红只会逼人为了变绿
+      去刷签字（M1 已论证过「把还没签当失败会逼出批量签字，签字随即失去意义」），所以
+      只把「按真值会有多少条转 expired」与续期入口念清楚，不改 M1 的判定口径。
+    """
+    from src.engine.dataset import dataset_sha256
+    from src.engine.lineage import dataset_epoch
+    from src.engine.ownership import assign_owner, ownership_summary
+
+    ledger_path = ROOT / "reports" / "risk_ledger.json"
+    if not ledger_path.is_file():
+        return Step("M1 台账代际参照", True, "台账尚未生成，跳过（与 M1 同口径，CI 克隆必走这支）")
+    corpus_path = ROOT / "cases" / "core_suite.jsonl"
+    if not corpus_path.is_file():
+        return Step("M1 台账代际参照", False, "cases/core_suite.jsonl 不在场，无从核对代际真值")
+    corpus_epoch = dataset_epoch(dataset_sha256(corpus_path))
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return Step("M1 台账代际参照", False, f"台账不可解析：{exc}")
+    declared = str(ledger.get("dataset_epoch") or "").strip()
+    if not declared:
+        return Step(
+            "M1 台账代际参照", False,
+            "台账未声明 dataset_epoch：M1 的跨代失效判定被短路，过期签字一律算 signed",
+        )
+    if not re.fullmatch(r"[0-9a-f]{16}", declared):
+        return Step(
+            "M1 台账代际参照", False,
+            f"台账声明的代际 {declared!r} 不是 16 位小写十六进制（疑似子集视图指纹冒充语料代际）",
+        )
+
+    entries = list((ledger.get("entries") or {}).values())
+    # 与 M1 同源：先在内存里派发 owner 再判签字状态，否则 `self_accept` 分支永远不触发，
+    # 本项报的条数与 M1 报的条数就对不上，读者会以为哪一处算错了。
+    for entry in entries:
+        assign_owner(entry)
+    if declared == corpus_epoch:
+        signed = ownership_summary(entries, corpus_epoch)["signed"]
+        return Step(
+            "M1 台账代际参照", True,
+            f"台账自述 == 语料真值 `{corpus_epoch}` | 按现役代有效签字 {signed} 条",
+        )
+    signed_now = ownership_summary(entries, declared)["signed"]
+    flips = [
+        item for item in ownership_summary(entries, corpus_epoch)["invalid_acceptances"]
+        if item["state"] == "expired"
+    ]
+    return Step(
+        "M1 台账代际参照", True,
+        f"台账自述 `{declared}` ≠ 语料真值 `{corpus_epoch}`（滞后一代；切代后未跑批属正常）"
+        f" | M1 现报「已签字 {signed_now}」，按真值重算其中 {len(flips)} 条实为 expired"
+        " | 续期入口 `scripts/apply_ledger_exemptions.py --renew-expired`（须在新代批落账后跑）",
+    )
+
+
 def step_risk_ownership() -> Step:
     """M1 责任入账：每条台账条目必须有责任角色，已签字的必须可追溯。
 
@@ -1845,6 +1916,7 @@ def main() -> int:
         step_t43_expansion(),
         step_config_audit(),
         step_report_state(),
+        step_ledger_epoch_reference(),
         step_risk_ownership(),
         step_dry_run(),
     ]
