@@ -149,6 +149,26 @@ def test_build_command_passes_cost_thresholds(tmp_path):
     assert command[command.index("--max-latency-p95-ms") + 1] == "2000"
 
 
+def test_build_command_forwards_abort_file_to_every_model(tmp_path):
+    """额度守卫落在盘上的急停信号，必须能传到每个子进程——否则批起跑后没人接得住。
+    没给时不硬造参数：不传就是没有外部急停抓手（与 run_eval 的 default="" 对齐）。
+    """
+    spec = {"name": "m", "model": "m", "base_url": "u", "limit": 0}
+    command = run_batch.build_command(spec, "run-1", tmp_path, False, False, abort_file="reports/abort.signal")
+    assert command[command.index("--abort-file") + 1] == "reports/abort.signal"
+    assert "--abort-file" not in run_batch.build_command(spec, "run-1", tmp_path, False, False)
+
+
+def test_abort_signal_present_matches_run_eval_semantics(tmp_path):
+    """批次层与评测层对「信号在不在」必须给同一个答案，路径为空永远不算信号。"""
+    assert run_batch.abort_signal_present("") is False
+    assert run_batch.abort_signal_present(tmp_path / "nope") is False
+    signal = tmp_path / "abort.signal"
+    signal.write_text("stop", encoding="utf-8")
+    assert run_batch.abort_signal_present(signal) is True
+    assert run_batch.abort_signal_present(str(signal)) is True
+
+
 def test_summary_marks_invalid_rows_as_uncomparable(tmp_path):
     rows = [
         {

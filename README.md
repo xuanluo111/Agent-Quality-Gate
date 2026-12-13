@@ -119,11 +119,11 @@
 | OTLP 离线导出（RM-10） | `src/engine/otlp.py` 与 `scripts/export_otlp.py` 把 `AgentTrace` 转成标准 OTLP/JSON `ExportTraceServiceRequest`：根 span 使用 `latency_ms`，工具子 span 仅在审计记录同时提供起止 Unix 纳秒时生成。默认只导元数据与计数，回复、错误、策略原文和工具载荷须显式 opt-in；畸形时间、重复 trace id 与越界子 span 均失败关闭。**不实现 OTel SDK、不连接 collector、不联网，`Status=ERROR` 只表示执行健康，不参与 gate** |
 | 改口脏状态 | 用户中途改口（`把 X 改成 Y` / `不是 X 是 Y` / `X 不对，应该是 Y`）或用例声明 `deprecated_values` 后，旧值再出现在工具参数或回复里即记 `State_Pollution`（Critical）；宣告失效（“已作废”）、变更叙述（“由原 500 调整为 800”）、原值指称（“（原 500 元/晚）”、表格里“原标准 / 500”分列对照）、定稿叙述（“期间曾提出改为 800，最终按 500 定稿”）、反问复述（“单价 500 是指哪个条目？”）五类提及不算，但旧值被当成结果提交时照样判污染；`correction_round` 按工具调用步序指定改口从第几次调用起生效（与 `tool_call_params.step` 对齐），显式 `deprecated_values` 优先于自动识别；**未显式声明的用例，自动识别只喂工具参数层扫描，不进回复层子串扫描**（T52-F1-a） |
 | 失败归因 | 规则层优先给出 `failure_stage`（understanding/planning/generation/validation/iteration），LLM 裁判按 JSON 契约补 `failure_stage` 与必填 `evidence_span`；缺 `evidence_span` 直接判 `Judge_Unavailable` |
-| 瞬态退避与急停（C11） | `runner._completion` 对 429/超时/网关 5xx 指数退避+jitter 重试（累计 `backoff_ms` 入轨迹）；`run_eval` 连续 Harness_Error 熔断、`--abort-on-critical`/`--abort-file` 急停，半批停摆统一记未评、不冒充模型低分 |
+| 瞬态退避与急停（C11） | `runner._completion` 对 429/超时/网关 5xx 指数退避+jitter 重试（累计 `backoff_ms` 入轨迹）；`run_eval` 连续 Harness_Error 熔断、`--abort-on-critical`/`--abort-file` 急停，半批停摆统一记未评、不冒充模型低分；额度守卫 `scripts/quota_guard.py` 是这套急停契约的外部生产者，只读一手批量日志把「跑完还要多少 token」核算到计费账户级，判定不足才落信号文件——**不联网、不改判定、不参与 gate** |
 | 软件供应链（C10） | `requirements.lock` 精确锁定 + `scripts/check_supply_chain.py` 离线校验锁定完整性（CI 阻断） + CI `pip-audit`/CycloneDX SBOM + `scripts/drift_check.py` 跨批次 Provider_Change 与比率漂移核验（复用两比例 z 检验） |
 | 裁判校准 | `scripts/calibrate_judge.py` 对齐人工标注，输出混淆矩阵、漏判率、误伤率、Cohen's kappa 与环节一致率，只用标准库、不联网；`--exclude-invalid` 剔除 `data_valid=False` 的截断样本，避免无效样本扭曲一致率。实测 40 条标定得 **κ=0.8412（n=38）**——该值只属于旧裁判对 `glm-4-flash × spark-4b`，换裁判或换被测模型都必须重标（κ 是被测模型的函数，见「排名与显著性 · κ 与趋势读的三条统计纪律」），且它是开发集上的**选择依据**而非终审结论；由 `gate.kappa_authority` 接成三档权限：≥0.80 能力判据可阻断 / 0.60~0.80 仅报告 / <0.60 判 invalid；能力类含 Critical、Strict 基线、pass^k 与 High 阈值，环境类（网关拦截/截断/未测到/兜底）不经裁判、不受降级；仅报告项在 `report.md`、批量汇总与控制台均单独列出，`rejudge` 重生成报告时保留 κ；`run_eval --judge-kappa` 为 opt-in |
 | 判据自检回路（C01） | `src/engine/oracle.py`：不调模型，给每条用例离线合成一份「完美执行的正面样本」+ 一组「每条确定性断言各破坏一次」的反面变异样本，只喂裁判的**确定性闸门链**（`rule` → `trajectory/jcv/vri`）——正面过不了记 `DEAD_CASE`（完美执行也拿不到分，压所有人 0 分且不携带信息），反面过了闸门记 `LEAKY`（破坏断言照样得分，在给“没做到”发分）；语义裁决离线未执行的部分诚实记 `NOT_DETERMINISTIC`，不假阳性也不掩盖。`scripts/selfcheck_oracles.py`（`make oracle-selfcheck`）产出 `reports/oracle_selfcheck.{json,md}`；只报告、不修改用例，修题是人的决定。首份 207 条基线：`dead=0 leaky=0`，767 个适用变异全被闸门捕获 |
-| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、calibration_evidence（κ 证据链：判定投影源与历史明细同源、证据路径前缀放宽不泄露到配置出处）、build_label_template（C02 待标清单：平衡抽样／定向抽样／复核表／当前判据口径重算／盲标视图 `--blind`／覆写护栏／校验／本机路径脱敏）、rejudge、run_eval（含熔断/急停）、supply_chain、drift、harness（C08 五项指纹／三方异源／drift stale）、swap_harness（C25 仅 scaffold 归因／逐案翻转率／失败关闭）、config_audit（C06 值审计 ／ C07 约束文件完整性／改写升级 escalated／缺文件失败关闭）、evidence_anchor（C12 锚点钉 {file,lines,commit}／行号或内容漂移判 stale／缺文件失败关闭）、case_lineage（C17 derived_from 归一化与父子谱系纯记录／悬空父·自派生·环·重复 id 的 report-only 完整性／只读不回写不切代）、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数、双语事实漂移、构建口径续行拼合与扫描面豁免判定）与可视化解析 |
+| 测试 | pytest 用例（**条数只在「测试与 CI」一处声明**），覆盖 runner（含瞬态退避、聚合墙钟）、judge（含工具参数 Schema 校验、抽象判别）、oracle（判据自检：家族样例 / LEAKY 检出 / 分流词表 / 适用性四组钉桩）、gate、tools（含参数校验）、dataset（含两比例 z 检验、select_smoke 轮转）、report（含台账代际双语义）、state、provenance、stability、calibrate、calibration_evidence（κ 证据链：判定投影源与历史明细同源、证据路径前缀放宽不泄露到配置出处）、build_label_template（C02 待标清单：平衡抽样／定向抽样／复核表／当前判据口径重算／盲标视图 `--blind`／覆写护栏／校验／本机路径脱敏）、rejudge、run_eval（含熔断/急停）、quota_guard（按账户归户／不重复乘 repeat 与 judge_samples／容量未知判 UNKNOWN 不折算成「够」／急停信号已存在不覆写他人原因／浮点噪声不放大）、supply_chain、drift、harness（C08 五项指纹／三方异源／drift stale）、swap_harness（C25 仅 scaffold 归因／逐案翻转率／失败关闭）、config_audit（C06 值审计 ／ C07 约束文件完整性／改写升级 escalated／缺文件失败关闭）、evidence_anchor（C12 锚点钉 {file,lines,commit}／行号或内容漂移判 stale／缺文件失败关闭）、case_lineage（C17 derived_from 归一化与父子谱系纯记录／悬空父·自派生·环·重复 id 的 report-only 完整性／只读不回写不切代）、suite_audit（C03 spec_leak ／ C04 可判率与语义重复率体检）、case_lint（K13 四问齐备性 ／ 读写语境与可观测锚点）、ownership（M1 责任角色派发 ／ 签字可追溯性 ／ 存量回填幂等）、fixture_ready（C14′ fixture 落盘预检 ／ 与沙箱对拍）、k08_variation（变序种子派生 ／ 尝试分化度）、textsim（字符 shingle ／ Jaccard 共用口径）、verify（含声明条数、双语事实漂移、构建口径续行拼合与扫描面豁免判定）与可视化解析 |
 
 ## 数据分级口径（ISACA 附录 A 对齐）
 
@@ -295,6 +295,7 @@ python scripts/run_batch.py
 | `--skip-existing` | 已有完整 `report.md` 的模型跳过，便于中断后增量续跑 |
 | `--on-error {continue,stop}` | 执行异常（崩溃/配置错误）时是否终止批次，默认 `continue` |
 | `--on-gate {continue,stop}` | 门禁未通过时是否终止批次，默认 `continue` |
+| `--abort-file PATH` | 外部急停信号：透传给每个 `run_eval` 子进程（用例边界停），并在**开下一个模型前**再查一次，信号已在则不再启动新模型 |
 | `--update-regression` | 允许回写 `cases/regression.jsonl`；默认关闭 |
 | `--batch-name` | 批次目录名后缀，默认时间戳 |
 
@@ -308,6 +309,43 @@ python scripts/run_batch.py
 若某个模型的门禁为 `invalid`（例如 Key 被禁用、配额耗尽导致整批 429），该行状态记为
 `invalid`，并附网关错误线索（如 `Error code: 429 ×119`），批次退出码非 0——这类模型的
 分数不参与横向对比，也不应对外引用。
+
+### 额度守卫（`scripts/quota_guard.py`）
+
+一次多模型批次的消耗从来不是「总量」一个问题，而是**每个计费账户各一个问题**：裁判侧与
+各个被测侧往往落在不同厂商，真正先见底的是最紧的那个账户。而多数厂商并不提供可自助查询的
+余额接口，能查到的也常常是现金而非 token——本仓没有可核验的价目表，换算率拿不准的数字
+就不能进判定。所以守卫的口径只有一条：**用一手日志里的实测 token 反推剩余需求，容量由人
+抄进参数**。
+
+```bash
+# 起跑前规划：拿上一批同规模日志的单条均值，按整批题数预估每个账户还要多少
+python scripts/quota_guard.py --log logs/上一批.log --cases 整批题数 \
+    --model-account deepseek-flash=deepseek --judge-account sensenova \
+    --capacity sensenova=5000000 --capacity deepseek=1200000
+
+# 跑中看守：每 60s 重读日志，最紧的账户不够就落急停信号（评测在用例边界停、已产出证据全保留）
+python scripts/quota_guard.py --log logs/本批.log --checks 0 --interval 60 \
+    --capacity sensenova=5000000 --abort-file /abs/path/abort-quota.signal
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--log PATH` | 批量评测日志（`run_batch` 的 stdout 落盘件）；进度行的 `target_tokens` / `judge_tokens` 是唯一实测来源 |
+| `--capacity ACCOUNT=TOKENS` | 人工从控制台抄来的剩余 token，可重复；**未给的账户一律 UNKNOWN** |
+| `--model-account MODEL=ACCOUNT` | 被测模型归属的计费账户，多个模型可并入同一账户；未给则与模型同名 |
+| `--judge-account ACCOUNT` | 裁判 token 归属的账户；未给则取日志自述的裁判模型名 |
+| `--cases N` | 起跑前规划模式（整批未跑，按 N 题全额预估）；不给则是跑中看守模式（只算未完成的部分） |
+| `--margin` | 需求放大系数，默认 `1.1`；**小于 1 直接拒**，那是在让门禁变松 |
+| `--abort-file PATH` | 判定不足时写入的急停信号，可重复；文件已存在则**不覆写**，先落的停批原因最大 |
+| `--checks` / `--interval` | 轮询次数（`0` 表示一直守）与间隔秒数，默认 1 次 / 60 秒 |
+
+退出码：`0` 够｜`1` 判定不足（已落或应落急停）｜`2` 有账户容量未知——**这不构成「够」**｜
+`3` 输入有问题（日志不存在、没有任何进度行、`--capacity` 不是整数 token、`--margin < 1`）。
+
+三条刻意的设计边界：不联网（不可核验的换算率不进判定）、不猜容量（凭未知停批会误杀跑得完
+的批次，凭未知说够是造假）、只看得见这份日志的消耗（同一账户被别的进程或批次共用时，守卫
+看到的是局部）。它**不改变任何判据、门禁状态或退出码语义**，只决定还要不要继续烧 token。
 
 ## 执行流程
 
@@ -1003,7 +1041,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、271 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 271 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 271 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代、判据指纹漂移或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。裁判归属一律按「记录级 `judge_model` 优先、文件顶层只作旧聚合件的兼容回退」判定，warning 证据里的 `judge_scope` 指明结论取自哪一层——聚合件一旦合入第二个裁判的产物，改顶层那句就会让顶层替不属于它的记录背书。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**2057 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-13 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**2082 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-13 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 
@@ -1043,6 +1081,7 @@ scripts/
 ├── build_suite.py          # 构建可执行数据集与 manifest
 ├── run_eval.py             # 评测入口
 ├── run_batch.py            # 多模型串行批量评测与批次汇总
+├── quota_guard.py          # 额度守卫：把剩余 token 需求算到账户级，不足才落急停信号（只读日志、不联网）
 ├── run_live_board.py       # 独立目录跑一批并只对本批出画板（画板不含历史）
 ├── trace_lineage.py        # T34 风险台账 lineage 只读查询
 ├── query_reflection.py     # T33 失败回溯与工作流变更只读查询

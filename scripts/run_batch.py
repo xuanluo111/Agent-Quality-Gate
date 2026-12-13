@@ -218,7 +218,14 @@ def child_env(spec: dict, require_key: bool = True, batch_id: str = "") -> dict[
     return env
 
 
-def build_command(spec: dict, run_id: str, output_root: Path, dry_run: bool, update_regression: bool) -> list[str]:
+def build_command(
+    spec: dict,
+    run_id: str,
+    output_root: Path,
+    dry_run: bool,
+    update_regression: bool,
+    abort_file: str = "",
+) -> list[str]:
     command = [sys.executable, str(RUN_EVAL)]
     dataset = str(spec.get("dataset") or "").strip()
     if dataset:
@@ -244,10 +251,22 @@ def build_command(spec: dict, run_id: str, output_root: Path, dry_run: bool, upd
         command.append("--no-publish")
     if not update_regression:
         command.append("--no-regression")
+    # 外部急停信号（quota_guard 写、run_eval 读）：路径由子进程按仓库根解析，
+    # 因为 run_one 固定 cwd=ROOT——守卫落盘与评测读盘必须是同一个口径。
+    abort = str(abort_file or "").strip()
+    if abort:
+        command += ["--abort-file", abort]
     command += ["--output-root", str(output_root), "--run-id", run_id]
     if dry_run:
         command.append("--dry-run")
     return command
+
+
+def abort_signal_present(abort_file: str) -> bool:
+    """急停信号是否已落盘。判定口径与 run_eval 完全一致（`bool(path) and exists()`）：
+    两层若各说各话，就会出现「子进程还在跑、批次已经不肯起下一个模型」这种没法解释的分裂。
+    """
+    return bool(str(abort_file or "").strip()) and Path(str(abort_file).strip()).exists()
 
 
 def run_one(command: list[str], env: dict[str, str], log_path: Path) -> tuple[int, float]:
@@ -621,6 +640,12 @@ def main() -> int:
         default=1,
         help="--prune-prev 时每个区域保留最近 N 批（默认 1，即只留当次）",
     )
+    parser.add_argument(
+        "--abort-file",
+        default="",
+        help="外部急停信号文件（如 scripts/quota_guard.py 判额度不足时落的盘）：每个模型开跑前检查，"
+             "已存在则不再启动后续模型；同时透传给 run_eval，让单个模型在用例边界停下",
+    )
     args = parser.parse_args()
 
     defaults, raw_specs = load_specs(args.matrix)
@@ -680,12 +705,21 @@ def main() -> int:
             )
             continue
 
+        if abort_signal_present(args.abort_file):
+            # 已在跑的那个模型由 run_eval 在用例边界自行急停；这里只保证不再新起模型，
+            # 免得额度已经见底还继续把下一个被测推进去烧钱。剩余模型不进汇总，
+            # 与 on_error/on_gate=stop 的口径一致：没跑就是没跑，不伪造一行状态。
+            print(f"\n检测到急停信号 {args.abort_file}，终止批次（剩余 {total - index + 1} 个模型未启动）")
+            break
+
         print("\n" + "-" * 72)
         print(f"[{index}/{total}] 开始评测 {name} | model={spec['model']} | base_url={spec['base_url']}")
         print("-" * 72)
 
         env = child_env(spec, require_key=not args.dry_run, batch_id=batch_id)
-        command = build_command(spec, run_id, output_root, args.dry_run, args.update_regression)
+        command = build_command(
+            spec, run_id, output_root, args.dry_run, args.update_regression, abort_file=args.abort_file
+        )
         code, duration = run_one(command, env, batch_dir / f"{stem}.log")
         metrics = snapshot_metrics(run_id, run_dir, batch_dir, stem)
         has_report = (run_dir / "report.md").is_file()
