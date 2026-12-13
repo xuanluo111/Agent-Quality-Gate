@@ -211,12 +211,32 @@ def _walk_secrets(value: Any, pointer: str = ""):
 
 
 def _calibration_view(calibration: Any) -> tuple[list[dict], str]:
-    """把标定产物规整成 (记录列表, 裁判名)；结构不合预期时按「无记录」处理，不抛异常。"""
+    """把标定产物规整成 (记录列表, **文件级**裁判名)；结构不合预期时按「无记录」处理，不抛异常。
+
+    文件级裁判只作旧聚合件的兼容回退——聚合件历史上是「一个文件一个裁判」，记录里不带
+    `judge_model`。跨裁判后该字段不再能替每条记录背书，取用一律走
+    `_record_judge()`，别直接拿这里的返回值比对。
+    """
     if not isinstance(calibration, dict):
         return [], ""
     models = calibration.get("models")
     records = [m for m in models if isinstance(m, dict)] if isinstance(models, list) else []
     return records, str(calibration.get("judge_model") or "").strip()
+
+
+def _record_judge(record: dict, file_judge: str) -> tuple[str, str]:
+    """这条 κ 实际出自哪个裁判，以及该结论的作用域（``record``／``file``）。
+
+    动机：κ 是「裁判 × 被测模型」的组合值，而聚合件顶层只有一个 `judge_model`。一旦换过
+    裁判（现役 `models.json` 走 sensenova，而既有标定出自另一裁判端点），把新记录合进
+    同一个文件就有两种错法——改顶层去迁就新记录，会让顶层替不属于它的旧记录背书；不改
+    顶层则新记录被读成旧裁判的产物。两种都会让 `KAPPA_JUDGE_MISMATCH` 该响的时候不响。
+    所以记录级字段在场即为权威值，文件级只兜旧件的底。
+
+    只往更严走：空串／纯空白不构成「字段在场」，不许用它把检测关掉。
+    """
+    own = str(record.get("judge_model") or "").strip()
+    return (own, "record") if own else (file_judge, "file")
 
 
 def _calibration_record(records: list[dict], sut_name: str) -> dict | None:
@@ -257,10 +277,12 @@ def _kappa_provenance_findings(sut_name: str, merged: dict, calibration: Any,
                          evidence={"sut_model": str(sut_name), "record_count": len(records)})]
     findings: list[dict] = []
     declared_judge = str(merged.get("judge_model") or "").strip()
-    if calib_judge and declared_judge and calib_judge.casefold() != declared_judge.casefold():
+    record_judge, judge_scope = _record_judge(record, calib_judge)
+    if record_judge and declared_judge and record_judge.casefold() != declared_judge.casefold():
         findings.append(_finding("warning", "KAPPA_JUDGE_MISMATCH",
                                  "声明的 κ 出自另一裁判的标定，跨裁判引用无效", subject, [ref],
-                                 evidence={"record_judge": calib_judge, "declared_judge": declared_judge}))
+                                 evidence={"record_judge": record_judge, "declared_judge": declared_judge,
+                                           "judge_scope": judge_scope}))
     # 字段名对齐真实生产者：recalibrate_judge.py 写的是 source_dataset_sha256／judge_prompt_version，
     # 只认自造字段名会把将来真正跑出来的 κ 误判成「未绑定」。任一侧给完整哈希时统一按前 16 位收敛。
     record_epoch = _epoch_of(record.get("dataset_epoch") or record.get("source_dataset_sha256"))

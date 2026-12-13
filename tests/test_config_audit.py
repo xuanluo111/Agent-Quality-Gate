@@ -247,12 +247,14 @@ EPOCH_NEW = "b" * 16
 FP_CUR = "sha256:cc0e1e294de3"
 
 
-def calib_payload(judge="judge", sut="sut", epoch=EPOCH_OLD, fingerprint=FP_CUR, kappa=0.85):
+def calib_payload(judge="judge", sut="sut", epoch=EPOCH_OLD, fingerprint=FP_CUR, kappa=0.85, record_judge=None):
     record = {"sut_model": sut, "kappa": kappa, "n_paired": 20, "authority": "block"}
     if epoch is not None:
         record["dataset_epoch"] = epoch
     if fingerprint is not None:
         record["criteria_fingerprint"] = fingerprint
+    if record_judge is not None:
+        record["judge_model"] = record_judge
     return {"schema": "1.0", "judge_model": judge, "models": [record]}
 
 
@@ -303,6 +305,98 @@ def test_kappa_provenance_flags_record_from_another_judge():
     # κ 是「裁判 × 被测模型」的组合值，跨裁判引用无意义
     findings = audit_with(calib_payload(judge="other-judge"), current_epoch=EPOCH_OLD)
     assert provenance_codes(findings) == {"KAPPA_JUDGE_MISMATCH"}
+
+
+def test_kappa_provenance_record_level_judge_overrides_file_level():
+    """记录自带裁判时以记录为准：文件顶层对得上不代表这条 κ 是你的裁判测的。
+
+    聚合件一旦合入第二个裁判的产物，顶层那句只能替它自己那一代背书。这一例钉的是
+    「新裁判的记录混进旧裁判文件」——旧实现只看顶层，此处会静默放行。
+    """
+    findings = audit_with(calib_payload(judge="judge", record_judge="other-judge"), current_epoch=EPOCH_OLD)
+    assert provenance_codes(findings) == {"KAPPA_JUDGE_MISMATCH"}
+    mismatch = [f for f in findings if f["code"] == "KAPPA_JUDGE_MISMATCH"][0]
+    assert mismatch["evidence"] == {"record_judge": "other-judge",
+                                    "declared_judge": "judge", "judge_scope": "record"}
+
+
+def test_kappa_provenance_stale_file_level_judge_does_not_false_alarm():
+    """记录已自陈裁判时，滞后的顶层声明不该把它误报成跨裁判引用。
+
+    反方向的护栏：改判的依据是记录级字段本身，不是「谁把顶层改了」。缺这一例，
+    实现会被写成「记录级优先否则一律报警」，换裁判后每台都得红，等于逼人事前抹字段。
+    """
+    findings = audit_with(calib_payload(judge="legacy-judge", record_judge="judge"), current_epoch=EPOCH_OLD)
+    assert "KAPPA_JUDGE_MISMATCH" not in provenance_codes(findings)
+
+
+def test_kappa_provenance_judge_name_comparison_is_case_insensitive():
+    """裁判名归一只到大小写：`Judge` 与 `judge` 是同一个裁判，不该报跨裁判。
+
+    真仓的裁判名散落在 run config、models.json、标定产物三处，靠手抄难免漂大小写；
+    这里区分了就会报出一条「跨裁判引用」的假警——假警多了，真跨裁判引用反而没人看。
+    """
+    findings = audit_with(calib_payload(judge="JUDGE-Other"), current_epoch=EPOCH_OLD)
+    mismatch = [f for f in findings if f["code"] == "KAPPA_JUDGE_MISMATCH"]
+    assert mismatch and mismatch[0]["evidence"]["record_judge"] == "JUDGE-Other"
+    assert "KAPPA_JUDGE_MISMATCH" not in provenance_codes(
+        audit_with(calib_payload(judge="Judge"), current_epoch=EPOCH_OLD))
+
+
+@pytest.mark.parametrize("blank", ["", "   ", None])
+def test_kappa_provenance_blank_record_level_judge_cannot_opt_out(blank):
+    """空串／纯空白／null 都不算「记录自陈裁判」，不许用它把跨裁判检测关掉。"""
+    payload = calib_payload(judge="other-judge")
+    payload["models"][0]["judge_model"] = blank
+    findings = audit_with(payload, current_epoch=EPOCH_OLD)
+    assert "KAPPA_JUDGE_MISMATCH" in provenance_codes(findings)
+    mismatch = [f for f in findings if f["code"] == "KAPPA_JUDGE_MISMATCH"][0]
+    assert mismatch["evidence"]["judge_scope"] == "file"
+
+
+def test_repo_calibration_judge_attribution_is_backed_by_tracked_evidence():
+    """真仓聚合件声明的裁判必须与入库证据一致——换裁判后不许改顶层去迁就新记录。
+
+    证据有两个独立来源，都不手填：`evidence-index.json` 的 `config_safe.judge_model`
+    （回到 run 的 config.json 拷贝）与该条记录自己的重标产物顶层 `judge_model`。用证据里的
+    裁判名去查该条记录，只要聚合件里任一记录的归属与证据不符，`KAPPA_JUDGE_MISMATCH` 就响。
+    于是「把 sensenova 的新 κ 合进 glm 的文件」这件事只有记录级标注一条路可走——这正是
+    现役 `models.json` 裁判与历史标定不同源时必须先补的口径。
+    """
+    calibration = repo_calibration()
+    index = json.loads((REPO / "docs" / "c02-judge-calibration" / "evidence-index.json")
+                       .read_text(encoding="utf-8"))
+    checked = 0
+    for entry in index["models"]:
+        evidence_judge = str((entry.get("config_safe") or {}).get("judge_model") or "").strip()
+        sut = str(entry.get("sut_model") or "")
+        if not evidence_judge or not sut:
+            continue
+        record = next((m for m in calibration["models"] if m.get("sut_model") == sut), None)
+        assert record is not None, f"{sut} 在证据索引里有出处，标定产物里却没有该记录"
+        matrix = {
+            "defaults": {"base_url": "https://sut.example/v1", "api_key_env": "SUT_KEY"},
+            "models": [{"name": sut, "model": sut, "judge_model": evidence_judge,
+                        "judge_base_url": "https://judge.example/v1", "judge_kappa": record["kappa"]}],
+        }
+        mismatch = [f for f in audit_matrix_payload(matrix, calibration=calibration)
+                    if f["code"] == "KAPPA_JUDGE_MISMATCH"]
+        assert not mismatch, (
+            f"{sut} 的 κ 裁判归属与入库证据不符（证据 {evidence_judge!r}）："
+            f"{mismatch[0]['evidence']}"
+        )
+        # 第二个独立来源：该条记录自己的重标产物（recalibrate_judge.py 逐批写死顶层
+        # judge_model）。两处一旦分叉，说明有一处是手改的——聚合件换裁判最常见的走嘴。
+        detail = str(entry.get("detail_file") or "")
+        detail_path = REPO / detail if detail else None
+        if detail_path is not None and detail_path.is_file():
+            own = str(json.loads(detail_path.read_text(encoding="utf-8")).get("judge_model") or "").strip()
+            assert not own or own.casefold() == evidence_judge.casefold(), (
+                f"{sut} 的重标产物 {detail} 自陈裁判 {own!r}，与证据索引 {evidence_judge!r} 分叉")
+        checked += 1
+    # 检面空转保护：索引若被清空或字段改名，本例会静默通过，那比没有更坏。
+    assert checked >= 3, f"证据索引里可核裁判的条目不足（{checked}），本检面已空转"
+
 
 
 def test_kappa_provenance_ignored_for_models_without_declared_kappa():
