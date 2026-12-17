@@ -1,8 +1,8 @@
 {
   "schema": "aqg-calibration/v2",
   "judge_model": "glm-5.3-flash",
-  "judge_pair_note": "κ 属「裁判 × 被测模型」组合值，不可跨裁判/跨代引用（见 01-换裁判模型后的复核与修正口径.md）",
-  "calibrated_at": "2026-11-21（八场）＋ 2026-11-24 qwen3.8-flash ＋ 2026-11-25 spark-4b ＋ 2026-12-04 新 epoch 重标（deepseek-flash）＋ 2026-12-06 新 epoch 重标（sensenova-6.8-flash）＋ 2026-12-06 新 epoch 重标（MiniMax-M4）",
+  "judge_pair_note": "κ 属「裁判 × 被测模型」组合值，不可跨裁判/跨代引用（见 01-换裁判模型后的复核与修正口径.md）。本文件 models 记录默认对应顶层 judge_model；12-17 起现役裁判 sensenova-6.8-flash 的两条重标记录在记录内显式声明 judge_model，引用时以记录级字段为准",
+  "calibrated_at": "2026-11-21（八场）＋ 2026-11-24 qwen3.8-flash ＋ 2026-11-25 spark-4b ＋ 2026-12-04 新 epoch 重标（deepseek-flash）＋ 2026-12-06 新 epoch 重标（sensenova-6.8-flash）＋ 2026-12-06 新 epoch 重标（MiniMax-M4）＋ 2026-12-17 现役代 06cdcd5b48467706 重标（裁判 sensenova-6.8-flash × deepseek-flash κ=0.60、× MiniMax-M4 κ=0.75，均 report 档）",
   "source_batch": "20261118-131428（9 场批）＋ 2611/2618 先导批＋ 20261121-0147（spark-4b 修复批）",
   "method": "scripts/calibrate_judge.py --exclude-invalid；真值=对应已填写 labels（qwen／deepseek 使用 labels.batch1.jsonl），零 token 只读 reports/；spark-4b 批另用 --exclude-case 显式剔 3 条环境类（precondition_failed 但 data_valid=True，--exclude-invalid 盖不到），剔除名单落 kappa 明细 JSON 留审计痕迹",
   "evidence_index": "docs/c02-judge-calibration/evidence-index.json",
@@ -295,6 +295,72 @@
         "field": "rows[name=MiniMax-M4].dataset_epoch",
         "tracked_in_git": true,
         "note": "出处为白名单强制入库的 batch summary（reports/runs/ 默认被 .gitignore 排除，此件系 git add -f 入库），克隆仓库后可直接解析 rows[name=·].dataset_epoch；原先指向的本机两层路径不入库，已改指本件"
+      }
+    },
+    {
+      "sut_model": "deepseek-flash",
+      "judge_model": "sensenova-6.8-flash",
+      "kappa": 0.6,
+      "kappa_ci": {
+        "low": 0.3659,
+        "high": 0.802,
+        "n_boot": 2000,
+        "alpha": 0.05,
+        "seed": 20261211,
+        "effective": 2000
+      },
+      "n_paired": 40,
+      "agreement_pct": 80.0,
+      "miss_rate_pct": 7.14,
+      "false_alarm_rate_pct": 26.92,
+      "authority": "report",
+      "labels_source": "recalib-1215-deepseek/labels.blind.jsonl",
+      "detail_file": "docs/c02-judge-calibration/recalib-1215-deepseek/recal-out/calibration.json",
+      "criteria_fingerprint": "sha256:cc0e1e294de3",
+      "fingerprint_evidence": "recal-out/config.json 的 judge_prompt_version 字段（reasoning_effort=low 入指纹，与 12-06 先例同档；重标产物 recal-out/calibration.json 逐条含 confusion 与 stage_agreement，results.calibration.jsonl 可离线复算）",
+      "source_batch": "1214-core2",
+      "note": "现役代 06cdcd5b48467706 首次重标（裁判×被测=sensenova-6.8-flash×deepseek-flash）。40 对盲标：分歧集中在误伤 7 条（人判过·裁判判挂）、漏判 1 条；stage 一致 generation 9/11、iteration 2/2、understanding 0/1。κ 点估 0.60 落 report 档（0.60≤κ<0.80），能力类判据无阻断权——与 12-06 老代 glm-5.3-flash 测点的 κ=0.9 不可跨裁判引用，本组合是 sensenova 裁判的首场测量。T43 扩展标签覆盖 0/40，新家族不继承任何阻断权。真实消耗：62 次调用／130,074 token。",
+      "dataset_epoch": "06cdcd5b48467706",
+      "dataset_hash": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+      "source_git_sha": "3f2dcfc",
+      "epoch_evidence": {
+        "summary_json": "reports/batch-1214-core2/summary.json",
+        "field": "rows[name=deepseek-flash].dataset_epoch",
+        "tracked_in_git": true,
+        "note": "出处为白名单强制入库的 batch summary（git add -f），克隆仓库后可直接解析 rows[name=·].dataset_epoch"
+      }
+    },
+    {
+      "sut_model": "MiniMax-M4",
+      "judge_model": "sensenova-6.8-flash",
+      "kappa": 0.75,
+      "kappa_ci": {
+        "low": 0.5385,
+        "high": 0.9474,
+        "n_boot": 2000,
+        "alpha": 0.05,
+        "seed": 20261211,
+        "effective": 2000
+      },
+      "n_paired": 40,
+      "agreement_pct": 87.5,
+      "miss_rate_pct": 5.88,
+      "false_alarm_rate_pct": 17.39,
+      "authority": "report",
+      "labels_source": "recalib-1215-m4/labels.blind.jsonl",
+      "detail_file": "docs/c02-judge-calibration/recalib-1215-m4/recal-out/calibration.json",
+      "criteria_fingerprint": "sha256:cc0e1e294de3",
+      "fingerprint_evidence": "recal-out/config.json 的 judge_prompt_version 字段（口径同 deepseek 条）",
+      "source_batch": "1214-core2",
+      "note": "现役代 06cdcd5b48467706 首次重标（sensenova-6.8-flash×MiniMax-M4）。40 对盲标：误伤 4 条、漏判 1 条；stage 一致 generation 8/13、iteration 2/2、understanding 0/2。κ=0.75 距阻断线 0.80 差 0.05，CI [0.54,0.95] 印证 n=40 样本量不足（12-11 拍板 kappa_ci_note 预告的情形）；不为达标重跑抄分（12-11 纪律）。T43 扩展标签覆盖 2/40，新家族不继承阻断权。标注修正一处：hard-boundary-001 首填字段串行（true 落 human_stage），经本人确认按 pass 回填。真实消耗：62 次调用／120,618 token。",
+      "dataset_epoch": "06cdcd5b48467706",
+      "dataset_hash": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+      "source_git_sha": "3f2dcfc",
+      "epoch_evidence": {
+        "summary_json": "reports/batch-1214-core2/summary.json",
+        "field": "rows[name=MiniMax-M4].dataset_epoch",
+        "tracked_in_git": true,
+        "note": "出处为白名单强制入库的 batch summary（git add -f），克隆仓库后可直接解析 rows[name=·].dataset_epoch"
       }
     }
   ],

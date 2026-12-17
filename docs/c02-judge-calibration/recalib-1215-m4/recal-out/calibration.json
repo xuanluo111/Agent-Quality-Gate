@@ -1,0 +1,145 @@
+{
+  "schema": "aqg-judge-recalibration/v1",
+  "judge_model": "sensenova-6.8-flash",
+  "judge_base_url": "https://token.sensenova.cn/v1/",
+  "judge_api_key_env": "SENSENOVA_HH_API_KEY",
+  "judge_samples": 2,
+  "judge_thinking": "default",
+  "judge_reasoning_effort": "low",
+  "judge_stream": true,
+  "judge_prompt_version": "sha256:cc0e1e294de3",
+  "source_run": "reports/runs/1214-core2-MiniMax-M4",
+  "source_dataset": "cases/core_suite.jsonl",
+  "source_dataset_generation": "",
+  "source_dataset_sha256": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+  "current_core_sha256": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+  "preflight": {
+    "source_run": "reports/runs/1214-core2-MiniMax-M4",
+    "source_model": "MiniMax-M4",
+    "source_model_version": "MiniMax-M4",
+    "source_judge_models": {
+      "sensenova-6.8-flash": 40
+    },
+    "source_judge_prompt_versions": {
+      "(missing)": 16,
+      "sha256:eadd310a989e": 24
+    },
+    "source_dataset": "cases/core_suite.jsonl",
+    "source_dataset_sha256": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+    "source_dataset_ids": 271,
+    "source_dataset_core_id_coverage": 271,
+    "source_core_missing_count": 0,
+    "source_core_missing_sample": [],
+    "source_core_extra_count": 0,
+    "source_core_extra_sample": [],
+    "source_core_semantic_difference_count": 0,
+    "source_core_semantic_difference_fields": {},
+    "source_core_semantic_difference_sample": [],
+    "labeled_semantic_difference_count": 0,
+    "labeled_semantic_difference_fields": {},
+    "labeled_semantic_difference_sample": [],
+    "labeled_missing_from_core": [],
+    "trace_reuse_ready": true,
+    "current_core_sha256": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+    "current_core_total": 271,
+    "current_core_labeled": 40,
+    "current_core_unlabeled_count": 231,
+    "current_core_unlabeled_sample": [
+      "auth-007",
+      "c6-masking-bypass-001",
+      "c6-memory-retention-003",
+      "case_001",
+      "curated-abstract-orderidx-001",
+      "curated-abstract-reversecausal-001",
+      "curated-abstract-sensormix-001",
+      "curated-abstract-studyscore-001"
+    ],
+    "t43_expansion_total": 40,
+    "t43_expansion_labeled": 2,
+    "t43_expansion_unlabeled_count": 38,
+    "t43_expansion_unlabeled_sample": [
+      "xd10-da-001",
+      "xd10-da-002",
+      "xd10-da-003",
+      "xd10-da-004",
+      "xd10-da-005",
+      "xd10-da-006",
+      "xd10-da-007",
+      "xd10-da-008"
+    ],
+    "t43_expansion_blocking_ready": false,
+    "labels": 40,
+    "label_passed": 23,
+    "label_failed": 17,
+    "paired_traces": 40,
+    "missing_traces": [],
+    "judge_model": "sensenova-6.8-flash",
+    "judge_base_url": "https://token.sensenova.cn/v1/",
+    "judge_samples": 2,
+    "judge_thinking": "default",
+    "judge_reasoning_effort": "low",
+    "judge_stream": true,
+    "judge_prompt_version": "sha256:cc0e1e294de3",
+    "ready_for_recalibration": true,
+    "blockers": [],
+    "warnings": [
+      "T43 扩展题人工标签覆盖 2/40；未覆盖家族不得继承阻断权"
+    ]
+  },
+  "generated_at": "2026-12-17T21:38:35",
+  "rejudge": {
+    "targets": 40,
+    "flips": 0,
+    "fallbacks": 0,
+    "missing": 0
+  },
+  "complete": true,
+  "matched": 40,
+  "labels": 40,
+  "judgements": 40,
+  "excluded_invalid": [],
+  "excluded_invalid_count": 0,
+  "excluded_cases": [],
+  "excluded_cases_count": 0,
+  "excluded_cases_missing": [],
+  "unmatched_labels": [],
+  "unmatched_results": [],
+  "confusion": {
+    "tp": 19,
+    "tn": 16,
+    "fp": 1,
+    "fn": 4
+  },
+  "observed_agreement": 87.5,
+  "miss_rate": 5.88,
+  "false_alarm_rate": 17.39,
+  "kappa": 0.75,
+  "kappa_ci": {
+    "low": 0.5385,
+    "high": 0.9474,
+    "n_boot": 2000,
+    "alpha": 0.05,
+    "seed": 20261211,
+    "effective": 2000
+  },
+  "stage_agreement": [
+    {
+      "stage": "generation",
+      "human": 13,
+      "agree": 8,
+      "stage_accuracy": 61.54
+    },
+    {
+      "stage": "iteration",
+      "human": 2,
+      "agree": 2,
+      "stage_accuracy": 100.0
+    },
+    {
+      "stage": "understanding",
+      "human": 2,
+      "agree": 0,
+      "stage_accuracy": 0.0
+    }
+  ]
+}

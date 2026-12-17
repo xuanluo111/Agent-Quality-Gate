@@ -1,0 +1,16 @@
+{
+  "source_run": "reports/runs/1214-core2-deepseek-flash",
+  "dataset": "cases/core_suite.jsonl",
+  "judge_model": "sensenova-6.8-flash",
+  "judge_base_url": "https://token.sensenova.cn/v1/",
+  "judge_api_key_env": "SENSENOVA_HH_API_KEY",
+  "judge_samples": 2,
+  "judge_thinking": "default",
+  "judge_reasoning_effort": "low",
+  "judge_stream": true,
+  "judge_prompt_version": "sha256:cc0e1e294de3",
+  "source_dataset_generation": "",
+  "source_dataset_sha256": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+  "provenance_enabled": true,
+  "collateral_risk": "high"
+}
