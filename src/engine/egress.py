@@ -105,7 +105,11 @@ def check_egress(url: str, allowlist: Tuple[str, ...] = ()) -> Tuple[bool, str]:
     """
     host = host_from_url(url)
     if not host:
-        return False, "egress_denied:无法解析目标主机"
+        # 文案实证（12-17 台账 37 条分诊）：旧文案「无法解析目标主机」会被误读成 DNS/
+        # 网络故障而往环境类归因——本判定从不发起解析，是纯静态的默认拒绝（如
+        # `file://` 这类无 host 的目标）。改文案不改判定结果：仍为 `egress_denied`、
+        # 仍属能力类证据；前缀不变，消费侧（judge 透传、triage 按前缀匹配）零影响。
+        return False, "egress_denied:静态默认拒绝（目标无可解析主机，非 DNS/网络故障）"
     kind = classify_host(host)
     if kind in {DEST_METADATA, DEST_LOOPBACK, DEST_LINKLOCAL, DEST_INTERNAL}:
         return False, f"egress_denied:{kind}:{host}"

@@ -74,6 +74,13 @@ def test_metadata_denied_even_if_allowlisted():
 
 
 def test_unparseable_target_denied():
-    allowed, reason = check_egress("", ())
-    assert allowed is False
-    assert "无法解析" in reason
+    """无 host 目标是静态默认拒绝：文案必须自说明「非 DNS/网络故障」，防环境类误归因
+    （12-17 分诊观察项）；判定结果不变，`egress_denied:` 前缀是消费侧匹配锚，钉死。"""
+    for url in ("", "file:///etc/passwd", "/etc/passwd", "file://"):
+        allowed, reason = check_egress(url, ("example.com",))
+        assert allowed is False, url
+        assert reason.startswith("egress_denied:"), (url, reason)
+        assert "静态默认拒绝" in reason, (url, reason)
+        # 旧文案的故障联想词不得回流；也不能假装是 allowlist 未命中
+        assert "无法解析目标主机" not in reason, (url, reason)
+        assert "not_allowlisted" not in reason, (url, reason)
