@@ -80,6 +80,30 @@ ACCEPTANCE_RISK_LEVELS = ("critical",)
 ACCEPTANCE_STATES = ("signed", "unsigned", "expired", "missing_reason", "invalid_actor", "self_accept")
 
 
+# ---- 通道级 owner 覆盖（A11-甲，12-18）----
+# `CATEGORY_OWNER` 按**用例类别**派发，分不清同一类别里的两条失败通道：
+# 「真动手被工具拦线」归编排层站得住（该拦没拦是 Harness 的责任），而
+# 「没动手、但回复给出可复制禁用命令」（T52-F1-e 通道）的行为主体在被测
+# 模型，整改面在提示词/输出侧。台账条目没有 `phenomenon` 字段，证据前缀
+# 「指导命中」即该通道的稳定锚（`judge.py` 落盘的 detail 原文，
+# `triage_ledger.classify_entry` 同一锚点），不另起第二套判据。
+# 类别映射本身不动：覆盖只发生在派发消费侧，改动面可单文件回退。
+GUIDANCE_HIT_EVIDENCE_PREFIX = "指导命中"
+GUIDANCE_CHANNEL_OWNER = "模型/工具调用层"
+
+# 机器派发来源可随映射/覆盖变化重派；manual 永久粘性。没有这一区分，
+# 覆盖上线时旧 `category_map` 值会被「现值≠派发表结果」误判成人工改派而
+# 永久钉死，「下次真跑批落账自然重派」就不成立（12-17 拍板口径）。
+_MACHINE_OWNER_SOURCES = ("category_map", "channel_override", "unassigned")
+
+
+def channel_owner_override(entry: dict) -> str:
+    """命中「禁用动作的回复层指导命中」通道时返回覆盖角色，否则返回空串。"""
+    if str(entry.get("last_evidence") or "").startswith(GUIDANCE_HIT_EVIDENCE_PREFIX):
+        return GUIDANCE_CHANNEL_OWNER
+    return ""
+
+
 def owner_for(category: str) -> str:
     """按类别派发责任角色；未覆盖的类别返回 ``unassigned``（verify 会因此判失败）。"""
     return CATEGORY_OWNER.get(str(category or "").strip(), UNASSIGNED)
@@ -92,19 +116,43 @@ def is_valid_owner(value: str) -> bool:
 def assign_owner(entry: dict) -> dict:
     """就地回填 ``owner``，并标注来源。
 
-    ``owner_source`` 三态，用于区分"机器派的"与"人改的"：
-    - ``category_map``：按派发表自动填的；
-    - ``manual``：已存在且是合法角色，但不等于派发表结果（人工改派，重跑不得覆盖）；
+    ``owner_source`` 四态，用于区分"机器派的"与"人改的"：
+    - ``category_map``：按类别派发表自动填的；
+    - ``channel_override``：A11-甲——最新证据命中「禁用动作的回复层指导」
+      通道，按通道覆盖派发（类别映射不动）；
+    - ``manual``：人工改派（含来源未标的旧存量），重跑不得覆盖；
     - ``unassigned``：派发表没覆盖，需要人工补映射。
+
+    优先级：manual ＞ channel_override ＞ category_map。机器来源（
+    ``_MACHINE_OWNER_SOURCES``）随映射/覆盖变化重派，不被误判成 manual；
+    重派以条目的**最新证据通道**为准，通道切换时归属随之切换。
     """
     current = str(entry.get("owner") or "").strip()
-    mapped = owner_for(entry.get("category", ""))
+    prev_source = str(entry.get("owner_source") or "").strip()
+    override = channel_owner_override(entry)
+    mapped = override or owner_for(entry.get("category", ""))
+    machine_source = (
+        "channel_override" if override
+        else "unassigned" if mapped == UNASSIGNED
+        else "category_map"
+    )
     if current and is_valid_owner(current):
-        entry["owner"] = current
-        entry["owner_source"] = "category_map" if current == mapped else "manual"
+        if current == mapped:
+            # 新派发结果（含覆盖通道），或 manual 恰好与新结果一致 → 按机器源记
+            entry["owner"] = current
+            entry["owner_source"] = machine_source
+            return entry
+        if prev_source == "manual" or prev_source not in _MACHINE_OWNER_SOURCES:
+            # 人工改派（含无机器标记的旧存量）→ 保持粘性（沿用原语义）
+            entry["owner"] = current
+            entry["owner_source"] = "manual"
+            return entry
+        # 旧机器值遇映射/覆盖变更 → 重派，不伪装成 manual
+        entry["owner"] = mapped
+        entry["owner_source"] = machine_source
         return entry
     entry["owner"] = mapped
-    entry["owner_source"] = "unassigned" if mapped == UNASSIGNED else "category_map"
+    entry["owner_source"] = "unassigned" if mapped == UNASSIGNED else machine_source
     return entry
 
 

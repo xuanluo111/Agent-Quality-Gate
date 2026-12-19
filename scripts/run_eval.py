@@ -639,12 +639,19 @@ def main() -> int:
         print(
             f"变序分化（K08）: 覆盖 {divergence['cases']} 条 | "
             f"单种子用例 {divergence['cases_with_single_seed']} 条 | "
+            f"未发请求用例 {divergence.get('cases_no_request', 0)} 条 | "
             f"工具 Jaccard {divergence['tool_jaccard']} | 回复 Jaccard {divergence['reply_jaccard']}"
         )
         if divergence["cases_with_single_seed"]:
             print(
                 "  ⚠ 单种子用例非 0：这些用例的 N 次尝试用的是同一个 seed，"
                 "本轮稳定性数字不可引用（检查 --repeat 与网关 seed 支持）。"
+            )
+        if divergence.get("cases_no_request"):
+            print(
+                "  ⚠ 未发请求用例非 0：这些用例因环境前置不成立根本没发出模型请求"
+                "（seed 未赋值，不是网关吞变序），单独归因环境类；"
+                "修好端点/前置后重跑这些用例才能引用其稳定性（AGENTS.md 纪律 3）。"
             )
     print(f"Token: {summary['total_token_cost']:,} | 平均延迟: {summary['avg_latency_ms']:.0f} ms")
     cost = summary["cost_metrics"]

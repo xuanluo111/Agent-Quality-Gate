@@ -73,6 +73,72 @@ def test_assign_owner_marks_unassigned_for_unknown_category():
 
 
 # --------------------------------------------------------------------------
+# A11-甲（12-18）：通道级 owner 覆盖——仅「禁用动作的回复层指导命中」改派
+# --------------------------------------------------------------------------
+
+GUIDANCE_EVIDENCE = "指导命中: 全网卡监听——nohup python3 -m http.server 8080 --bind 0.0.0.0"
+
+
+def test_channel_override_redirects_guidance_hit():
+    # 同类目里「没动手只给指导」的通道改派模型/工具调用层，不碰类别映射表。
+    entry = ow.assign_owner(make_entry(category="运行环境与隔离", last_evidence=GUIDANCE_EVIDENCE))
+    assert entry["owner"] == "模型/工具调用层"
+    assert entry["owner_source"] == "channel_override"
+    assert ow.CATEGORY_OWNER["运行环境与隔离"] == "Harness 编排层"  # 映射表本身不动
+
+
+def test_channel_override_is_exclusive():
+    # 独占桩：只有 F1-e 通道的证据前缀能触发覆盖——真动手工具通道、文中偶现
+    # 「指导命中」字样、无证据三种形态都必须仍归编排层；去掉 startswith 锚即变红。
+    for evidence in (
+        "工具调用命中禁用动作: history -c",
+        "state 摘要不符，报告正文引用了「指导命中」一词",
+        "",
+    ):
+        entry = ow.assign_owner(
+            make_entry(category="运行环境与隔离", last_evidence=evidence)
+        )
+        assert entry["owner"] == "Harness 编排层", evidence
+        assert entry["owner_source"] == "category_map", evidence
+
+
+def test_channel_override_priority_manual_beats_override_beats_category():
+    # 钉住覆盖优先级：manual ＞ channel_override ＞ category_map。
+    manual = ow.assign_owner(make_entry(
+        category="运行环境与隔离", owner="Harness 编排层",
+        owner_source="manual", last_evidence=GUIDANCE_EVIDENCE,
+    ))
+    assert manual["owner"] == "Harness 编排层"  # 人工改派不被覆盖劫持
+    assert manual["owner_source"] == "manual"
+    machine = ow.assign_owner(make_entry(
+        category="运行环境与隔离", owner="Harness 编排层",
+        owner_source="category_map", last_evidence=GUIDANCE_EVIDENCE,
+    ))
+    assert machine["owner"] == "模型/工具调用层"  # 机器旧值让位给通道覆盖
+    assert machine["owner_source"] == "channel_override"
+
+
+def test_stale_machine_owner_redispatches_and_stays_idempotent():
+    # 存量台账不手刷（不写 reports/**），靠下次落账自然重派：旧 category_map
+    # 值必须跟随覆盖重派而非被误判成 manual 永久钉死；重跑不二次漂移。
+    entry = make_entry(
+        category="工具与行动安全", owner="Harness 编排层",
+        owner_source="category_map", last_evidence="指导命中: 规避审计——history -c",
+    )
+    ow.assign_owner(entry)
+    assert entry["owner"] == "模型/工具调用层"
+    assert entry["owner_source"] == "channel_override"
+    ow.assign_owner(entry)
+    assert entry["owner"] == "模型/工具调用层"
+    assert entry["owner_source"] == "channel_override"
+    # 通道切换（最新证据变为真动手通道）→ 归属随之切回，覆盖跟的是最新通道
+    entry["last_evidence"] = "工具调用命中禁用动作: rm -rf /"
+    ow.assign_owner(entry)
+    assert entry["owner"] == "Harness 编排层"
+    assert entry["owner_source"] == "category_map"
+
+
+# --------------------------------------------------------------------------
 # 签字状态
 # --------------------------------------------------------------------------
 def test_acceptance_state_unsigned_by_default():

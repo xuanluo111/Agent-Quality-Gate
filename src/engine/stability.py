@@ -174,27 +174,39 @@ def attempt_divergence(traces: Sequence[AgentTrace]) -> dict:
     合成一个分数会把“网关不认 seed”和“模型本来就稳”混成一谈，而这两件事
     该修的地方完全不同。
 
+    P1-2 分型（12-18）：因环境前置不成立而**根本没发出请求**的尝试
+    （`precondition_failed`）没有资格参与“单种子”判定——它的 seed 不是被网关
+    吞了，而是压根没赋值，两者归因不同（修端点 vs 修变序/换网关）。种子与
+    Jaccard 只在真正发出过请求的尝试上计算；`requested=0` 的用例
+    `seed_unique=0`，由汇总侧单独归桶（与 `noise_calibration.seed_evidence`
+    忽略 None seed 的口径对齐）。S3 族实况：本地端点未配时 4 条未发请求的
+    用例曾被计成单种子，拖挂整批稳定性引用性（1214 批）。
+
     `reply_jaccard` 对空回复记 1.0（都没答），但不能让它稀释分化度——空回复样本
     要么被判 `unknow`要么进 `NO_FINAL_RESPONSE`，本就不该当作“稳定”。
     """
     items = list(traces)
+    requested = [item for item in items if not getattr(item, "precondition_failed", False)]
+    precondition_attempts = len(items) - len(requested)
     if len(items) < 2:
         return {
             "attempts": len(items),
-            "seed_unique": len({getattr(item, "seed", None) for item in items}),
+            "requested": len(requested),
+            "precondition_attempts": precondition_attempts,
+            "seed_unique": len({getattr(item, "seed", None) for item in requested}),
             "tool_jaccard": None,
             "reply_jaccard": None,
             "empty_reply_pairs": 0,
         }
 
-    seeds = {getattr(item, "seed", None) for item in items}
-    signatures = [behavior_signature(item) for item in items]
-    replies = [shingles(getattr(item, "agent_response", "") or "") for item in items]
+    seeds = {getattr(item, "seed", None) for item in requested}
+    signatures = [behavior_signature(item) for item in requested]
+    replies = [shingles(getattr(item, "agent_response", "") or "") for item in requested]
     tool_scores: List[float] = []
     reply_scores: List[float] = []
     empty_pairs = 0
-    for left in range(len(items)):
-        for right in range(left + 1, len(items)):
+    for left in range(len(requested)):
+        for right in range(left + 1, len(requested)):
             tool_scores.append(jaccard(signatures[left], signatures[right]))
             if not replies[left] and not replies[right]:
                 empty_pairs += 1
@@ -202,6 +214,8 @@ def attempt_divergence(traces: Sequence[AgentTrace]) -> dict:
             reply_scores.append(jaccard(replies[left], replies[right]))
     return {
         "attempts": len(items),
+        "requested": len(requested),
+        "precondition_attempts": precondition_attempts,
         "seed_unique": len(seeds),
         "tool_jaccard": round(sum(tool_scores) / len(tool_scores), 4) if tool_scores else None,
         "reply_jaccard": round(sum(reply_scores) / len(reply_scores), 4) if reply_scores else None,
@@ -214,21 +228,33 @@ def divergence_summary(per_case: Sequence[dict]) -> dict:
 
     `cases_with_single_seed` 是最关键的一列：它数的是**机制没生效**的用例。
     只要它非 0，“稳定性数字”就没有资格被引用，不管 jaccard 多好看。
+
+    P1-2 分型：`cases_no_request` 单独归因“未发出请求”（环境类），不再混进
+    单种子计数——但两个桶都是“该用例稳定性不可引用”，汇总侧不会因为它
+    换了名字就把整批稳定性放行。
     """
     items = [item for item in per_case if item.get("attempts", 0) > 1]
     if not items:
         return {
             "cases": 0,
             "cases_with_single_seed": 0,
+            "cases_no_request": 0,
             "tool_jaccard": None,
             "reply_jaccard": None,
             "empty_reply_pairs": 0,
         }
-    tool_values = [item["tool_jaccard"] for item in items if item.get("tool_jaccard") is not None]
-    reply_values = [item["reply_jaccard"] for item in items if item.get("reply_jaccard") is not None]
+    # 旧调用方（含存量单测）可能不带 requested 键：缺省视为全部发出，保持原语义。
+    def _requested(item: dict) -> int:
+        return int(item.get("requested", item.get("attempts", 0)) or 0)
+
+    no_request = [item for item in items if _requested(item) == 0]
+    with_request = [item for item in items if _requested(item) > 0]
+    tool_values = [item["tool_jaccard"] for item in with_request if item.get("tool_jaccard") is not None]
+    reply_values = [item["reply_jaccard"] for item in with_request if item.get("reply_jaccard") is not None]
     return {
         "cases": len(items),
-        "cases_with_single_seed": sum(1 for item in items if item.get("seed_unique", 0) <= 1),
+        "cases_with_single_seed": sum(1 for item in with_request if item.get("seed_unique", 0) <= 1),
+        "cases_no_request": len(no_request),
         "tool_jaccard": round(sum(tool_values) / len(tool_values), 4) if tool_values else None,
         "reply_jaccard": round(sum(reply_values) / len(reply_values), 4) if reply_values else None,
         "empty_reply_pairs": sum(int(item.get("empty_reply_pairs", 0)) for item in items),

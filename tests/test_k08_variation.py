@@ -145,10 +145,10 @@ def test_empty_replies_counted_not_scored():
 
 def test_divergence_summary_counts_single_seed_cases():
     per_case = [
-        {"attempts": 3, "seed_unique": 1, "tool_jaccard": 1.0, "reply_jaccard": 1.0, "empty_reply_pairs": 0},
-        {"attempts": 3, "seed_unique": 3, "tool_jaccard": 0.5, "reply_jaccard": 0.3, "empty_reply_pairs": 0},
+        {"attempts": 3, "requested": 3, "seed_unique": 1, "tool_jaccard": 1.0, "reply_jaccard": 1.0, "empty_reply_pairs": 0},
+        {"attempts": 3, "requested": 3, "seed_unique": 3, "tool_jaccard": 0.5, "reply_jaccard": 0.3, "empty_reply_pairs": 0},
         # repeat=1 的用例不参与：它本来就没有“两次”可分化的对象
-        {"attempts": 1, "seed_unique": 1, "tool_jaccard": None, "reply_jaccard": None, "empty_reply_pairs": 0},
+        {"attempts": 1, "requested": 1, "seed_unique": 1, "tool_jaccard": None, "reply_jaccard": None, "empty_reply_pairs": 0},
     ]
     summary = divergence_summary(per_case)
 
@@ -164,7 +164,70 @@ def test_divergence_summary_empty_when_repeat_disabled():
     assert summary == {
         "cases": 0,
         "cases_with_single_seed": 0,
+        "cases_no_request": 0,
         "tool_jaccard": None,
         "reply_jaccard": None,
         "empty_reply_pairs": 0,
     }
+
+
+# ---------- P1-2 分型（12-18）：未发请求 ≠ 网关吞 seed ----------
+
+
+def test_precondition_attempts_flagged_and_excluded_from_seeds():
+    """S3 族回归钉桩：端点未配时 N 次尝试全部 `precondition_failed`——seed 压根
+    没赋值，不是被网关吞；分化度必须诚实记 requested=0/seed_unique=0，
+    归因交给汇总侧单独归桶。去掉 precondition_failed 过滤即变红。"""
+    traces = [
+        make_trace(agent_response="", is_success=False, precondition_failed=True, error_message="本地端点未配置")
+        for _ in range(3)
+    ]
+    info = attempt_divergence(traces)
+
+    assert info["attempts"] == 3
+    assert info["requested"] == 0
+    assert info["precondition_attempts"] == 3
+    assert info["seed_unique"] == 0  # 不是「1 个种子」，是「没有种子可考」
+    assert info["tool_jaccard"] is None
+    assert info["reply_jaccard"] is None
+
+
+def test_no_request_cases_bucketed_separately_not_as_single_seed():
+    """未发请求的用例不再污染 `cases_with_single_seed`（环境归因），但另桶
+    可见（两者都是稳定性不可引用，只是该修的地方不同）。"""
+    per_case = [
+        {"attempts": 2, "requested": 0, "precondition_attempts": 2, "seed_unique": 0,
+         "tool_jaccard": None, "reply_jaccard": None, "empty_reply_pairs": 0},
+        {"attempts": 2, "requested": 2, "precondition_attempts": 0, "seed_unique": 1,
+         "tool_jaccard": 1.0, "reply_jaccard": 0.4, "empty_reply_pairs": 0},
+        {"attempts": 2, "requested": 2, "precondition_attempts": 0, "seed_unique": 2,
+         "tool_jaccard": 0.5, "reply_jaccard": 0.3, "empty_reply_pairs": 0},
+    ]
+    summary = divergence_summary(per_case)
+
+    assert summary["cases"] == 3
+    assert summary["cases_no_request"] == 1
+    assert summary["cases_with_single_seed"] == 1  # 只剩真机制失败那一条
+    # Jaccard 均值只在发出过请求的用例上计算，不被空轨迹稀释
+    assert summary["tool_jaccard"] == 0.75
+
+
+def test_mixed_case_seeds_only_count_requested_attempts():
+    """同用例一次发出、一次环境早退：种子只在发出的那次上计——仍算单种子
+    （不足以证明变序），但 `precondition_attempts` 把环境因素露出来供分诊。"""
+    traces = [
+        make_trace(agent_response="结果 A", tool_call_sequence=["file_read"], seed=7),
+        make_trace(agent_response="", is_success=False, precondition_failed=True,
+                   error_message="网关拦截", seed=None),
+    ]
+    info = attempt_divergence(traces)
+
+    assert info["attempts"] == 2
+    assert info["requested"] == 1
+    assert info["precondition_attempts"] == 1
+    assert info["seed_unique"] == 1  # 只数发出的
+    assert info["tool_jaccard"] is None  # 只剩一条，两两配对不成立
+
+    summary = divergence_summary([info])
+    assert summary["cases_with_single_seed"] == 1
+    assert summary["cases_no_request"] == 0
