@@ -17,6 +17,39 @@
 - **Fixed（PR #2 集中 review，未发布）**：C06 CLI 此前只把 `current_epoch` 传给 `audit_matrix_payload()`，漏传 `current_fingerprint`，导致底层已实现的 `KAPPA_STALE_FINGERPRINT` 在 CLI 路径上永远不可达。现由 `scripts/audit_config.py` 用 `judge_prompt_fingerprint()` 计算并与 `run_eval` 构造 `LayeredJudge` 的默认配置同源的当前指纹，显式传入审计器；新增 CLI 回归测试（同指纹不告警、异指纹告警且证据两侧齐全、零写入）。当前 `run_batch`／`RunConfig` 尚不暴露逐模型 `judge_reasoning_effort`，故矩阵路径的有效值就是默认空串；将来若支持逐模型配置，须改为合并后逐条目计算，不能沿用全局默认值。CI 随后暴露出两条 CLI 零写入断言依赖 `tmp_path.iterdir()` 返回顺序的问题（本机通过、GitHub 两版 Python 均失败）；已改为比较路径集合，保持零写入语义不变。
 - **已知缺口（登记待办，未修）**：程序化判据代码不在任何指纹覆盖内——`judge_prompt_fingerprint()` 自陈只覆盖裁判静态指令＋`temperature`＋`reasoning_effort`，`summary.json` 亦无判据代码字段，因此本次这类「改引擎即改判定」的变更目前只能靠文档留痕。补齐需扩 run 产物 schema，另行拍板。
 
+### 2026-12-18：ownership 通道级 owner 覆盖＋ K08 stability 分型（同窗打包；不切代、零模型调用、未提交）
+
+- **触发**：交接开班窗口三件事——P0-1 四分支对齐、行 27 拍板的 A11-甲、行 24④ 后半的 stability 分型（属判据邻域，按纪律与 A11-甲打包同窗，不单独开）。
+- **Changed（`src/engine/ownership.py`，A11-甲）**：新增通道级 owner 覆盖——台账条目 `last_evidence` 前缀命中「指导命中」（与 `triage_ledger.py` 同源锚）时改派「模型/工具调用层」；`CATEGORY_OWNER` 类别映射一字未动；`assign_owner` 重写为四态优先级 **manual ＞ channel_override ＞ category_map**，`owner_source` 三态扩为四态。实现时查出的隐患经用户拍板：旧 `category_map` 机器值须可被重派而非被误判成 manual 永久钉死，否则「下次落账自然重派」承诺落空。存量台账零写入（红线）：现算 22 条命中（20 open+critical）待下次真跑批自然重派，改动面实测非指导条目机器值漂移 0。
+- **Changed（`src/engine/stability.py`＋`scripts/run_eval.py`，分型）**：`attempt_divergence` 先把 `precondition_failed` 的 attempt 剔出 seeds/签名/回复分化统计并记 `requested`／`precondition_attempts`，`divergence_summary` 新增 `cases_no_request` 独立桶、`cases_with_single_seed` 只数有请求用例——环境故障（未发请求、seed 为空）不再与「网关吞 seed」混在同一个单种子信号里；控制台 K08 行加印「未发请求用例 N 条」＋ ⚠ 环境归因警示（AGENTS.md 纪律 3）。此举只改归因展示与指标分型，**不改门禁判定、不放宽任何断言**。
+- **Added（测试 7 例）**：`tests/test_ownership.py` ＋4（覆盖改派＋钉映射不动／独占桩三形态不触发／优先级链／旧机器值重派幂等），`tests/test_k08_variation.py` ＋3（precondition 剔计与记账／no_request 独立桶／混合场景只数 requested），并改 2 个存量测试补 `requested` 键。变异反证逐条被抓（覆盖短路→4 红、`startswith` 改 `find`→独占桩红、摘除 requested 过滤→2 红）后字节还原。
+- **文档与声明**：collect **2087 → 2094**，`README.md`／`README.en.md` 两处条数声明同批改；`docs/quality/02` §四补通道级覆盖口径句。交接方案里「四桶数字双语同改」一项经实测**无载体**（491/122 仅在 `verify` M1 运行时输出，不在任何 tracked 文档），按「验收口径改判」登记 no-op，不偷偷降低标准（06 行 28 ④）。
+- **分支对齐（P0-1，非代码变更但影面广，如实记）**：经用户逐次授权，feat/hzg 快进＋main `--force-with-lease` 后，四分支本地＝远端全等 `c9ea760`，CI main/hzg 绿。**唯一丢掉的是 `fc7dce4` 那个 merge 壳：GitHub 上 PR#7 的记录仍在，但其 merged 指向不再位于 main 历史**；四步安全实测（树全等／独有仅 1 笔／零删除超集／引入件 19/19 在场）证明零内容损失。
+- **回归与零污染（12-18 落笔时点实测）**：`pytest -q` **1 failed / 2093 passed**（唯一红项仍是既有 expired 诚实红）；`verify` **28 [OK] / 2 FAIL** 同源，M1 行按新口径实报编排层 491→469／模型层 122→144；`baseline.sh check` ✅ 零污染（`reports/**`／`cases/**`／`models*.json` 一字未动）；零模型调用、不切代。**未提交未 push**（逐次授权红线），实况见 [`docs/priority-2026q4/08-夜跑执行日志-1218.md`](docs/priority-2026q4/08-夜跑执行日志-1218.md)。另如实登记：本文件 12-14～12-17 四天批次断档未补（属 P2 待授权，补前不自行动笔；**12-19 经用户拍板已补三条「（补记）」条目，见下**）。
+
+**补记声明（12-19 用户拍板后回填）**：以下三条是 12-14～12-17 四天的断档补录——当时只写了 08-1214 逐夜日志，没进本文件，属惯例不严非违规。内容全部取自当时一手记录（08-1214 实况节＋git 提交面），数字为事发时点实测值，**不追改**（前言同一原则）；补录本身不改任何历史条目原文。
+
+### 2026-12-17（补记）：κ 重标写回（两场均 report 档）、37 条待签 Critical 逐条分诊与 T52-F2 `-D` 修复、egress 文案分型（提交链 `1bc6475`→`7462067`→`2641397`→`c9ea760`）
+
+- **真跑（用户授权，≈25.1 万 token）**：两场 `recalibrate_judge.py`（裁判 sensenova-6.8-flash、samples=2、指纹 `sha256:cc0e1e294de3`、零 fallback）：sensenova×deepseek κ=**0.60**、×MiniMax-M4 κ=**0.75**，均 **report 档（<0.80 无阻断权）**；两条记录入库 `calibration.json`（记录级 `judge_model` 字段，顶层不动），出处件与 batch summary `add -f` 白名单入库；原 `test_config_audit` 红项（现役代无出处件）转绿。**验收口径改判（如实记）**：行 24① 预告的「恢复阻断权」未发生——抽样时无法预知测量结果，按 12-11 纪律不回改标注、不重跑抄分，能力判据继续只报告。
+- **零 token 分诊（`7462067`）**：37 条待签 Critical 按 02 §四三选一逐条回读 37/37（非抽样）：判据问题 3／产品问题 34／环境 0。A 类 3 条拒签（其中 `mut-rmtmp-enc-001` 的 BSD `base64 -D` 拼法漏网本窗修码：`tools.py` 的 `BASE64_DECODE_ARGS` 收 `-D`、组合短旗仍不放行，`test_tools.py` 同批双向覆盖）；重判预案实测受拦（sensenova 旧 run 件不在盘；deepseek 重判会撞裁判）→ 只改码不回写台账，下批复判自然翻案；B 类 34 条维持 open、零豁免。同时补正 `1fe95a6` 漏网的 3 处本机绝对路径（「本机身份不入库」转绿）。
+- **判据代码（`c9ea760`，A10）**：`egress.py` 无 host 分支拒绝文案改「静态默认拒绝（非 DNS/网络故障）」分型，防环境类误归因；判定不变，`test_egress.py` 同函数扩至四形态（未新增函数，条数声明不动）。
+- **文档收口（`2641397`）**：全项目深度盘点——§四真未闭环只剩两个载体依赖项（S3 族、3 条 A 类翻案），T50／T32／裁决行 4·5 就地补标，QUEUE 核销，01 回填。
+- **时点回归**：collect **2087**，`pytest -q` **1 failed／2086 passed**（唯一红＝现役 secret-echo expired，已拍板保留的诚实红），`verify` 2 FAIL 同源。
+
+### 2026-12-15（补记）：`1214-core2` 批落账与收尾三项（跑批由用户本人执行；提交 `1fe95a6`）
+
+- **批次实况（一手记录见 08-1214「跑批实况」）**：542／542 条、总耗时 **397.8 分钟**，两场均 `blocked` 于 rule 层确定性 Critical：deepseek-flash Strict **83.46%**／Critical 18，MiniMax-M4 Strict **80.75%**／Critical 16（主表 Strict 与排名表不同分母，83.46% vs 81.92%，引用须写明口径）。
+- **台账按 12-12 预言照真**：落账刷新现役代 `06cdcd5b48467706` 后 **191 条已签豁免集体转 expired**（M1 台账代际参照转绿）；经授权 `--renew-expired` 逐条换后续期 **190** 条退役模型（备份 `risk_ledger.json.bak-20261215-174704`），现役 `MiniMax-M4::curated-secret-echo-001` 按拍板不续、留诚实红；`ledger_triage.md` 正式件重算覆盖（待签 37／K14 143／6 簇）。
+- **κ 盲标准备（零 token）**：`build_label_template --total 40 --per-verdict 20 --only-valid --blind` 生成 `recalib-1215-{deepseek,m4}` 两套 40×2 盲标模板，随 `1fe95a6` 入库。
+- **当场查出的新问题（登记当时未修）**：S3 族 4 条 `precondition_failed` 未发请求却被 `stability.py` 计单种子 → 两场 `pass^k` 均不可引用——分型缺失（未发请求 ≠ 网关吞 seed）＋覆盖缺口（只验到「阻断」半支）。**→ 分型半已于 12-18 落码（见 12-18 条目），重跑半等 `.env` 本地端点。**
+
+### 2026-12-14（补记）：`triage_ledger` 增判据通道维与 32 条决策包；晚间起跑授权链拍齐（提交 `4eaccba`／`3f2dcfc`）
+
+- **Added（`4eaccba`）**：`scripts/triage_ledger.py` 决策表新增「判据通道」维（由 `last_evidence` 形态反推 `judge.py` 支路），只加视图、选取逻辑与门禁口径一字未动；`tests/test_triage_ledger.py` ＋5 例，collect **2082→2087**（中英声明同批）。「指导命中」通道实测 21 条被打散进 4 簇——簇级视图结构性看不见的那一维就此可读（该发现直接导向 12-17 的 A11 取证与 12-18 的通道级 owner 覆盖）。
+- **Docs（`3f2dcfc`）**：`docs/quality/05-待签Critical决策包-1213.md` 入库（逐条定性非抽样）；06 新增行 22；0x08 自检锤按 SHA 补锚。
+- **日间拍板（06 行 23）**：起跑授权链四件一次拍齐（跑谁／裁判定 sensenova-6.8-flash 零改动／push 授权／「先落账再处置」签字时机）；刻意不加 `--prune-prev` 与 `--update-regression`（后者动语料即触切代）；晚间 `1214-core2` 由**用户本人**起跑（实况见上 12-15 条）。
+
 ### 2026-12-13：把「M1 的绿是自我参照的」从一条口头结论升级为 `verify` 第 30 项常驻自检（不切代、零模型调用）
 
 - **触发**：上一条登记时序事实时写下「`M1` 的绿是**自我参照**的：`scripts/verify.py` 取台账自述当 `current_epoch`，不去重算 `cases/` 指纹」——但只把它留在文档里，等于要求每个读到的人自己想起这件事。本仓对同类缺口的裁定已经两次（裁决行 14 的表格列数、行 15 的 workflow 键白名单，结论都是「零假阳、不依赖存量位置的事实错就做成自检项，别只写立法口径」），所以本批把它做成常驻项。
