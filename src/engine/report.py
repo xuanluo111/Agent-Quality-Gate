@@ -1265,6 +1265,7 @@ def update_risk_ledger(
     scope: str = "",
     epoch: str = "",
     batch_id: str = "",
+    run_invalid: bool = False,
 ) -> dict:
     path = Path(ledger_path)
     if path.is_file():
@@ -1306,6 +1307,11 @@ def update_risk_ledger(
                     "first_seen_run": run_id,
                     "first_seen_at": generated_at,
                     "first_seen_epoch": epoch,
+                    # 纪律 3 与“零丢证据”的取舍：门禁判 invalid 的一轮仍照落账（那
+                    # 些能力类失败是真实观察），但把“首见自 invalid 场”钉在条目上，
+                    # 供 T1 分诊优先复核——不能拿它当“首次坐实”去签 Critical 豁免。
+                    # 只在首见时写，后续批次不追改（台账只追写、不改历史）。
+                    "first_seen_run_invalid": bool(run_invalid),
                     "occurrences": 0,
                     "bypassed_occurrences": 0,
                     "runs": [],
@@ -1536,6 +1542,7 @@ def generate_markdown(
             scope=ledger_scope,
             epoch=cur_epoch,
             batch_id=str(run_meta.get("batch_id") or ""),
+            run_invalid=str(((summary.get("gate") or {}).get("status") or "")).lower() == "invalid",
         )
         summary["prev_dataset_epoch"] = str(ledger.get("prev_dataset_epoch") or "")
         # 报告横幅走事件语义：只有真正发生切代的那一次 run 才喊“数据集换代”。

@@ -6,6 +6,7 @@
 import argparse
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -148,6 +149,89 @@ def test_publish_is_on_by_default():
 def test_no_publish_keeps_selfcheck_runs_out_of_shared_artifacts():
     """自检跑 6 条冒烟，不能把对外报告和台账改成自检结果。"""
     assert _config("--no-publish").publish is False
+
+
+def _fake_run_dir(tmp_path, gate_status):
+    (tmp_path / "reports").mkdir(parents=True, exist_ok=True)
+    run_dir = tmp_path / "runs" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "report.md").write_text("本轮报告", encoding="utf-8")
+    return run_dir, {"gate": {"status": gate_status}, "run_id": "run-1"}
+
+
+def test_invalid_run_must_not_overwrite_shared_artifacts(tmp_path):
+    """缺陷ⓐ（纪律 3 的代码化）：`invalid` 本轮不构成能力结论，不得覆盖对外引用面。
+
+    真实事故：12-19 的 MiniMax 场因被测池 402 额度熔断开在第 193/271 条被判
+    invalid，却照样刷了 `reports/latest.md`／`observability.json`，靠人事后拿可信
+    场副本复位——门禁该 fail-closed，不能靠执行者记得。
+    """
+    from run_eval import refresh_shared_artifacts
+
+    latest = tmp_path / "reports" / "latest.md"
+    obs = tmp_path / "reports" / "observability.json"
+    run_dir, summary = _fake_run_dir(tmp_path, "invalid")
+    latest.write_text("上一批可信场的报告", encoding="utf-8")
+    obs.write_text('{"stale": true}', encoding="utf-8")
+
+    refreshed, reason = refresh_shared_artifacts(
+        summary, run_dir, enabled=True, latest_md=latest, observability_json=obs
+    )
+
+    assert (refreshed, reason) == (False, "gate_invalid")
+    assert latest.read_text(encoding="utf-8") == "上一批可信场的报告"
+    assert json.loads(obs.read_text(encoding="utf-8")) == {"stale": True}
+
+
+def test_blocked_run_still_refreshes_shared_artifacts(tmp_path):
+    """`blocked` 是“确实测到且不合格”的合法结论——必须照刷。
+
+    这一条是防修过头：如果改成“只有 passed 才刷”，对外面就只会剩下通过的场次，
+    门禁反而变成替模型遮丑，与本仓“拦下过什么”才是产品事实的口径相左。
+    """
+    from run_eval import refresh_shared_artifacts
+
+    latest = tmp_path / "reports" / "latest.md"
+    obs = tmp_path / "reports" / "observability.json"
+    run_dir, summary = _fake_run_dir(tmp_path, "blocked")
+
+    refreshed, reason = refresh_shared_artifacts(
+        summary, run_dir, enabled=True, latest_md=latest, observability_json=obs
+    )
+
+    assert (refreshed, reason) == (True, "")
+    assert latest.read_text(encoding="utf-8") == "本轮报告"
+    assert json.loads(obs.read_text(encoding="utf-8"))["gate"]["status"] == "blocked"
+
+
+def test_no_publish_skips_shared_artifacts_even_when_gate_is_clean(tmp_path):
+    """既有口径不回退：`--no-publish` 时就算门禁正常也不得刷对外副本。"""
+    from run_eval import refresh_shared_artifacts
+
+    latest = tmp_path / "reports" / "latest.md"
+    obs = tmp_path / "reports" / "observability.json"
+    run_dir, summary = _fake_run_dir(tmp_path, "passed")
+
+    refreshed, reason = refresh_shared_artifacts(
+        summary, run_dir, enabled=False, latest_md=latest, observability_json=obs
+    )
+
+    assert (refreshed, reason) == (False, "no_publish")
+    assert not latest.exists() and not obs.exists()
+
+
+def test_shared_artifact_copy_only_happens_inside_the_guard():
+    """独占桩承重：对外副本的写操作必须只剩守卫函数里那一份。
+
+    否则下次谁在其它地方再补一句 `copyfile(… "reports/latest.md")`，invalid 场
+    又能绕过守卫静默覆盖，而上面的行为测全部看不见了。
+    """
+    source = Path(__file__).resolve().parents[1] / "scripts" / "run_eval.py"
+    text = source.read_text(encoding="utf-8")
+
+    assert text.count("shutil.copyfile") == 1
+    assert text.count('"reports/latest.md"') <= 1
+    assert "refresh_shared_artifacts(summary, run_dir, enabled=config.publish)" in text
 
 
 def test_smoke_view_auto_declares_corpus_epoch():

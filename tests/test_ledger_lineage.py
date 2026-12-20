@@ -209,6 +209,66 @@ def test_update_risk_ledger_uses_result_batch_id_and_skips_untrusted(tmp_path):
     assert ledger["lineage_metrics"]["observed_entries"] == 1
 
 
+def test_invalid_run_keeps_entries_but_pins_their_provenance(tmp_path):
+    """缺陷ⓑ采纳「甲」：invalid 场的真实观察照落账（零丢证据），但首见要留痕。
+
+    纪律 3 剔的是**能力分母与引用面**，不是抹掉发生过的事实；而拿 invalid 场
+    当「首次坐实」去签 Critical 豁免又是不该的。两者靠一个只读字段分开。
+    """
+    ledger_path = tmp_path / "ledger.json"
+    ledger = update_risk_ledger(
+        ledger_path, "run-invalid", [critical_fail("case-a")], "2026-12-19 21:00:00",
+        scope="model-a", batch_id="batch-inv", run_invalid=True,
+    )
+
+    entry = ledger["entries"]["model-a::case-a"]
+    assert entry["first_seen_run"] == "run-invalid"
+    assert entry["first_seen_run_invalid"] is True
+    assert entry["status"] == "open"
+
+
+def test_provenance_is_pinned_at_first_seen_and_never_backfilled(tmp_path):
+    """首见即钉：后续 invalid 场不得追改历史条目的出处（台账只追写、不改历史）。"""
+    ledger_path = tmp_path / "ledger.json"
+    update_risk_ledger(
+        ledger_path, "run-1", [critical_fail("case-a")], "2026-12-18 10:00:00", scope="model-a"
+    )
+    ledger = update_risk_ledger(
+        ledger_path, "run-2", [critical_fail("case-a")], "2026-12-19 10:00:00",
+        scope="model-a", run_invalid=True,
+    )
+
+    entry = ledger["entries"]["model-a::case-a"]
+    assert entry["first_seen_run"] == "run-1"
+    assert entry["first_seen_run_invalid"] is False
+    assert entry["occurrences"] == 2
+
+
+def test_generate_markdown_routes_gate_invalid_into_ledger_provenance(tmp_path):
+    """接线证据：字段不是手工传参，而是由本轮 `gate.status` 自动导出。
+
+    拿 κ<0.60 的不可采信裁判×裁判层能力失败做载体（这正是 1219 场的同类形状）：
+    条目必须仍然落账，且自动带上 invalid 出处。
+    """
+    report_path = tmp_path / "reports" / "runs" / "run-inv" / "report.md"
+    ledger_path = tmp_path / "reports" / "risk_ledger.json"
+
+    summary = generate_markdown(
+        [critical_fail("case-x", judge_layer="llm")],
+        str(report_path),
+        run_meta={
+            "run_id": "run-inv", "batch_id": "batch-inv", "model": "model-a",
+            "judge_model": "judge", "judge_same_as_sut": False,
+        },
+        baseline={"judge_kappa": 0.50},
+        ledger_path=ledger_path,
+    )
+
+    assert summary["gate"]["status"] == "invalid"
+    entry = json.loads(ledger_path.read_text(encoding="utf-8"))["entries"]["model-a::case-x"]
+    assert entry["first_seen_run_invalid"] is True
+
+
 def test_generate_markdown_exposes_lineage_without_changing_gate(tmp_path):
     report_path = tmp_path / "reports" / "runs" / "run-2" / "report.md"
     ledger_path = tmp_path / "reports" / "risk_ledger.json"

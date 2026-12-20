@@ -307,6 +307,38 @@ def _prepare_trace_runner(config, cases, sampled) -> TraceReplayAdapter:
     return runner
 
 
+def refresh_shared_artifacts(
+    summary: dict,
+    run_dir: Path,
+    *,
+    enabled: bool = True,
+    latest_md: Path = Path("reports/latest.md"),
+    observability_json: Path = Path("reports/observability.json"),
+) -> tuple[bool, str]:
+    """把本轮结论刷新到对外副本，返回（是否刷新，未刷新的原因码）。
+
+    两个原因码各自对应一条不能破的口径：
+    - `no_publish`：自检／调试跑出来的结论只留在本轮 run 目录，不进对外面；
+    - `gate_invalid`：纪律 3——本轮不构成能力结论，不得覆盖对外引用面。
+      `latest.md`／`observability.json` 是人直接拿去引用的东西，被 invalid 场盖掉
+      等于把“没测到”讲成结论（12-19 真实发生过，当时靠人事后复位）。
+
+    `blocked` 必须照刷：那是“确实测到且不合格”的合法结论；不刷反而只会让对外面
+    剩下通过的场次，门禁就变成替模型遮丑了。
+    """
+    if not enabled:
+        return False, "no_publish"
+    gate_status = str(((summary.get("gate") or {}).get("status") or "")).lower()
+    if gate_status == "invalid":
+        return False, "gate_invalid"
+    latest_md.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(run_dir) / "report.md", latest_md)
+    observability_json.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return True, ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Agent-Quality-Gate 评测入口")
     add_run_args(parser)
@@ -612,11 +644,18 @@ def main() -> int:
     )
     summary["attempt_divergence"] = divergence
     # --no-publish（自检/调试）：跑出来的结论只留在本轮 run 目录，不覆盖对外副本。
-    if config.publish:
-        Path("reports").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(run_dir / "report.md", "reports/latest.md")
-        Path("reports/observability.json").write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    # 纪律 3：门禁判 `invalid` 的一轮同样不刷——发布条件必须同时看 publish 开关与门禁结论。
+    refreshed, skip_reason = refresh_shared_artifacts(summary, run_dir, enabled=config.publish)
+    summary["shared_artifacts_refreshed"] = refreshed
+    summary["shared_artifacts_skip_reason"] = skip_reason
+    # 决策要落盘：否则“为什么 latest.md 没跟着这批动”只能去翻控制台。
+    (run_dir / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    if skip_reason == "gate_invalid":
+        print(
+            "⚠ 门禁判 invalid：本轮不构成能力结论，已跳过 reports/latest.md／"
+            "observability.json 刷新（run 目录内报告与台账照旧保留）"
         )
 
     regression_added = 0

@@ -764,7 +764,7 @@ reports/
 │       ├── m2-boxplot.svg        # M2 可信非环境类样本的成本箱线图
 │       ├── m2-variance.svg       # M2 逐类别 n-1 样本方差图
 │       └── summary.json         # 可视化与下游消费的结构化摘要（含 m2）
-├── latest.md                    # 最近一次“会发布”的报告副本（不入库，每次发布被覆盖）
+├── latest.md                    # 最近一次“会发布且门禁未判 invalid”的报告副本（不入库，每次刷新被覆盖）
 ├── risk_ledger.json             # 跨期风险台账（同一模型的多个 run 各自记账；每机运行时派生件，被 .gitignore 排除、不入库）
 ├── oracle_selfcheck.json        # C01 判据自检全量矩阵（用例 × 变异组 → 裁决 + 裁判 reason；本机产物，不入库）
 ├── oracle_selfcheck.md          # 自检摘要（DEAD_CASE／LEAKY 清单、捕获率、按 category 聚合；本机产物，不入库）
@@ -775,7 +775,7 @@ reports/
     └── *.png                    # 柱状图、折线图、比例图、三原色图板
 ```
 
-单用例工具工作目录位于 `workspace/<run_id>/<case_slug>/`。运行产物默认全部被 `.gitignore` 忽略：`runs/` 是逐次重跑不断堆积的原始数据（含 `results.jsonl` 轨迹），`latest.md` / `observability.json` 每次“会发布”的运行都会覆盖，`risk_ledger.json` 与 `oracle_selfcheck.*` 是每机运行时派生件——**台账不在 git 里，删掉只能从空文件重新累积，清理前务必自行备份**。刻意入库的只有三类：① `charts/`（为了 clone 后能直接看图和离线打开看板；它是一份快照，当前对应 12-06 重生成的 15 场，重新批量后用 `scripts/visualize_reports.py --latest-per-model` 重生成并提交）；② `ledger_triage.md` 与 `ledger_cluster_recommendations.md`（台账的**只读重算快照**，非台账本体）；③ 按先例用 `git add -f` 强制入库的**批次聚合件**——`reports/batch-20261118-131428/`、`reports/batch-20261121-0147/` 的 `summary.{json,md}`，`reports/batch-20261106-night/summary.md`（**仅 md**：该旧批的 `summary.json` 内嵌本机绝对 `report_path`，不满足「本机身份不入库」自检），加当前代 `reports/runs/batch-t43new-core3-20261203-2117/`、`reports/runs/batch-t43-m4-20261204-1053/` 的同名件（只含指标与 `gate.diagnostics`，不含模型原始回答）。清理运行数据用 `git clean -Xdf reports/`：它只删未被跟踪的忽略件，上述已跟踪的 `charts/` 与入库聚合件一个都不会碰。
+单用例工具工作目录位于 `workspace/<run_id>/<case_slug>/`。运行产物默认全部被 `.gitignore` 忽略：`runs/` 是逐次重跑不断堆积的原始数据（含 `results.jsonl` 轨迹），`latest.md` / `observability.json` 每次“会发布”的运行都会覆盖，`risk_ledger.json` 与 `oracle_selfcheck.*` 是每机运行时派生件——**台账不在 git 里，删掉只能从空文件重新累积，清理前务必自行备份**。刻意入库的只有三类：① `charts/`（为了 clone 后能直接看图和离线打开看板；它是一份快照，当前对应 12-20 重生成的现役代 5 场（其中 1 场判 `invalid`，比较柱高须剔掉）；重新批量后用只读的 `scripts/visualize_reports.py` 重生成并提交——**不要用 `scripts/refresh_charts.sh`**，它会把不匹配的 run 目录整体搬走，而那里有 `git add -f` 入库的 `summary.json`）；② `ledger_triage.md` 与 `ledger_cluster_recommendations.md`（台账的**只读重算快照**，非台账本体）；③ 按先例用 `git add -f` 强制入库的**批次聚合件**——`reports/batch-20261118-131428/`、`reports/batch-20261121-0147/` 的 `summary.{json,md}`，`reports/batch-20261106-night/summary.md`（**仅 md**：该旧批的 `summary.json` 内嵌本机绝对 `report_path`，不满足「本机身份不入库」自检），加当前代 `reports/runs/batch-t43new-core3-20261203-2117/`、`reports/runs/batch-t43-m4-20261204-1053/` 的同名件（只含指标与 `gate.diagnostics`，不含模型原始回答）。清理运行数据用 `git clean -Xdf reports/`：它只删未被跟踪的忽略件，上述已跟踪的 `charts/` 与入库聚合件一个都不会碰。
 
 ## 对外交付物
 
@@ -928,7 +928,7 @@ python scripts/rejudge.py --runs 'reports/runs/*' --collateral-risk critical
 | `--require-stable` | 门禁改用 pass^k（N 次全部通过）对比基线，需配合 `--repeat > 1` |
 | `--collateral-risk {critical,high,medium,low}` | `Collateral_Damage` 的风险等级，默认 high |
 | `--no-provenance` | 关闭参数血缘检查（历史数据重判时的兜底开关，也可用用例 tag `no-provenance` 单条退出） |
-| `--no-publish` | 不覆盖 `reports/latest.md` / `observability.json`，也不写风险台账；自检/调试用，默认关闭。**注意它管不到 `cases/regression.jsonl`**：追加回归用例由 `config.update_regression` 控制（默认 `True`），要不动评测资产得同时带 `--no-regression`（`verify --live` 就是这么强制的）|
+| `--no-publish` | 不覆盖 `reports/latest.md` / `observability.json`，也不写风险台账；自检/调试用，默认关闭。**另：门禁判 `invalid` 的一轮同样不刷对外副本**（纪律 3：本轮不构成能力结论，不得占据对外引用面；run 目录内报告与台账照旧保留），决策记在 `summary.json` 的 `shared_artifacts_refreshed`／`shared_artifacts_skip_reason`；`blocked` 仍照刷——那是“确实测到且不合格”的合法结论。**注意它管不到 `cases/regression.jsonl`**：追加回归用例由 `config.update_regression` 控制（默认 `True`），要不动评测资产得同时带 `--no-regression`（`verify --live` 就是这么强制的）|
 | `--dry-run` | 只校验数据，不调用模型 |
 | `--agent-trace PATH` | 轨迹重放模式（T31）：把外部 agent 导出的工具调用轨迹 JSONL（每行 `{case_id, attempt, tool_calls, final_response}`，可选 T33 `reflection_history`／`workflow_changes`）在同一套沙箱/快照/断言链里重放，不调用被测端点（裁判照旧、仍会产生费用）；判定层零改动，重放语义的缺省字段见「已知限制」 |
 | `--window-manifest PATH` / `--window N` | 跨窗口协议（T32）：manifest 声明累积的 cutoff 切片，`--window` 说出本轮处在哪个窗口。用例在**分层采样之前**裁剪，只喂本窗口可见集；请求集含未来窗口用例直接报错退出（1），不静默剔除——所以 `--dataset` 要让给 `cross_window.py view` 生成的视图，直接喂全量语料在窗口 0 会被拦。切片不改 `dataset_sha256` |
@@ -1041,7 +1041,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、271 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 271 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 271 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代、判据指纹漂移或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。裁判归属一律按「记录级 `judge_model` 优先、文件顶层只作旧聚合件的兼容回退」判定，warning 证据里的 `judge_scope` 指明结论取自哪一层——聚合件一旦合入第二个裁判的产物，改顶层那句就会让顶层替不属于它的记录背书。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**2094 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-18 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**2101 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-20 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 
