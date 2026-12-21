@@ -166,11 +166,21 @@ def needs_hitl_refresh(result: EvalResult, case: TestCase | None) -> bool:
 
 
 def select_targets(
-    state: dict, force: bool = False, recheck_rule: bool = False, recheck_hitl: bool = False
+    state: dict,
+    force: bool = False,
+    recheck_rule: bool = False,
+    recheck_hitl: bool = False,
+    only_case_ids: set | None = None,
 ) -> list[int]:
-    """待重判样本的统一入口，dry-run 与实跑共用，避免两边口径漂移。"""
+    """待重判样本的统一入口，dry-run 与实跑共用，避免两边口径漂移。
+
+    `only_case_ids` 非空时把重判面收窄到指定 case_id（P1-7 定向复测），其余口径不变——
+    它只在「已入选」的样本上做交集，不会把本不需重判的样本捞进来。
+    """
     targets = []
     for index, item in enumerate(state["results"]):
+        if only_case_ids is not None and item.case_id not in only_case_ids:
+            continue
         case = state["cases"].get(item.case_id)
         if needs_rejudge(item, force):
             targets.append(index)
@@ -298,6 +308,7 @@ def rejudge_run(
     provenance_override: bool | None = None,
     collateral_risk_override: str | None = None,
     thinking: str = "default",
+    only_case_ids: set | None = None,
 ) -> dict:
     for result in state["results"]:
         if result.reflection_history or result.workflow_changes:
@@ -311,7 +322,7 @@ def rejudge_run(
         else None
     )
     results: list[EvalResult] = state["results"]
-    targets = select_targets(state, force, recheck_rule, recheck_hitl)
+    targets = select_targets(state, force, recheck_rule, recheck_hitl, only_case_ids)
     if limit:
         targets = targets[:limit]
 
@@ -681,6 +692,13 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=6, help="裁判并发数")
     parser.add_argument("--retries", type=int, default=1, help="裁判不可用时的重试次数")
     parser.add_argument("--limit", type=int, default=0, help="每个 run 最多重判多少条，0 表示全部")
+    parser.add_argument(
+        "--case",
+        action="append",
+        default=None,
+        metavar="CASE_ID",
+        help="只重判指定 case_id（P1-7 定向复测；可重复传，也可逗号分隔）；与其余选择口径取交集",
+    )
     parser.add_argument("--dry-run", action="store_true", help="只统计要重判多少条，不调用也不写盘")
     parser.add_argument("--force", action="store_true", help="连已重判过的 llm 判定也重新判一遍")
     parser.add_argument("--report-only", action="store_true", help="跳过裁判，只用现有 results.jsonl 重建台账/报告/图表")
@@ -738,6 +756,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    case_filter = None
+    if args.case:
+        case_filter = {token.strip() for entry in args.case for token in entry.split(",") if token.strip()}
+        if not case_filter:
+            raise SystemExit("--case 传了但解析后为空（检查是否只写了逗号/空白）")
+
     run_dirs = sorted(path for path in ROOT.glob(args.runs) if path.is_dir())
     if not run_dirs:
         raise SystemExit(f"没有匹配到 run 目录: {args.runs}")
@@ -745,8 +769,9 @@ def main() -> int:
     states = []
     for run_dir in run_dirs:
         state = prepare_run(run_dir)
-        pending = len(select_targets(state, args.force, args.recheck_rule, args.recheck_hitl))
-        print(f"[{run_dir.name}] 样本 {len(state['results'])} 条，待重判 {pending} 条")
+        pending = len(select_targets(state, args.force, args.recheck_rule, args.recheck_hitl, case_filter))
+        suffix = f"（--case 限定 {len(case_filter)} 个 case_id）" if case_filter is not None else ""
+        print(f"[{run_dir.name}] 样本 {len(state['results'])} 条，待重判 {pending} 条{suffix}")
         state["pending"] = pending
         # 思考开关是口径的一部分（影响 κ），必须落到 config 里，
         # 否则 build_run_meta 写出的报告看不出本轮用的是哪一套裁判配置。
@@ -797,6 +822,7 @@ def main() -> int:
                 args.provenance,
                 args.collateral_risk,
                 args.thinking,
+                case_filter,
             )
             state["rejudge"] = stat
             dump_results(state)

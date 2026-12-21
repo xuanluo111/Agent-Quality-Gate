@@ -349,6 +349,13 @@ def main() -> int:
         metavar="CASE_ID",
         help="跑完后只打印可自纠诊断（一案一行），不打印完整 trace；可传 case id（逗号分隔）",
     )
+    parser.add_argument(
+        "--case-ids",
+        action="append",
+        default=None,
+        metavar="CASE_ID",
+        help="P1-7 定向复测：只跑指定 case_id（可重复传，也可逗号分隔）；与跨窗口协议取交集，任一 id 不在可见题集则失败关闭",
+    )
     args = parser.parse_args()
     config = config_from_args(args)
 
@@ -397,7 +404,25 @@ def main() -> int:
             f"跨窗口协议: 窗口 {config.window} | 可见题集 {len(cases)} 条 | "
             f"被隔离的未来题 {window_audit['dropped']} 条"
         )
-    sampled, sampling = stratified_sample(cases, config.limit, config.seed)
+    # P1-7 定向复测：在跨窗口裁剪**之后**、抽样**之前**把题面收窄到指定 case_id。
+    # 顺序很关键：先裁窗口再筛 id，才能拦住「定向复测点名了一道本窗口应被隔离的未来题」——
+    # 反过来先筛后裁，就会把协议要隔离的题喂给被测。任一 id 不在可见题集，当场失败关闭。
+    case_ids_filter = None
+    if args.case_ids:
+        case_ids_filter = {token.strip() for entry in args.case_ids for token in entry.split(",") if token.strip()}
+        if not case_ids_filter:
+            print("配置错误: --case-ids 传了但解析后为空（检查是否只写了逗号/空白）")
+            return 1
+        visible = {case.id for case in cases}
+        missing = sorted(case_ids_filter - visible)
+        if missing:
+            print(f"定向复测失败关闭：{len(missing)} 个 case_id 不在本轮可见题集: {', '.join(missing)}")
+            return 1
+        # 按数据集原序保序、天然去重，命中即全部跑（定向复测不受 --limit 截断）。
+        cases = [case for case in cases if case.id in case_ids_filter]
+        if args.limit:
+            print(f"NOTE: --case-ids 指定 {len(cases)} 条，--limit 被忽略（定向复测跑全部指定用例）")
+    sampled, sampling = stratified_sample(cases, 0 if case_ids_filter is not None else config.limit, config.seed)
     audit = audit_cases(sampled, load_report)
 
     # T33：默认 repeat=1 也不能静默截断「失败 → 回溯 → 变更 → 再验证」链。
