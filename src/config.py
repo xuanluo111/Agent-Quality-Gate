@@ -10,6 +10,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
+from src.engine.criterion_fp import criterion_code_fingerprint
 from src.engine.dataset import declared_generation_for_view
 from src.engine.harness import harness_fingerprint
 from src.engine.lineage import is_valid_epoch, normalize_epoch
@@ -252,6 +253,7 @@ class RunConfig:
             "abort_on_critical": self.abort_on_critical,
             "git_sha": git_sha(),
             "harness_fingerprint": harness_fingerprint(self),
+            "criterion_code_fingerprint": criterion_code_fingerprint(),
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
