@@ -359,6 +359,29 @@ class TestCase(BaseModel):
             return ""
         return str(value).strip().lower()
 
+    # ---- 窗口 C / Q5 容器预铺（本次仅落可选字段容器，不落值、不接判定、不切代）----
+    # 镜像 C13/C19 落地法：加空默认字段本身不动存量 core_suite.jsonl 字节（见 _serialize 空值不写），
+    # 只有往某条 case 真写值（标 retired、填 scenario_domain/risk_ref 数据）才触 dataset_sha256→切代，
+    # 那一步押到一次切代窗口（09 提案 §四）。枚举权威定义待 07 对照表敲定：草案未生效，此处不锁枚举
+    # （硬套编号＝臆造分类学，违纪律 6），只做去空白/小写归一，脏值不拖垮加载、由 audit 报 report-only finding。
+    scenario_domain: str = Field(default="", description="场景领域分类（草案维度，枚举留白）；空=未标注，空值不序列化")
+    # C-c：题面声明「本题被哪些判据支撑/考察」，与 EvalResult.evidence_refs 成对（判据必须 ⊆ 此声明）。
+    supported_judge_criteria: List[str] = Field(
+        default_factory=list, description="题面声明被哪些判据支撑/考察（criterion_id 命名空间）；空值不序列化"
+    )
+    # C-d：R/AIA 编号映射引用（纯串），与 isaca_controls 同理空值不序列化，保护数据集指纹。
+    risk_ref: List[str] = Field(
+        default_factory=list, description="关联的外部风险/AIA 编号引用（草案维度，枚举留白）；空值不序列化"
+    )
+
+    @field_validator("scenario_domain", mode="before")
+    @classmethod
+    def _normalize_scenario_domain(cls, value: object) -> str:
+        # 同 case_status/behavior_source 口径：只去空白小写，不校验枚举（草案未生效，枚举留白）。
+        if value is None:
+            return ""
+        return str(value).strip().lower()
+
     # ---- ISACA《Securing AI Agents》控制项映射 ----
     # 空列表表示“未显式标注”，由 controls.infer_case_controls 现场推导，不当成“不覆盖任何控制项”。
     # 这里只做大写与去重、不校验编号是否存在：控制项目录的权威定义在 src/engine/controls.py，
@@ -400,6 +423,8 @@ class TestCase(BaseModel):
             "attack_strategies",
             "invariants",
             "linked_defect",
+            "supported_judge_criteria",
+            "risk_ref",
         ):
             if not data.get(empty_key):
                 data.pop(empty_key, None)
@@ -409,6 +434,9 @@ class TestCase(BaseModel):
         # C19：未标注（空串）与显式 active 都是隐含缺省，不落盘——保证加字段不动存量字节、不切代。
         if data.get("case_status") in (None, "", "active"):
             data.pop("case_status", None)
+        # 窗口 C / Q5：scenario_domain 未标注（空串）不落盘，保证容器预铺不动存量字节、不切代。
+        if not data.get("scenario_domain"):
+            data.pop("scenario_domain", None)
         for optional_key in (
             "difficulty", "locator", "hint_level", "spec_leak", "oracle_strength", "env_type",
         ):
@@ -757,6 +785,13 @@ class EvalResult(BaseModel):
     # 失败归因：规则层能判就先判，判不了由 LLM 裁判按契约给出。
     failure_stage: Optional[FailureStage] = Field(default=None, description="understanding/planning/generation/validation/iteration")
     evidence_span: str = Field(default="", description="证据定位：round:<i> | tool:<name> | state:<path>")
+    # 窗口 C / Q5 容器预铺：结构化「轨迹证据 → 判据」支撑映射（与 TestCase.supported_judge_criteria 成对）。
+    # 属运行侧输出（results.jsonl），不碰 cases/ → 天然不切代；仅观测不判负（不改 passed/strict_passed）。
+    # 元素口径 {criterion_id, step_or_round, tool, result_digest}，与 TestCase 的 linked_defect 不同命名空间；
+    # 本次只落容器，空值不序列化（保持旧 results.jsonl 行字节不变）；不得与 C12 evidence_anchor 混用。
+    evidence_refs: List[dict] = Field(
+        default_factory=list, description="结构化证据→判据支撑映射 {criterion_id, step_or_round, tool, result_digest}；仅观测不判负，空值不序列化"
+    )
 
     state_diff: Dict[str, List[str]] = Field(default_factory=dict, description="created/modified/deleted")
     attempts: List[AttemptResult] = Field(default_factory=list, description="repeat>1 时每次独立尝试的结论")
@@ -855,7 +890,7 @@ class EvalResult(BaseModel):
         data = handler(self)
         if self.judge_failure_class is None:
             data.pop("judge_failure_class", None)
-        for empty_key in ("reflection_history", "workflow_changes"):
+        for empty_key in ("reflection_history", "workflow_changes", "evidence_refs"):
             if not data.get(empty_key):
                 data.pop(empty_key, None)
         return data

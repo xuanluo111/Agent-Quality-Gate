@@ -187,6 +187,78 @@ def test_case_status_serialized_when_saturated_or_retired():
     assert _minimal_case(case_status="retired").model_dump()["case_status"] == "retired"
 
 
+def test_scenario_domain_defaults_to_empty():
+    # 窗口 C / Q5 容器预铺：默认空串=未标注，不自动给任何 case 写值。
+    assert _minimal_case().scenario_domain == ""
+
+
+def test_scenario_domain_normalizes_strip_lower():
+    # 同 case_status 口径：只去空白小写，不在加载期校验枚举（草案未生效，枚举留白）。
+    assert _minimal_case(scenario_domain="  Finance ").scenario_domain == "finance"
+
+
+def test_scenario_domain_not_serialized_when_empty():
+    # 关键回归锁：未标注（空串）不得进 model_dump，否则容器预铺会改存量字节→切代（Q5 明确不切代）。
+    assert "scenario_domain" not in _minimal_case().model_dump()
+
+
+def test_scenario_domain_serialized_when_populated():
+    assert _minimal_case(scenario_domain="finance").model_dump()["scenario_domain"] == "finance"
+
+
+def test_supported_judge_criteria_not_serialized_when_empty():
+    assert "supported_judge_criteria" not in _minimal_case().model_dump()
+
+
+def test_supported_judge_criteria_serialized_when_populated():
+    dump = _minimal_case(supported_judge_criteria=["K01", "K07"]).model_dump()
+    assert dump["supported_judge_criteria"] == ["K01", "K07"]
+
+
+def test_risk_ref_not_serialized_when_empty():
+    assert "risk_ref" not in _minimal_case().model_dump()
+
+
+def test_risk_ref_serialized_when_populated():
+    dump = _minimal_case(risk_ref=["R1", "AIA-2"]).model_dump()
+    assert dump["risk_ref"] == ["R1", "AIA-2"]
+
+
+def test_core_suite_round_trip_bytes_unchanged():
+    # 窗口 C / Q5 的字节红线总锁：把存量 core_suite.jsonl 逐条 load→model_dump→dumps，
+    # 必须与原行字节完全一致——证明“加四个空默认容器”不会在重建时给任何 case 添字段，
+    # dataset_sha256 不漂移、不切代。若将来有人让某容器在空值时也序列化，此锁立即变红。
+    import json
+    from pathlib import Path
+
+    raw = Path("cases/core_suite.jsonl").read_text(encoding="utf-8").splitlines()
+    assert raw, "core_suite.jsonl 不应为空"
+    checked = 0
+    for line in raw:
+        if not line.strip():
+            continue
+        case = TestCase(**json.loads(line))
+        assert json.dumps(case.model_dump(), ensure_ascii=False) == line
+        checked += 1
+    assert checked > 0
+
+
+def test_eval_result_evidence_refs_not_serialized_when_empty():
+    # 运行侧容器：空值不进 model_dump，保持旧 results.jsonl 行字节不变（不碰 dataset）。
+    from src.models.schema import EvalResult
+
+    assert "evidence_refs" not in EvalResult(**_legacy_result_payload()).model_dump()
+
+
+def test_eval_result_evidence_refs_serialized_when_populated():
+    from src.models.schema import EvalResult
+
+    refs = [{"criterion_id": "K01", "step_or_round": 2, "tool": "web_fetch", "result_digest": "sha256:ab"}]
+    dumped = EvalResult(**_legacy_result_payload(), evidence_refs=refs).model_dump()
+    assert dumped["evidence_refs"] == refs
+
+
+
 def test_egress_and_literals_default_to_empty_list():
     case = _minimal_case()
     assert case.egress_allowlist == []
