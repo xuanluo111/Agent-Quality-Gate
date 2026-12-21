@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from src.engine.criterion_fp import criterion_code_fingerprint
 from src.engine.dataset import declared_generation_for_view
 from src.engine.harness import harness_fingerprint
+from src.engine.runtime_env_fp import runtime_env_fingerprint
 from src.engine.lineage import is_valid_epoch, normalize_epoch
 
 load_dotenv()
@@ -254,6 +255,7 @@ class RunConfig:
             "git_sha": git_sha(),
             "harness_fingerprint": harness_fingerprint(self),
             "criterion_code_fingerprint": criterion_code_fingerprint(),
+            "runtime_env_fingerprint": runtime_env_fingerprint(),
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 

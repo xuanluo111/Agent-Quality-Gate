@@ -645,6 +645,7 @@ def summarize(
         "git_sha": run_meta.get("git_sha", ""),
         "harness_fingerprint": run_meta.get("harness_fingerprint"),
         "criterion_code_fingerprint": run_meta.get("criterion_code_fingerprint"),
+        "runtime_env_fingerprint": run_meta.get("runtime_env_fingerprint"),
         "started_at": run_meta.get("started_at", ""),
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "total_cases": total,
@@ -896,6 +897,32 @@ def _render_criterion_fingerprint(summary: dict) -> str:
         "> **判据代码指纹（P0-2，判定链源码）**：完整结构见 `summary.json`；以下为各模块 SHA256 全值。\n\n"
         "| 判定环节 | 指纹 |\n|---|---|\n" + "\n".join(rows) +
         f"\n\n> 跨模块 combined：{combined_label}（仅供整体漂移比对，不参与 pass/fail 判定）\n"
+    )
+
+
+def _render_runtime_env_fingerprint(summary: dict) -> str:
+    """P1-5：把本轮实际运行环境（解释器/平台/关键依赖）固定到报告；旧 run 无此字段标未记录。"""
+    fingerprint = summary.get("runtime_env_fingerprint")
+    if not isinstance(fingerprint, dict):
+        return (
+            "> **运行环境指纹（P1-5）**：未记录（历史产物或未提供运行环境指纹，"
+            "不可据此判定跨机可复现性）\n"
+        )
+    if not fingerprint.get("complete"):
+        return "> **运行环境指纹（P1-5）**：记录不完整（关键依赖版本未全解析），本轮环境不可声称可复现\n"
+    python = fingerprint.get("python") or {}
+    env_platform = fingerprint.get("platform") or {}
+    deps = fingerprint.get("dependencies") or {}
+    dep_str = " · ".join(f"{name}=={deps.get(name)}" for name in sorted(deps))
+    digest = fingerprint.get("digest")
+    return (
+        "> **运行环境指纹（P1-5，实际解析版本）**：Python `{}` ({})｜平台 `{}`｜{}\n"
+        "> 依赖：{}\n".format(
+            python.get("version", "-"), python.get("implementation", "-"),
+            " ".join(f"{env_platform.get(k, '-')}" for k in ("system", "release", "machine")),
+            f"digest `{digest}`" if isinstance(digest, str) else "digest 缺失",
+            dep_str or "-",
+        )
     )
 
 
@@ -1691,6 +1718,7 @@ def generate_markdown(
     generation_block = _render_generation_block(summary)
     harness_fingerprint_block = _render_harness_fingerprint(summary)
     criterion_fingerprint_block = _render_criterion_fingerprint(summary)
+    runtime_env_fingerprint_block = _render_runtime_env_fingerprint(summary)
     # 旧 run 的 model_version 可能是环境变量泄漏值；没有独立版本时不再重复显示一次模型名。
     model_label = f"`{summary['model']}`"
     if summary["model_version"] and summary["model_version"] != summary["model"]:
@@ -1721,7 +1749,7 @@ def generate_markdown(
 > **裁判模型**：`{summary['judge_model']}` | **判据授权**：{kappa_label}{same_source_label}
 > **运行模式**：`{mode}` | **采样 seed**：`{summary['seed']}`
 > **数据集**：`{summary['dataset']}` | **SHA256**：`{summary['dataset_hash'][:16] or '-'}` | **代际**：`{summary['dataset_epoch'] or '-'}`
-{generation_block}{harness_fingerprint_block}{criterion_fingerprint_block}> **Git**：`{summary['git_sha'] or '-'}`
+{generation_block}{harness_fingerprint_block}{criterion_fingerprint_block}{runtime_env_fingerprint_block}> **Git**：`{summary['git_sha'] or '-'}`
 
 ---
 
