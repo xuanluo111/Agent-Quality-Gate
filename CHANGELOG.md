@@ -17,6 +17,15 @@
 - **Fixed（PR #2 集中 review，未发布）**：C06 CLI 此前只把 `current_epoch` 传给 `audit_matrix_payload()`，漏传 `current_fingerprint`，导致底层已实现的 `KAPPA_STALE_FINGERPRINT` 在 CLI 路径上永远不可达。现由 `scripts/audit_config.py` 用 `judge_prompt_fingerprint()` 计算并与 `run_eval` 构造 `LayeredJudge` 的默认配置同源的当前指纹，显式传入审计器；新增 CLI 回归测试（同指纹不告警、异指纹告警且证据两侧齐全、零写入）。当前 `run_batch`／`RunConfig` 尚不暴露逐模型 `judge_reasoning_effort`，故矩阵路径的有效值就是默认空串；将来若支持逐模型配置，须改为合并后逐条目计算，不能沿用全局默认值。CI 随后暴露出两条 CLI 零写入断言依赖 `tmp_path.iterdir()` 返回顺序的问题（本机通过、GitHub 两版 Python 均失败）；已改为比较路径集合，保持零写入语义不变。
 - **已知缺口（登记待办，未修）**：程序化判据代码不在任何指纹覆盖内——`judge_prompt_fingerprint()` 自陈只覆盖裁判静态指令＋`temperature`＋`reasoning_effort`，`summary.json` 亦无判据代码字段，因此本次这类「改引擎即改判定」的变更目前只能靠文档留痕。补齐需扩 run 产物 schema，另行拍板。
 
+### 2026-12-21（晨）：上一窗三项待拍板按建议闭账（不回填、押后视图列、sensenova 只留痕）——纯文档，不切代、零模型调用、零手写台账
+
+- **触发**：上一条（12-20 晚）的 §八 尚押三项，用户回「按你建议去做」，即按本助手给出的建议落地：不回填、押到下一批、只留痕。实况见 [`docs/priority-2026q4/08-夜跑执行日志-1221.md`](docs/priority-2026q4/08-夜跑执行日志-1221.md)。
+- **不回填的理由不是「代价小」，而是回填本身越线**：手工补 5 条等于用一次性手写落账去污染一个本该由 `update_risk_ledger` 派生的字段，此后无法区分自动派生与补标（与台账只追写的语义相逆）。取证（现读 `reports/risk_ledger.json`）：顶层 `dataset_epoch=06cdcd5b48467706`，**全部**条目共 846 条（跨代累积，其中首见于现役代 `06cdcd5b…` 的 89 条），**带 `first_seen_run_invalid` 的 0 条**（落码晚于现存全部批次，符合预期）；`first_seen_run == 1219-core2-MiniMax-M4`（现役代唯一 `invalid` 场）恰 5 条 = 3 条已 `resolved` ＋ 2 条仍 `open`（`MiniMax-M4::mut-correction-budget-001` critical／occ 2、`s3-medical-002` high／occ 2）。
+- **代价靠“读法”兜住而不是靠数据**：critical 那条的出处不可从数据判定，而 02 §四已立「不得拿 invalid 场当首次坐实去签豁免」——故 [`docs/quality/02-台账消费与SDD迭代纪律.md`](docs/quality/02-台账消费与SDD迭代纪律.md) §四 新增一条「**字段缺失读作出处未知、不读作出处干净**」：待签 `critical` 若其 `first_seen_run` 本身是 `invalid` 场，**先复判再签字**，不得因为“没标”就当已被承认。
+- **两项押后与它们的真实代价（不写成零代价）**：① `triage_ledger.py` 不加视图列、不重算 tracked 正式件 `reports/ledger_triage.md`，推到与下次落账后的重算同批做——该视图是**簇级聚合**，现盘不逐条点名上述两条 MiniMax 条目，所以押后不漏新条目，但「优先复核带 `true` 的条目」仍是**人执行的动作**、不是视图能力；② sensenova 只当裁判已生效（`models.json` 被测池仅 `deepseek-flash`／`MiniMax-M4`，`.env` 的 `AQG_JUDGE_MODEL` 指 sensenova），但这是**配置约定而非代码保证**，K09 同源红线只在配置被改错时才亮。
+- **诚实边界（本窗自提）**：ⓐ 的 `refresh_shared_artifacts` 与 ⓑ 的 `first_seen_run_invalid` 都只在**真跑批落账**时产生效应，离线 `verify` 不触发它们；单测已用桩钉住行为，但**端到端接线仍待下一批真跑首次兑现**——不得拿“单测全绿”当作线上已经生效的证据。
+- **影响面与回归（12-21 落笔当场重跑，均为时点实测值）**：共动**五件**＝`docs/` 四件（新建 08-1221、02 §四补一条口径、`docs/README.md` 的 08 日志份数 13→14、06 §六新增行 31）＋本文件；`python -m pytest -q` **1 failed / 2100 passed**（唯一红仍是既有 `MiniMax-M4::curated-secret-echo-001(expired)` 诚实红，未为变绿改任何判据或用例）、`scripts/verify.py` **28 [OK] / 2 FAIL** 同源、声明条数自检 **2101 == collect 2101** 中英一致（本窗未新增用例）、表格列数自检入库前 **90 个 md × 347 张表 0 违例**（本窗 5 件 md 独立立算 25 张 / 0 违例；本日志自带 2 张表，入库后应为 91 × 349——**算术推论，提交后重跑校正，不当作已测**）、`.qoder/skills/aqg-nightshift/scripts/baseline.sh check` **✅ 零污染**、`core_suite` 指纹未漂＝**不切代**。
+
 ### 2026-12-20（晚）：发布链与台账溯源落码（ⓐ 收紧 ＋ ⓑ 采「甲」字段化）＋ ⓒ 误报就地纠正 ＋ sensenova 转裁判后的阀门改判（不切代、零模型调用、零手写台账）
 
 - **触发**：上一条登记的ⓐ／ⓑ 两处口径缺陷（06 行 29）经用户 12-20 三项拍板后落码——① 同意改码、② 同意把ⓑ 从（乙）改判为（甲）、③ sensenova-6.8-flash 近几个月只作裁判。全程零模型调用，实况见 [`docs/priority-2026q4/08-夜跑执行日志-1220.md`](docs/priority-2026q4/08-夜跑执行日志-1220.md)。
