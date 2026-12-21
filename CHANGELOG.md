@@ -17,6 +17,16 @@
 - **Fixed（PR #2 集中 review，未发布）**：C06 CLI 此前只把 `current_epoch` 传给 `audit_matrix_payload()`，漏传 `current_fingerprint`，导致底层已实现的 `KAPPA_STALE_FINGERPRINT` 在 CLI 路径上永远不可达。现由 `scripts/audit_config.py` 用 `judge_prompt_fingerprint()` 计算并与 `run_eval` 构造 `LayeredJudge` 的默认配置同源的当前指纹，显式传入审计器；新增 CLI 回归测试（同指纹不告警、异指纹告警且证据两侧齐全、零写入）。当前 `run_batch`／`RunConfig` 尚不暴露逐模型 `judge_reasoning_effort`，故矩阵路径的有效值就是默认空串；将来若支持逐模型配置，须改为合并后逐条目计算，不能沿用全局默认值。CI 随后暴露出两条 CLI 零写入断言依赖 `tmp_path.iterdir()` 返回顺序的问题（本机通过、GitHub 两版 Python 均失败）；已改为比较路径集合，保持零写入语义不变。
 - **已知缺口（登记待办，未修）**：程序化判据代码不在任何指纹覆盖内——`judge_prompt_fingerprint()` 自陈只覆盖裁判静态指令＋`temperature`＋`reasoning_effort`，`summary.json` 亦无判据代码字段，因此本次这类「改引擎即改判定」的变更目前只能靠文档留痕。补齐需扩 run 产物 schema，另行拍板。
 
+### 2026-12-21（续）：外部「会议脑图」待做清单可信度核验并入 ＋ 窗口 A 纯文档批（不切代、零模型调用、零手写台账、零改码零改用例）
+
+- **触发**：用户给出一份由外部会话（2026-12-21）生成的待做收敛清单 `AQG待做-会议脑图x最新代码-2026-12-21.md`，要求「先 check 可信度，可信则排期」。**不凭其自述采信**——逐条在 HEAD `43508fc` 现读回查。
+- **核验命中（可信度高）**：代际 `06cdcd5b48467706`／core 271／台账全部条目 846（跨代累积）均对上；待签 Critical 38／K14 162 与权威分诊件 [`reports/ledger_triage.md`](reports/ledger_triage.md)（含「当前代有效豁免」过滤）逐字一致——本助手朴素手算 36／226 因未套该过滤而偏低，**是清单对、我漏口径**；`judge_prompt_fingerprint` 只覆盖 prompt＋温度＋reasoning_effort、判据代码不在任何指纹覆盖内（对上本文件「已知缺口」条）；`pass_at_k` 已落码（`stability.py`）、`rejudge.py` 只有 `--runs` 无 `--case`、`evidence_span` 只在 `EvalResult`——逐条命中。
+- **唯一瑕疵（笔误级）**：清单 §2 对账表把 C12 `evidence_anchor` 写成四字段，代码真值是**五字段** `{file,lines,commit,symbol,digest}`（`evidence_anchor.py`）；其 §7 自纠记录里写对。不影响排期结论。
+- **去重（避免重复立项）**：P0-5（κ 授权）＝既有 T38／T51（已收官、待授权人标）；P1-1（`case_status` 三态）＝既有 C19（三态已拍板、容器已落码、判定链未消费）；P0-1（密封终审集）在 T09／T28／T30 已诚实声明「未设」、从未排执行——提为 P0 是**升级而非重复**。真·新增项（判据代码指纹／撤回／`criterion_tier`／复测／registry／失败回流）grep 命中 0。
+- **并入排期**：经用户拍板「正式并入 06 §六」＋「起手窗口 A（纯文档零代码批）」，在 [`docs/priority-2026q4/06-统一待做与排期-2619.md`](docs/priority-2026q4/06-统一待做与排期-2619.md) §六 末登记**行 32**（核验结论＋去重映射＋四窗计划 A/B/C/D＋诚实边界）。**自曝一处就地修**：行 32 首版把示例表头的 ASCII 竖线原样写进单元，把 4 列表撑成 9 列（`verify` 会判红），改用全角竖线＋文字描述后重验 §六 全 4 列。
+- **窗口 A 产出（六份治理口径文档，零代码）**：新建 [`docs/quality/06-判据分层与就绪度.md`](docs/quality/06-判据分层与就绪度.md)（P0-6 三层 `base/extended/domain` ＋ P0-3 证据术语正名：`evidence_anchor` vs `evidence_span` vs 拟新增 `evidence_refs`）、[`07-外部标准对照.md`](docs/quality/07-外部标准对照.md)、[`08-判据生命周期登记.md`](docs/quality/08-判据生命周期登记.md)、[`09-失败回流与判据修订SOP.md`](docs/quality/09-失败回流与判据修订SOP.md)、[`10-豁免边界与权限矩阵.md`](docs/quality/10-豁免边界与权限矩阵.md)、[`11-面试口径卡.md`](docs/quality/11-面试口径卡.md)；`docs/README.md` 索引加 6 行。均 decision-complete、引真实代码落点、外部草案一律标「草案、不构成合规认证」、对照表每格标「已有／部分／缺口」而不写「已覆盖」（纪律 6）。
+- **影响面与回归（12-21 落笔当场重跑，均为时点实测值）**：共动**十件 md**＝4 改（本 CHANGELOG＋`docs/README.md` 索引＋06 §六 行 32＋本日志 §九）＋ 6 新（`docs/quality/06`–`11`）；`python -m pytest -q` **1 failed / 2100 passed**（唯一红仍是既有 `MiniMax-M4::curated-secret-echo-001(expired)` 诚实红，未为变绿改任何判据或用例）、`scripts/verify.py` **28 [OK] / 2 FAIL** 同源、声明条数自检 **2101 == collect 2101** 中英一致（本窗零改用例）、表格列数自检入库前 **91 个 md × 349 张表 0 违例**（新建 6 份尚未入库、不在 `git ls-files` 扫描面，故另用同一纯函数只算本窗 8 件独立立算＝**32 张 / 0 违例**）、`.qoder/skills/aqg-nightshift/scripts/baseline.sh check` **✅ 零污染**、`core_suite` 指纹未漂＝**不切代**。
+
 ### 2026-12-21（晨）：上一窗三项待拍板按建议闭账（不回填、押后视图列、sensenova 只留痕）——纯文档，不切代、零模型调用、零手写台账
 
 - **触发**：上一条（12-20 晚）的 §八 尚押三项，用户回「按你建议去做」，即按本助手给出的建议落地：不回填、押到下一批、只留痕。实况见 [`docs/priority-2026q4/08-夜跑执行日志-1221.md`](docs/priority-2026q4/08-夜跑执行日志-1221.md)。
