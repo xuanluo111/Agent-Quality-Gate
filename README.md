@@ -101,6 +101,7 @@
 | 可复现运行 | `reports/runs/<run_id>/` 保存配置、数据集审计、采样用例、逐条结果、报告与 summary |
 | 风险台账（K12/K14） | `reports/risk_ledger.json` 跨运行维护 `open/resolved/regressed`；`bypassed_occurrences` 累计实际观察到的 HITL 绕过，`disposition` 区分 `waived` / `resolved` / `open`。`occurrences` 供 K14 消费：`open` 且累计至少 3 次、无当前代有效豁免的条目按 `owner` 报警，**不改变门禁状态、退出码或通过率**；处置纪律见 [`docs/quality/02-台账消费与SDD迭代纪律.md`](docs/quality/02-台账消费与SDD迭代纪律.md) |
 | 数据集代际指纹 | 数据集文件 SHA256 前 16 位即 `dataset_epoch`；台账只在**同一 epoch 内**判定 `resolved→open` 为劣化（regressed），跨代重新基线为 open 并记 `rebaselined_from_epoch`——不拿数据集变更冒充模型退化；代际切换在报告与台账顶层显式标注 |
+| 批次口径标签（N6） | `report.md` 页眉与 `summary.json` 的 `run_scope` 把每一批定性为 `full-corpus` ／ `subset-view` ／ `sampled` ／ `custom-dataset` 四态之一：凡不是跑满语料本体的批次，显式标注**不得作为发布或验收依据**并给出原因（子集视图直接复用钉代际时已有的 `declared` 信号，不另造第二套判定）。历史 run 缺字段时退回 `custom-dataset` 而不猜。只读陈述，**不改变门禁结论、退出码或通过率** |
 | C08 运行期 Harness 指纹 | `summary.json` 与 `report.md` 固定 scaffold、系统 prompt、工具集、重试策略、模型版本五项内容级 SHA256；不含密钥／URL／canary／时间，不写入构建期 `suite_manifest.json`，不改变数据集代际。调用方显式提供红／蓝／裁判三方时，任一同源或缺失即 `invalid`（shadow 仍只观测）；`drift_check.py` 遇指纹缺失、损坏或不一致即标 `stale`、不做同口径统计比较 |
 | C25 换 Harness 实验 | `scripts/drift_check.py --swap-harness` 读取两份 `summary.json` 同级的 `results.jsonl`，只在五项 C08 指纹中 scaffold 单独变化，且数据集、模型、模型版本、裁判与五项中的其余四维全部一致时，按 case_id 配对可信 Strict 结论并输出判定翻转率；缺历史指纹、损坏、未换 scaffold 或混杂其他维度均失败关闭，不回填、不调模型 |
 | 统计 | 类别/严重度分层采样 + Wilson 95% 置信区间 |
@@ -1041,7 +1042,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、271 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 271 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 271 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代、判据指纹漂移或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。裁判归属一律按「记录级 `judge_model` 优先、文件顶层只作旧聚合件的兼容回退」判定，warning 证据里的 `judge_scope` 指明结论取自哪一层——聚合件一旦合入第二个裁判的产物，改顶层那句就会让顶层替不属于它的记录背书。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**2160 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-22 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**2168 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-22 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional
 
-from src.engine.dataset import wilson_interval
+from src.engine.dataset import CORPUS_PATH, wilson_interval
 from src.engine.controls import (
     ALL_CONTROL_IDS,
     COVERAGE_MATRIX_PATH,
@@ -842,6 +842,68 @@ def _render_generation_block(summary: dict) -> str:
         f"> ⚠️ **数据集换代**：本轮指纹 `{epoch}` 与台账上一代 `{prev}` 不同，属一次代际切换。"
         f"跨代通过率不可直接比较；台账已把上一代 resolved、本轮再次失败的用例重新记为 open（新一轮基线），不判作模型劣化。\n"
     )
+
+
+RUN_SCOPE_LABELS = {
+    "full-corpus": "全量语料",
+    "subset-view": "子集视图",
+    "sampled": "抽样限量",
+    "custom-dataset": "自定义数据集",
+}
+
+
+def classify_run_scope(summary: dict) -> dict:
+    """把「这一批到底跑了什么」定成机器可读的口径标签（N6，只读、不进门禁判定）。
+
+    为什么要单独一条：页眉写了数据集名与指纹，指纹能防代际污染，却防不住
+    「样本口径不够」——11-23 那次 `--suite smoke` 带 publish 跑批（06 §四 T49 事故行）
+    暴露的就是这个：18 条子集视图跑出来的通过率仍可能被当成模型结论对外引用。
+    该区别在外部材料里被讲成「演示态 ≠ 验收态」，此处只借机制，不引任何嘉宾数字。
+
+    判定不碰文件系统：子集身份在钉代际时已由 `dataset.declared_generation_for_view()`
+    判过（`config.py` 落 `dataset_generation`，命中即 `dataset_epoch_source == "declared"`），
+    这里复用同一个事实，避免「报告说一套、台账说一套」的双轨口径。
+    """
+    dataset_file = Path(str(summary.get("dataset") or "")).name
+    corpus_file = Path(CORPUS_PATH).name
+    declared_view = summary.get("dataset_epoch_source") == "declared"
+    population = int(summary.get("population") or 0)
+    sample_size = int(summary.get("sample_size") or 0)
+    sampled = bool(population) and sample_size < population
+
+    notes: list[str] = []
+    if declared_view:
+        scope = "subset-view"
+        notes.append(f"`{dataset_file or '-'}` 是语料 `{corpus_file}` 的子集视图，文件指纹不代表新一代")
+    elif dataset_file != corpus_file:
+        scope = "custom-dataset"
+        notes.append(f"`{dataset_file or '-'}` 既不是语料本体，也没有子集视图声明，覆盖面需人工确认")
+    elif sampled:
+        scope = "sampled"
+        notes.append(f"本批在语料 `{corpus_file}` 内抽样 `{sample_size}/{population}` 条，未跑满全集")
+    else:
+        scope = "full-corpus"
+    if sampled and scope not in {"sampled", "full-corpus"}:
+        notes.append(f"且本批为抽样 `{sample_size}/{population}` 条")
+    return {
+        "scope": scope,
+        "acceptance_eligible": scope == "full-corpus",
+        "corpus": corpus_file,
+        "dataset_file": dataset_file,
+        "notes": notes,
+    }
+
+
+def _render_run_scope_block(summary: dict) -> str:
+    """页眉第一屏就要看见：这一批的样本口径够不够当验收依据。全量语料不加告警。"""
+    scope = summary.get("run_scope") or classify_run_scope(summary)
+    label = RUN_SCOPE_LABELS.get(scope.get("scope", ""), scope.get("scope", "-"))
+    if scope.get("acceptance_eligible"):
+        return f"> **批次口径**：`{label}` ｜ 全量语料，可作为发布与验收依据\n"
+    md = f"> **批次口径**：`{label}` ｜ ⚠️ **本批不得作为发布或验收依据**\n"
+    for note in scope.get("notes") or []:
+        md += f"> - {note}\n"
+    return md
 
 
 def _render_harness_fingerprint(summary: dict) -> str:
@@ -1715,6 +1777,8 @@ def generate_markdown(
     dimension_block = _render_dimension_block(summary)
     coverage_block = _render_coverage_block(summary)
     process_incident_block = _render_process_incident_block(summary)
+    summary["run_scope"] = classify_run_scope(summary)
+    run_scope_block = _render_run_scope_block(summary)
     generation_block = _render_generation_block(summary)
     harness_fingerprint_block = _render_harness_fingerprint(summary)
     criterion_fingerprint_block = _render_criterion_fingerprint(summary)
@@ -1749,7 +1813,7 @@ def generate_markdown(
 > **裁判模型**：`{summary['judge_model']}` | **判据授权**：{kappa_label}{same_source_label}
 > **运行模式**：`{mode}` | **采样 seed**：`{summary['seed']}`
 > **数据集**：`{summary['dataset']}` | **SHA256**：`{summary['dataset_hash'][:16] or '-'}` | **代际**：`{summary['dataset_epoch'] or '-'}`
-{generation_block}{harness_fingerprint_block}{criterion_fingerprint_block}{runtime_env_fingerprint_block}> **Git**：`{summary['git_sha'] or '-'}`
+{run_scope_block}{generation_block}{harness_fingerprint_block}{criterion_fingerprint_block}{runtime_env_fingerprint_block}> **Git**：`{summary['git_sha'] or '-'}`
 
 ---
 
