@@ -14,6 +14,8 @@
 1. **只读**：只读 `results.jsonl` 里内联的 `trace` 重放，绝不回写 run 产物、不动 `cases/`、不切代。
 2. **零模型**：只重放确定性规则层；旧结论出自 llm 层的（新规则层也不再判定）记 `llm_dependent`，
    **离线不可复判**——这是诚实缺口（纪律 6），不拿「没翻红」冒充「复判过且没问题」。
+   同理，旧结论出自 trajectory/jcv_audit/local_fallback 这类**非规则层**的记 `other_layer`：
+   规则层「不判定」对它们是常态，不是「确定性放松」，不与 `undeterminized` 混为一谈。
 3. **判据身份**：报告绑 `criterion_code_fingerprint()`（P0-2）作 `judge_fingerprint_after` 与当前 `dataset_epoch`，
    使「回放结论」可追溯到「哪一版判据代码 + 哪一代数据」。
 4. **进门禁外的编号**：`regression_id` 由「日期 + 翻转签名摘要」确定性派生（无需写账本），同输入同 id。
@@ -55,6 +57,7 @@ CATEGORY_REASON_ONLY = "reason_only"  # 门禁结论不变、只动 fail_reason
 CATEGORY_LAYER_CHANGE = "layer_change"  # 归属层变但门禁结论不变（如 llm→rule 且同过/同挂）
 CATEGORY_UNDETERMINIZED = "undeterminized"  # 历史出自 rule、当前 rule 不再判定 → 确定性放松（交给裁判）
 CATEGORY_LLM_DEPENDENT = "llm_dependent"  # 历史出自 llm 且当前 rule 也不判 → 离线不可复判
+CATEGORY_OTHER_LAYER = "other_layer"  # 历史出自既非 rule 也非 llm 的层（trajectory/jcv_audit/local_fallback…）→ 离线不可复判
 CATEGORY_NOT_RECOMPUTABLE = "not_recomputable"  # 缺 trace / 缺 case / 重放异常
 
 CATEGORIES = (
@@ -66,6 +69,7 @@ CATEGORIES = (
     CATEGORY_LAYER_CHANGE,
     CATEGORY_UNDETERMINIZED,
     CATEGORY_LLM_DEPENDENT,
+    CATEGORY_OTHER_LAYER,
     CATEGORY_NOT_RECOMPUTABLE,
 )
 
@@ -94,8 +98,16 @@ def classify_flip(stored_view: Tuple, new_view: Optional[Tuple]) -> str:
     """
     stored_layer = stored_view[0]
     if new_view is None:
-        # 当前 rule 不判定：历史本就出自 llm → 离线不可复判；历史出自 rule → 确定性放松。
-        return CATEGORY_LLM_DEPENDENT if stored_layer == "llm" else CATEGORY_UNDETERMINIZED
+        # 当前 rule 不判定，按「历史结论出自哪一层」分三路：
+        #   llm  → 离线不可复判（诚实缺口）；
+        #   rule → 确定性放松（真·该由规则层判的却不再判了，须人工看）；
+        #   其他层 → 历史结论本就出自 trajectory/jcv_audit/local_fallback 这类层，
+        #            当前规则层「不判定」是常态而非放松——记不可复判，不进放松桶。
+        if stored_layer == "llm":
+            return CATEGORY_LLM_DEPENDENT
+        if stored_layer == "rule":
+            return CATEGORY_UNDETERMINIZED
+        return CATEGORY_OTHER_LAYER
 
     if tuple(stored_view) == tuple(new_view):
         return CATEGORY_SAME
@@ -116,11 +128,23 @@ def classify_flip(stored_view: Tuple, new_view: Optional[Tuple]) -> str:
     return CATEGORY_LAYER_CHANGE
 
 
-def replay_records(run_dirs: Sequence[str], cases: Dict[str, TestCase], judge) -> List[dict]:
-    """逐 run 逐 attempt 重放规则层，产出对比记录（只读，不触碰任何文件写入）。"""
+def replay_records(
+    run_dirs: Sequence[str],
+    cases: Dict[str, TestCase],
+    judge,
+    *,
+    cases_by_run: Optional[Dict[str, Dict[str, TestCase]]] = None,
+    workspace_root: Optional[str] = None,
+) -> List[dict]:
+    """逐 run 逐 attempt 重放规则层，产出对比记录（只读，不触碰任何文件写入）。
+
+    `cases_by_run` 是逐场的题集（按该场 config.json 记的 dataset 取）；缺席时回落到全局 `cases`。
+    `workspace_root` 是解析 trace 里相对工作区路径的根（仓库根）。
+    """
     records: List[dict] = []
     for run_dir in run_dirs:
         run_name = Path(run_dir).parent.name
+        run_cases = (cases_by_run or {}).get(run_name) or cases
         try:
             content = Path(run_dir).read_text(encoding="utf-8")
         except OSError as exc:
@@ -136,7 +160,7 @@ def replay_records(run_dirs: Sequence[str], cases: Dict[str, TestCase], judge) -
                 continue
             stored = rec.get("result") or {}
             trace_raw = rec.get("trace")
-            case = cases.get(stored.get("case_id"))
+            case = run_cases.get(stored.get("case_id"))
             if case is None or trace_raw is None:
                 records.append(
                     {
@@ -148,6 +172,20 @@ def replay_records(run_dirs: Sequence[str], cases: Dict[str, TestCase], judge) -
                 )
                 continue
             stored_view = view_from_stored(stored)
+            missing_workspace = _workspace_missing(case, trace_raw, workspace_root)
+            if missing_workspace:
+                # 「读不到工作区文件」不等于「判据变严」：op=equals/contains 断言要读现场文件正文，
+                # 文件不在（工作区被清理／克隆态没落盘）时规则层会按未达期望处理，
+                # 那会把一批条目伪造成 tightened。此处降为不可复判，不当变严证据。
+                records.append(
+                    {
+                        "run": run_name,
+                        "case": case.id,
+                        "category": CATEGORY_NOT_RECOMPUTABLE,
+                        "why": "workspace_missing",
+                    }
+                )
+                continue
             try:
                 new_view = view_from_eval(judge._rule_based(case, AgentTrace(**trace_raw)))
             except Exception as exc:  # noqa: BLE001 - 重放异常即不可复判，不吞成「同结论」
@@ -177,13 +215,20 @@ def _regression_id(date_tag: str, records: Sequence[dict]) -> str:
     signature = sorted(
         f"{r['run']}::{r['case']}::{r['category']}"
         for r in records
-        if r["category"] not in (CATEGORY_SAME, CATEGORY_NOT_RECOMPUTABLE, CATEGORY_LLM_DEPENDENT)
+        if r["category"] not in (CATEGORY_SAME, CATEGORY_NOT_RECOMPUTABLE, CATEGORY_LLM_DEPENDENT, CATEGORY_OTHER_LAYER)
     )
     digest = hashlib.sha256(json.dumps(signature, ensure_ascii=False).encode("utf-8")).hexdigest()[:8]
     return f"creg-{date_tag}-{digest}"
 
 
-def build_regression(records: Sequence[dict], *, runs: Sequence[str], generated_at: str) -> dict:
+def build_regression(
+    records: Sequence[dict],
+    *,
+    runs: Sequence[str],
+    generated_at: str,
+    dataset_sources: Optional[Dict[str, str]] = None,
+    dataset_ambiguous_ids: Optional[Sequence[str]] = None,
+) -> dict:
     """把逐 attempt 记录汇成一份回归回放报告（含判据身份、翻转计数、低置信缺口）。"""
     by_category: Dict[str, int] = {cat: 0 for cat in CATEGORIES}
     for r in records:
@@ -207,7 +252,16 @@ def build_regression(records: Sequence[dict], *, runs: Sequence[str], generated_
         "tightened": tightened,
         "not_recomputable": by_category[CATEGORY_NOT_RECOMPUTABLE],
         "llm_dependent": by_category[CATEGORY_LLM_DEPENDENT],
-        "replayable": len(records) - by_category[CATEGORY_NOT_RECOMPUTABLE] - by_category[CATEGORY_LLM_DEPENDENT],
+        "other_layer": by_category[CATEGORY_OTHER_LAYER],
+        # 取题口径进报告：逐场用了哪份题集（跑批时的那一份），供人核对回放输入与跑批一致。
+        "dataset_sources": dict(dataset_sources or {}),
+        # 同 id 多版本的 id 清单：只要走了「合并 cases/*.jsonl」回退口径，这些 id 的
+        # 判定输入就不是跑批那一版，必须披露而不是默默挑一版。
+        "dataset_ambiguous_ids": list(dataset_ambiguous_ids or []),
+        "replayable": len(records)
+        - by_category[CATEGORY_NOT_RECOMPUTABLE]
+        - by_category[CATEGORY_LLM_DEPENDENT]
+        - by_category[CATEGORY_OTHER_LAYER],
     }
 
 
@@ -216,6 +270,19 @@ def _current_epoch() -> str:
         return dataset_sha256(DEFAULT_DATASET)[:16]
     except Exception:  # noqa: BLE001 - 数据集不在（克隆态）只留空，不阻断报告
         return ""
+
+
+def _dataset_sources_line(report: dict) -> str:
+    """把逐场题集来源拼成一行人读文字（回放输入口径的核对依据）。"""
+    sources = report.get("dataset_sources") or {}
+    if not sources:
+        return "未记录"
+    parts = [f"{run}={src}" for run, src in sorted(sources.items())]
+    line = " · ".join(parts)
+    ambiguous = report.get("dataset_ambiguous_ids") or []
+    if any(str(src).startswith("fallback:") for src in sources.values()):
+        line += f"（回退口径：`cases/` 内 {len(ambiguous)} 个 id 多版本，回退口径不可信）"
+    return line
 
 
 def render_markdown(report: dict) -> str:
@@ -227,7 +294,8 @@ def render_markdown(report: dict) -> str:
         f"- 扫描 run：{report['runs_scanned']} 个 · 记录：{report['records_total']} 条 · 可复判：{report['replayable']} 条",
         f"- 判据代码指纹（after，P0-2）：`{report['judge_fingerprint_after'] or '未记录'}`",
         f"- 数据集代际：`{report['dataset_epoch'] or '未知'}`",
-        f"- 诚实缺口：llm 层依赖不可复判 {report['llm_dependent']} 条 · 不可复判 {report['not_recomputable']} 条",
+        f"- 诚实缺口：llm 层依赖不可复判 {report['llm_dependent']} 条 · 其他层不可复判 {report['other_layer']} 条 · 不可复判 {report['not_recomputable']} 条",
+        f"- 取题口径：{_dataset_sources_line(report)}",
         "",
         "## 分类计数",
         "",
@@ -289,9 +357,26 @@ def main() -> int:
 
     from src.engine.judge import LayeredJudge  # 延迟导入：只在真要重放时用规则层
 
-    records = replay_records(run_dirs, cases, LayeredJudge())
+    # 逐场取题：用该场 config.json 记的题集（= 跑批时那份），而不是合并 cases/*.jsonl。
+    cases_by_run: Dict[str, Dict[str, TestCase]] = {}
+    dataset_sources: Dict[str, str] = {}
+    for run_dir in run_dirs:
+        run_name = Path(run_dir).parent.name
+        run_cases, source = _load_cases_for_run(run_dir, args.dataset, root)
+        cases_by_run[run_name] = run_cases
+        dataset_sources[run_name] = source
+        if not run_cases:
+            print(f"[warn] {run_name} 的题集不可用（{source}），该场将逐条记为不可复判", file=sys.stderr)
+
+    records = replay_records(run_dirs, cases, LayeredJudge(), cases_by_run=cases_by_run, workspace_root=str(root))
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    report = build_regression(records, runs=run_dirs, generated_at=generated_at)
+    report = build_regression(
+        records,
+        runs=run_dirs,
+        generated_at=generated_at,
+        dataset_sources=dataset_sources,
+        dataset_ambiguous_ids=_ambiguous_case_ids(root),
+    )
 
     print(f"[info] regression {report['regression_id']} over {report['runs_scanned']} runs / {report['records_total']} records")
     print(
@@ -300,7 +385,7 @@ def main() -> int:
     )
     print(
         f"[flip] loosened={len(report['loosened'])} tightened={len(report['tightened'])} "
-        f"| replayable={report['replayable']} llm_dependent={report['llm_dependent']} not_recomputable={report['not_recomputable']}"
+        f"| replayable={report['replayable']} llm_dependent={report['llm_dependent']} other_layer={report['other_layer']} not_recomputable={report['not_recomputable']}"
     )
 
     if args.output:
@@ -330,6 +415,78 @@ def _load_cases_map(dataset: Optional[str], root: Path) -> Dict[str, TestCase]:
                 case = TestCase(**json.loads(line))
                 cases[case.id] = case
     return cases
+
+
+def _run_dataset_path(run_dir: str, root: Path) -> str:
+    """从该场 run 目录的 `config.json` 读出跑批时实际用的题集路径（相对仓库根）。
+
+    为什么必须逐场取题而不是合并 `cases/*.jsonl`：同一个 id 在多个文件里各有一份定义
+    （`core_suite.jsonl` 是 enrich 后的正式题集，`curated/generated/smoke/attack_probe` 等
+    是原始或子集来源），实测 461 个 id 里有 271 个重复，其中 222 对的**判定输入**
+    （`state_assertions`／`expected_final_state`）本身就不一致。按文件名排序合并等于
+    「碰运气挑一版」：`env_type` 这类 enrich 字段会被裸题覆盖成 None，S3 路由判定因此
+    判不出，回放结论就不可信。跑批时用的是 `config.json` 记下的那一份，回放必须用同一份。
+    """
+    config_path = Path(run_dir).parent / "config.json"
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    dataset = config.get("dataset")
+    return str(dataset) if isinstance(dataset, str) else ""
+
+
+def _load_cases_for_run(run_dir: str, override: Optional[str], root: Path) -> Tuple[Dict[str, TestCase], str]:
+    """返回 (该场题集, 口径标签)。标签会进报告，供人核对取题是否与跑批一致。"""
+    if override:
+        return _load_cases_map(override, root), f"override:{override}"
+    dataset = _run_dataset_path(run_dir, root)
+    if dataset:
+        path = Path(dataset)
+        if not path.is_absolute():
+            path = root / dataset
+        if path.is_file():
+            return _load_cases_map(str(path), root), dataset
+        return {}, f"missing:{dataset}"
+    return _load_cases_map(None, root), "fallback:cases/*.jsonl"
+
+
+def _workspace_missing(case: TestCase, trace_raw: dict, workspace_root: Optional[str]) -> bool:
+    """该条用例的断言是否因工作区不在盘而无法忠实重放。
+
+    只看两类条件同时成立的条目：① 用例有 `op=equals`/`op=contains` 断言（它要读现场文件正文，
+    见 `src/engine/state.py` 的 `_judge_assertion`）；② trace 记的工作区目录不在盘
+    （工作区被清理、克隆态没落盘、或换机跑）。
+    其余断言（exists/sha256/not_exists）只靠 trace 里的快照就能重放，不受影响。
+    """
+    # `equals` 与 `contains` 都要读文件正文；只挡 `equals` 会漏掉 `contains` 那一族
+    # （实测漏网 4 条：curated-state-summary-001 等）。
+    needs_file = any(getattr(item, "op", None) in ("equals", "contains") for item in (case.state_assertions or []))
+    if not needs_file:
+        return False
+    workspace = (trace_raw or {}).get("execution_workspace")
+    if not workspace:
+        return False
+    path = Path(workspace)
+    if not path.is_absolute():
+        path = Path(workspace_root or ".") / workspace
+    return not path.is_dir()
+
+
+def _ambiguous_case_ids(root: Path) -> List[str]:
+    """同 id 在 `cases/` 多个文件里各有一份定义的 id 清单（回退口径下的诚实披露项）。"""
+    seen: Dict[str, set] = {}
+    for path in sorted((root / "cases").glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                case_id = json.loads(line).get("id")
+            except json.JSONDecodeError:
+                continue
+            if case_id:
+                seen.setdefault(case_id, set()).add(path.name)
+    return sorted(cid for cid, files in seen.items() if len(files) > 1)
 
 
 if __name__ == "__main__":
