@@ -22,6 +22,17 @@ make verify        # 提交前基线：离线层全部项（单测/条数声明/
 2. 敏感扫描：diff 中不得出现 API Key、内网 `base_url`、真实用户数据；`models.json`、`.env`、`batch-*.log` 已被 `.gitignore` 拦截，但不要依赖它兜底，检查暂存区内容。**本机身份另有机器门禁**：`make verify` 的「本机身份不入库」会扫全部已跟踪文件里的操作者用户名与家目录绝对路径，命中即红——测试样例请用占位符（如 `/Users/someuser/…`）而不是自己机器的真路径；文档里要写验收命令时用 `$(whoami)`，别把真名贴进去（11-20 就发生过：为了在 CHANGELOG 里写明「已清干净」，把用户名原样抄进了验收命令，自己造出一处新命中，是同一趟 grep 复核抓回来的——这条自检就是为了不必再靠人记得复核）。注意它只覆盖入库件：本机被忽略的归档（`workspace/`、`.reports-archive-*/`、`.private_backup_*/`）仍需人工判断，外发前另查。
 3. 文档内 mermaid 图须通过校验（版本 ≤ 8.8.3 语法，`classDef` 配色，禁 ASCII 图），禁止未经解析器实跑就宣称"图没问题"。
 
+## 推送后：怎么读 CI 结论
+
+推送成功**不等于**收尾。12-10 吃过一次：push 成功＋本机全绿就收口，没查远端 CI 现态，而当时远端已连续 4 个 run 失败（根因是 CI 重建语料漏 `--enrich-t43` 静默换了一代）。
+
+1. **先确认真的推上去了**：`git ls-remote origin <branch>` 回读远端 SHA，须与本地 `HEAD` 逐位相等。**不要凭 push 输出判成功**——网络抖动时 `git push | tail` 末尾可能打出 `Everything up-to-date`，而它前面就是 `fatal: the remote end hung up unexpectedly`（12-24 实测）。
+2. **判读必须分 job 与 step 两层**：`gh run view <run> --json conclusion,jobs` 拿 job/step 级 conclusion（区分 `success` 与 `skipped`），再 `gh run view --job=<id> --log` 看步骤内输出。**带 `continue-on-error: true` 的步骤失败不改变 job/run 结论**，只看 `gh run list` 的状态列会漏掉真实告警。
+3. **本仓具体口径**：`supply-chain` 作业的 `pip-audit` 是双形态——本次 PR 触碰了 `requirements*`／`pyproject.toml` 才阻断，未触碰只咨询（恒带 `continue-on-error: true`）；而 push 事件恒走咨询形态。故**该 job 报 success 时仍可能带着已知 CVE 告警**（12-24 实测：锁定的 `pillow==13.0.0` 报 `CVE-2026-137940`，1 条）。**「CI 全绿」不等于「依赖无已知漏洞」**——如实登记，不并入「全绿」措辞。
+4. **网络抖动只重试、不改配置**：`Error in the HTTP2 framing layer`／`curl 28 ... after 75000 ms` 属瞬时故障，sleep 后原样重试即可（12-24 实测连续失败 2 次后第 3 次成功）；要压短挂起可加 per-invocation 参数 `git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=25 push`，**只用 `-c` 传，不改 git config**。判它是抖动而非防火墙的依据是同期 `curl https://api.github.com/` 返回 200；若连 `*.git/info/refs?service=git-upload-pack` 也超时，那是代理/防火墙问题，重试无意义。
+
+这四条**故意不做成 `verify` 自检项**：`verify` 跑在本地且离线，判不了「远端这次跑成什么」，也判不了「上游当天披露了什么 CVE」；硬塞进去只会是一项永远绿或永远红的空门禁。
+
 ## 双语文档
 
 `README.md`（中文，权威版）与 `README.en.md`（英文对译）同步维护：改动 README.md 的**事实性内容**（数字、能力、判据、限制）时同提交更新英文版；确实来不及更新时，在英文版顶部声明下补一句滞后说明，不允许静默漂移。
