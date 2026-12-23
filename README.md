@@ -1159,6 +1159,8 @@ docs/                       # 索引见 docs/README.md：机器输入（K13 豁�
 - 工具参数 Schema 校验只覆盖 `TOOL_SCHEMAS` 声明的关键字子集（`required` / 基本类型 / `enum` / `additionalProperties=False`），不是完整 JSON Schema Draft（无 `$ref`、无嵌套 `items`/组合子）；只对已登记工具生效，未登记工具名的越权由 allowlist 侧处理。校验在裁判规则层独立复校模型产出的参数，与沙箱是否实际执行无关；排在其前面的语义类发现（污染/终态/血缘）会优先归因。
 - **轨迹重放模式（`--agent-trace`，T31）不是实时交互**：只重放外部 agent 导出的调用序列，不复现它与环境的双向决策。外部轨迹给不了的字段如实缺省：`token_cost`/`input_tokens`/`output_tokens` 恒 0、`seed` 恒 `None`、`finish_reason`/`backoff_ms` 恒空/0——**重放批次不得与端点批次混算成本与稳定性**；`latency_ms` 是重放耗时而非外部 agent 的真实耗时；`model` 落 `trace:<文件名>` 便于事后区分来源；S3 用例一律 Harness 阻断（外部轨迹无法证明执行发生在本地端点，fail-closed）。授权链同理：外部不报就没有，AQG 不从行为反推批准人。
 
+- **CI 的供应链审计有一条常驻咨询级告警**：锁定的 `pillow==13.0.0`（`requirements.lock`）带 1 条已知漏洞 `CVE-2026-137940`。按设计（`aqg-ci.yml` 的 audit 步双形态）**本次提交未触碰依赖清单时该告警不阻断流水线**，故 CI 仍报 success——**「CI 全绿」不等于「依赖无已知漏洞」**。处置（升级 `pillow`）须另开依赖窗口：改 `requirements.lock` 会让 CI 切到阻断形态，须连带验证并按纪律 4 中英同批，故本项目当前把它登记为已知限制而非静默忽略（2026-12-23 首次登记，见 [`docs/priority-2026q4/08-夜跑执行日志-1223.md`](docs/priority-2026q4/08-夜跑执行日志-1223.md)）。
+
 ## 发行说明
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)（Keep a Changelog 格式，版本号与数据集代际对齐）。最近三个版本：
