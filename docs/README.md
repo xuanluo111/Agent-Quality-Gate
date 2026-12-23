@@ -23,6 +23,7 @@
 | 面试/对外怎么讲 AQG（不夸大） | [`quality/11-面试口径卡.md`](quality/11-面试口径卡.md) | 不新造定位句；κ 讲真实档位；涉数字给出处或标「未独立核验」 |
 | 对外引用具体数字（防把目标讲成现态） | [`quality/12-对外数字口径卡.md`](quality/12-对外数字口径卡.md) | 现态快照非契约；单测数只读 README；台账/runs 是本机件不随克隆分发 |
 | 判据修订有没有变松／变严（`regression_ref` 证据） | [`quality/criterion_regression/`](quality/criterion_regression/README.md)（`scripts/criterion_regression.py` 的产物，编号＝文件名） | 只存报告不存账本；`llm_dependent`／`other_layer` 是诚实缺口，不得读成「没问题」；不手改产物 |
+| 报告里的 `undeterminized` 桶是不是真的「判据被改松」 | [`quality/13-回放盲区复核包-1223.md`](quality/13-回放盲区复核包-1223.md)（8 条逐条取证 ＋ 影响面量化 ＋ 三种修法） | 结论：那 8 条是**回放入口盲区**、非判据放松；只读取证，不代签、不改判定 |
 
 ## 一、被代码或 CI 读取（改错会坏）
 
