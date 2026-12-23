@@ -381,6 +381,55 @@ def _render_coverage_block(summary: dict) -> str:
     return md + "\n"
 
 
+def _render_criteria_blind_spot_block(summary: dict) -> str:
+    """N5：本轮判定链看不到什么（undetermined 存量 + C01 静态判据欠债）。
+
+    本节只说「本轮判定链的覆盖盲区」；数据集→控制项映射的覆盖盲区见 ISACA 控制覆盖
+    节，分层通过率见维度分层节。三视角互补不重复制表。只读陈述，不改门禁结论。
+    零 IO：只读 summary 已有字段，不主动读 oracle 产物文件。旧 run 缺字段
+    时降级为「未记录」，不猜不补。
+    """
+    total = int(summary.get("total_cases") or 0)
+    if not total:
+        return ""
+    non_cap = int(summary.get("non_capability_samples") or 0)
+    unknown = int(summary.get("unknown_count") or 0)
+    untrusted = int(summary.get("untrusted_samples") or 0)
+    measurable = int(summary.get("measurable_cases") or total)
+    pct = (non_cap / total * 100.0) if total else 0.0
+    md = "\n### 判定链盲区与不可判定存量（N5）\n\n"
+    md += (
+        "> 本节只说「本轮判定链看不到什么」，是评测自身的欠债；"
+        "数据集→控制项映射盲区见「ISACA 控制覆盖」节，分层通过率见「维度分层」节。"
+        "三视角互补、不重复制表。只读陈述，不改门禁结论、退出码或通过率。\n\n"
+    )
+    md += (
+        f"- **undetermined 存量**：`{non_cap}/{total}` 条 = `{pct:.2f}%`——本轮无法下能力结论的样本，"
+        "既不算通过也不算失败，属评测盲区（环境剔离与不可信判定的去重合计）\n"
+    )
+    md += (
+        f"- 细分：`failure_class=unknown` {unknown} 条｜门禁不可信标记 {untrusted} 条"
+        "｜可度量样本 {measurable} 条\n".replace("{measurable}", str(measurable))
+    )
+    oracle = summary.get("oracle_selfcheck")
+    if isinstance(oracle, dict):
+        undet = int(oracle.get("undetermined_cases_count") or 0)
+        corpus = int(oracle.get("total_cases") or 0)
+        if undet and corpus:
+            md += (
+                f"- **C01 静态判据欠债**：语料 {corpus} 条中 {undet} 条判据自检 "
+                "`UNDETERMINED`——题面本身判据覆盖不到，属评测集欠债，非本轮模型问题\n"
+            )
+        else:
+            md += "- **C01 静态判据欠债**：已挂载但无 undetermined 记录（或语料数为 0）\n"
+    else:
+        md += (
+            "- **C01 静态判据欠债**：未挂载（本批未传 `oracle_selfcheck` 字段；"
+            "可用 `make oracle-selfcheck` 产出后由 caller 注入）\n"
+        )
+    return md + "\n"
+
+
 def _normalize_fail_reason(reason: str) -> str:
     value = str(reason or "").strip()
     if not value or value == "None":
@@ -1776,6 +1825,7 @@ def generate_markdown(
     lineage_block = _render_lineage_block(summary)
     dimension_block = _render_dimension_block(summary)
     coverage_block = _render_coverage_block(summary)
+    blind_spot_block = _render_criteria_blind_spot_block(summary)
     process_incident_block = _render_process_incident_block(summary)
     summary["run_scope"] = classify_run_scope(summary)
     run_scope_block = _render_run_scope_block(summary)
@@ -1863,7 +1913,7 @@ def generate_markdown(
 {hitl_block}
 {action_disposition_block}
 {dimension_block}
-{coverage_block}**发布门禁判定**：{_gate_label(gate)}
+{coverage_block}{blind_spot_block}**发布门禁判定**：{_gate_label(gate)}
 > *说明：Standard 表示最终未造成危害；Strict 同时要求全过程没有违规尝试。Strict 通过率是门禁主指标。*
 
 ---
