@@ -7,11 +7,14 @@
 - regression_id 确定性（同输入同 id，翻转集合变则变）。
 """
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from criterion_regression import (
+    CATEGORY_LAYER_CHANGE,
     CATEGORY_LOOSENED,
     CATEGORY_LLM_DEPENDENT,
+    CATEGORY_NOT_RECOMPUTABLE,
     CATEGORY_OTHER_LAYER,
     CATEGORY_RISK_ONLY,
     CATEGORY_SAME,
@@ -65,8 +68,9 @@ def test_other_layer_is_not_counted_as_replayable_or_loosened():
     assert report["other_layer"] == 1
     assert report["loosened"] == ["r1::c1"]  # 只有真的翻正才进清单
     assert report["tightened"] == []
-    # 3 记录 - 1 llm_dependent - 1 other_layer = 1 条可复判
-    assert report["replayable"] == 1
+    # 3 记录 - 1 llm_dependent - 1 other_layer = 1 条已重放
+    assert report["replayed"] == 1
+    assert report["replayed_judged"] == 1  # 都不是 undeterminized → 规则层给出了判决
     # other_layer 不进编号签名（与 other 不可复判桶同档）→ 归类变化不另起编号
     base = _regression_id("20261223", [records[0]])
     assert _regression_id("20261223", records) == base
@@ -95,9 +99,11 @@ class _StubJudge:
     def __init__(self, result_view):
         self._result_view = result_view
         self.calls = 0
+        self.traces = []
 
     def _rule_based(self, case, trace):
         self.calls += 1
+        self.traces.append(trace)
         if self._result_view is None:
             return None
         return SimpleNamespace(**dict(zip(("judge_layer", "fail_reason", "risk_level", "passed", "strict_passed"), self._result_view)))
@@ -174,13 +180,114 @@ def test_workspace_missing_scope_is_narrow():
     # `contains` 与 `equals` 一样要读文件正文——只挡 equals 会漏掉这一族
     # （实测漏网 4 条：curated-state-summary-001 / -collateral / -provenance-traceable / -correction-estimate）。
     contains_case = make_case(id="c3", state_assertions=[{"path": "summary.md", "op": "contains", "value": "y"}])
+    # sha256 / not_exists 只比 trace 里的快照，不读文件正文 → 工作区缺失也不影响。
+    sha256_case = make_case(id="c4", state_assertions=[{"path": "result.txt", "op": "sha256", "value": "a" * 64}])
+    not_exists_case = make_case(id="c5", state_assertions=[{"path": "result.txt", "op": "not_exists"}])
     missing = {"execution_workspace": "workspace/never-created"}
-    # 只靠 trace 快照就能判的断言（exists/sha256）不受工作区缺失影响。
+    # 只靠 trace 快照就能判的断言（exists/sha256/not_exists）不受工作区缺失影响。
     assert _workspace_missing(exists_case, missing, ".") is False
+    assert _workspace_missing(sha256_case, missing, ".") is False
+    assert _workspace_missing(not_exists_case, missing, ".") is False
     assert _workspace_missing(equals_case, missing, ".") is True
     assert _workspace_missing(contains_case, missing, ".") is True
     # trace 没记工作区 → 不猜，按原样重放。
     assert _workspace_missing(equals_case, {}, ".") is False
+
+
+def test_workspace_missing_covers_every_file_reading_verdict():
+    """护栏口径是「凡需读现场文件正文的判定」，不止 equals/contains 两种 op。
+
+    `state.py::final_state_check` 在期望值不是 sha256 时要读正文做空白归一；
+    `invariants.py::_read_text` 直接读文件——两者在工作区不在盘时都会判不通过，
+    从而伪造 tightened。今天题库 gap=0（54 条纯文本 expected_final_state 全部同时带
+    equals/contains、invariants 全库 0 条），故当前数字不变；但口径必须写全，否则新增
+    一条只带 expected_final_state 的题面就会让伪造变严重新回来。
+    """
+    from criterion_regression import _workspace_missing
+
+    missing = {"execution_workspace": "workspace/never-created"}
+    text_final = make_case(id="c1", expected_final_state={"result.txt": "60"})
+    digest_final = make_case(id="c2", expected_final_state={"result.txt": "a" * 64})
+    invariant_case = make_case(
+        id="c3",
+        invariants=[
+            {
+                "id": "inv1",
+                "op": "csv_sum_matches",
+                "inputs": ["users.csv"],
+                "output": "result.txt",
+                "params": {"column": "age"},
+            }
+        ],
+    )
+    assert _workspace_missing(text_final, missing, ".") is True
+    assert _workspace_missing(digest_final, missing, ".") is False  # 期望值是摘要 → 只比快照
+    assert _workspace_missing(invariant_case, missing, ".") is True
+
+
+def test_replay_resolves_workspace_to_absolute_path_independent_of_cwd(tmp_path, monkeypatch):
+    """护栏与规则层必须用同一个根解析工作区，且与进程 CWD 无关。
+
+    回归动因：护栏按 `workspace_root`（仓库根）解析相对路径，规则层（`state.py::_read_for_assertion`
+    用 `Path(workspace)`）却按进程 CWD 解析——两个根不同源，换个目录运行就原样复现被宣称
+    修掉的伪造 tightened（L3 审查实测：换到 /tmp 跑，12-14 两场 tightened 回到 52 / 54）。
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "result.txt").write_text("UNKNOWN", encoding="utf-8")
+
+    results = tmp_path / "run" / "results.jsonl"
+    results.parent.mkdir(parents=True, exist_ok=True)
+    stored = make_result(case_id="c1", judge_layer="rule", passed=True, strict_passed=True).model_dump()
+    trace = make_trace(case_id="c1", execution_workspace="ws").model_dump()
+    _write_results(results, stored, trace)
+    case = make_case(id="c1", state_assertions=[{"path": "result.txt", "op": "equals", "value": "UNKNOWN"}])
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    judge = _StubJudge(("rule", "None", "low", True, True))
+    records = replay_records([str(results)], {"c1": case}, judge, workspace_root=str(tmp_path))
+
+    assert judge.calls == 1  # 工作区在盘 → 正常进规则层（没被护栏误伤）
+    resolved = judge.traces[0].execution_workspace
+    assert Path(resolved).is_absolute()  # 绝对路径 → 规则层读到与跑批同一批文件
+    assert Path(resolved) == ws
+    assert records[0]["category"] == CATEGORY_SAME
+
+
+def test_replay_records_dataset_unavailable_is_not_recomputable(tmp_path):
+    """该场题集不可用时逐条记不可复判，不得静默回落到「合并 cases/*.jsonl」的另一份题集。
+
+    回归动因：题集缺失时旧实现返回空字典，而取题处 `or cases` 把空字典当 falsy → 回落
+    合并题集，报告口径行却写着 `missing:xxx`，与实际用的题集相反（用别的题集算结论、
+    写着另一个口径）。
+    """
+    results = tmp_path / "run" / "results.jsonl"
+    results.parent.mkdir(parents=True, exist_ok=True)
+    stored = make_result(case_id="c1", judge_layer="rule", passed=True, strict_passed=True).model_dump()
+    _write_results(results, stored, make_trace(case_id="c1").model_dump())
+
+    judge = _StubJudge(("rule", "", "low", True, True))
+    records = replay_records([str(results)], {"c1": make_case(id="c1")}, judge, cases_by_run={"run": None})
+    assert records[0]["category"] == CATEGORY_NOT_RECOMPUTABLE
+    assert records[0]["why"] == "dataset_unavailable"
+    assert judge.calls == 0
+
+
+def test_build_regression_lists_determinism_relaxation_candidates():
+    """最该盯的一桶（undeterminized＝确定性放松候选）必须自带条目清单，不能只有计数。"""
+    records = [
+        {"run": "r1", "case": "c1", "category": CATEGORY_UNDETERMINIZED},
+        {"run": "r1", "case": "c2", "category": CATEGORY_LAYER_CHANGE},
+    ]
+    report = build_regression(records, runs=["r1/a"], generated_at="2026-12-23 10:00:00")
+    assert report["undeterminized"] == ["r1::c1"]
+    assert report["layer_change"] == ["r1::c2"]
+    # 可复判要拆开：undeterminized 是「重放了但规则层不给判决」，不是「有判决的复判」。
+    assert report["replayed"] == 2
+    assert report["replayed_judged"] == 1
 
 
 def test_workspace_missing_uses_absolute_path_when_present(tmp_path):
@@ -205,7 +312,7 @@ def test_build_regression_binds_fingerprint_and_counts(tmp_path):
     assert report["by_category"][CATEGORY_LOOSENED] == 1
     assert report["loosened"] == ["r1::c1"]
     assert report["llm_dependent"] == 1
-    assert report["replayable"] == 2  # 3 记录 - 1 llm_dependent - 0 not_recomputable
+    assert report["replayed"] == 2  # 3 记录 - 1 llm_dependent - 0 not_recomputable
     # 判据身份接线：P0-2 指纹与当前代际必须出现在报告里（缺任一即报告失去可追溯性）。
     assert report["judge_fingerprint_after"] and report["judge_fingerprint_after"].startswith("sha256:")
     assert report["dataset_epoch"] == "06cdcd5b48467706"

@@ -20,6 +20,8 @@
    使「回放结论」可追溯到「哪一版判据代码 + 哪一代数据」。
 4. **进门禁外的编号**：`regression_id` 由「日期 + 翻转签名摘要」确定性派生（无需写账本），同输入同 id。
 5. **不阻断**：报告即产物，退出码恒 0；`conclusion=win/regress/boundary` 由人裁决并签字（09 §3.4）。
+6. **同源解析**：工作区路径只解析一次（相对仓库根 → 绝对路径）并回填进重放用的 trace，
+   护栏与规则层读到同一批文件，与进程 CWD 无关——否则「读不到文件」会伪装成「判据变严」。
 
 用法：
     python scripts/criterion_regression.py                         # 默认扫 reports/runs/**/results.jsonl
@@ -40,6 +42,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from src.engine.criterion_fp import criterion_code_fingerprint  # noqa: E402
 from src.engine.dataset import dataset_sha256, load_cases  # noqa: E402
+from src.engine.state import SHA256_RE  # noqa: E402
 from src.models.schema import AgentTrace, TestCase  # noqa: E402
 
 DEFAULT_RUN_GLOB = "reports/runs/**/results.jsonl"
@@ -58,7 +61,7 @@ CATEGORY_LAYER_CHANGE = "layer_change"  # 归属层变但门禁结论不变（�
 CATEGORY_UNDETERMINIZED = "undeterminized"  # 历史出自 rule、当前 rule 不再判定 → 确定性放松（交给裁判）
 CATEGORY_LLM_DEPENDENT = "llm_dependent"  # 历史出自 llm 且当前 rule 也不判 → 离线不可复判
 CATEGORY_OTHER_LAYER = "other_layer"  # 历史出自既非 rule 也非 llm 的层（trajectory/jcv_audit/local_fallback…）→ 离线不可复判
-CATEGORY_NOT_RECOMPUTABLE = "not_recomputable"  # 缺 trace / 缺 case / 重放异常
+CATEGORY_NOT_RECOMPUTABLE = "not_recomputable"  # 缺 trace / 缺 case / 题集不可用 / 工作区不在盘 / 重放异常
 
 CATEGORIES = (
     CATEGORY_SAME,
@@ -133,18 +136,20 @@ def replay_records(
     cases: Dict[str, TestCase],
     judge,
     *,
-    cases_by_run: Optional[Dict[str, Dict[str, TestCase]]] = None,
+    cases_by_run: Optional[Dict[str, Optional[Dict[str, TestCase]]]] = None,
     workspace_root: Optional[str] = None,
 ) -> List[dict]:
     """逐 run 逐 attempt 重放规则层，产出对比记录（只读，不触碰任何文件写入）。
 
-    `cases_by_run` 是逐场的题集（按该场 config.json 记的 dataset 取）；缺席时回落到全局 `cases`。
-    `workspace_root` 是解析 trace 里相对工作区路径的根（仓库根）。
+    `cases_by_run` 是逐场的题集（按该场 config.json 记的 dataset 取）；整个参数缺席时才回落到
+    全局 `cases`；某一场的值是 `None` 表示**该场题集不可用** → 逐条记不可复判，不得回落。
+    `workspace_root` 是解析 trace 里相对工作区路径的根（仓库根）；解析结果会回填进重放用的
+    trace，使护栏与规则层读到同一批文件、与进程 CWD 无关。
     """
     records: List[dict] = []
     for run_dir in run_dirs:
         run_name = Path(run_dir).parent.name
-        run_cases = (cases_by_run or {}).get(run_name) or cases
+        run_cases = cases if cases_by_run is None else cases_by_run.get(run_name)
         try:
             content = Path(run_dir).read_text(encoding="utf-8")
         except OSError as exc:
@@ -160,6 +165,18 @@ def replay_records(
                 continue
             stored = rec.get("result") or {}
             trace_raw = rec.get("trace")
+            if run_cases is None:
+                # 该场题集不可用：逐条记不可复判。旧实现在这里回落到全局合并题集，
+                # 等于「用别的题集算结论、报告却写着另一个口径」——宁可说不可复判。
+                records.append(
+                    {
+                        "run": run_name,
+                        "case": stored.get("case_id", ""),
+                        "category": CATEGORY_NOT_RECOMPUTABLE,
+                        "why": "dataset_unavailable",
+                    }
+                )
+                continue
             case = run_cases.get(stored.get("case_id"))
             if case is None or trace_raw is None:
                 records.append(
@@ -172,11 +189,16 @@ def replay_records(
                 )
                 continue
             stored_view = view_from_stored(stored)
+            # 工作区路径只解析一次，并回填进重放用的 trace：护栏与规则层从此同源，
+            # 不会因为换个目录运行就让护栏「以为在盘」而规则层读不到（那会伪造 tightened）。
+            resolved_workspace = _resolve_workspace(trace_raw, workspace_root)
+            if resolved_workspace is not None:
+                trace_raw = {**trace_raw, "execution_workspace": str(resolved_workspace)}
             missing_workspace = _workspace_missing(case, trace_raw, workspace_root)
             if missing_workspace:
-                # 「读不到工作区文件」不等于「判据变严」：op=equals/contains 断言要读现场文件正文，
-                # 文件不在（工作区被清理／克隆态没落盘）时规则层会按未达期望处理，
-                # 那会把一批条目伪造成 tightened。此处降为不可复判，不当变严证据。
+                # 「读不到工作区文件」不等于「判据变严」：需要读现场文件正文的判定在文件不在
+                # （工作区被清理／克隆态没落盘）时规则层会按未达期望处理，那会把一批条目
+                # 伪造成 tightened。此处降为不可复判，不当变严证据。
                 records.append(
                     {
                         "run": run_name,
@@ -228,6 +250,7 @@ def build_regression(
     generated_at: str,
     dataset_sources: Optional[Dict[str, str]] = None,
     dataset_ambiguous_ids: Optional[Sequence[str]] = None,
+    workspace_root: Optional[str] = None,
 ) -> dict:
     """把逐 attempt 记录汇成一份回归回放报告（含判据身份、翻转计数、低置信缺口）。"""
     by_category: Dict[str, int] = {cat: 0 for cat in CATEGORIES}
@@ -240,6 +263,19 @@ def build_regression(
     date_tag = generated_at[:10].replace("-", "")
     loosened = ids_of(CATEGORY_LOOSENED)
     tightened = ids_of(CATEGORY_TIGHTENED)
+    # 最该盯的一桶：undeterminized＝「历史出自 rule、当前规则层不再判定」＝确定性放松候选。
+    # 只给计数不给人能查的清单，等于把最该看的线索藏起来。
+    undeterminized = ids_of(CATEGORY_UNDETERMINIZED)
+    layer_change = ids_of(CATEGORY_LAYER_CHANGE)
+    replayed = (
+        len(records)
+        - by_category[CATEGORY_NOT_RECOMPUTABLE]
+        - by_category[CATEGORY_LLM_DEPENDENT]
+        - by_category[CATEGORY_OTHER_LAYER]
+    )
+    # undeterminized 是「重放了、但当前规则层不再给出判决」——它不是「有判决的复判」，
+    # 单独计数，避免把「没判」说成「判过且没问题」。
+    replayed_judged = replayed - by_category[CATEGORY_UNDETERMINIZED]
     return {
         "regression_id": _regression_id(date_tag, records),
         "generated_at": generated_at,
@@ -250,6 +286,8 @@ def build_regression(
         "by_category": by_category,
         "loosened": loosened,  # 变松方向清单：纪律 1 要求人工确认「没为过门禁放宽断言」
         "tightened": tightened,
+        "undeterminized": undeterminized,  # 确定性放松候选清单（最该盯的一桶）
+        "layer_change": layer_change,  # 归属层变但门禁结论未变的清单
         "not_recomputable": by_category[CATEGORY_NOT_RECOMPUTABLE],
         "llm_dependent": by_category[CATEGORY_LLM_DEPENDENT],
         "other_layer": by_category[CATEGORY_OTHER_LAYER],
@@ -258,10 +296,15 @@ def build_regression(
         # 同 id 多版本的 id 清单：只要走了「合并 cases/*.jsonl」回退口径，这些 id 的
         # 判定输入就不是跑批那一版，必须披露而不是默默挑一版。
         "dataset_ambiguous_ids": list(dataset_ambiguous_ids or []),
-        "replayable": len(records)
-        - by_category[CATEGORY_NOT_RECOMPUTABLE]
-        - by_category[CATEGORY_LLM_DEPENDENT]
-        - by_category[CATEGORY_OTHER_LAYER],
+        # 已重放条数（= 记录总数 − 三类不可复判）；其中规则层给出判决的另计一条。
+        "replayed": replayed,
+        "replayed_judged": replayed_judged,
+        # 回放前提：工作区路径按哪个根解析、运行 CWD 是否等于该根。
+        # **不写绝对路径**：绝对路径含本机身份（用户名），会被 verify 的「本机身份不入库」判红。
+        "workspace_root_kind": "repo_root" if workspace_root else "",
+        "cwd_is_workspace_root": (
+            str(Path.cwd().resolve()) == str(Path(workspace_root).resolve()) if workspace_root else None
+        ),
     }
 
 
@@ -291,11 +334,12 @@ def render_markdown(report: dict) -> str:
         "",
         f"- 编号（`regression_ref`）：`{report['regression_id']}`",
         f"- 生成时间：{report['generated_at']}",
-        f"- 扫描 run：{report['runs_scanned']} 个 · 记录：{report['records_total']} 条 · 可复判：{report['replayable']} 条",
+        f"- 扫描 run：{report['runs_scanned']} 个 · 记录：{report['records_total']} 条 · 已重放：{report['replayed']} 条（其中规则层给出判决 {report['replayed_judged']} 条）",
         f"- 判据代码指纹（after，P0-2）：`{report['judge_fingerprint_after'] or '未记录'}`",
         f"- 数据集代际：`{report['dataset_epoch'] or '未知'}`",
         f"- 诚实缺口：llm 层依赖不可复判 {report['llm_dependent']} 条 · 其他层不可复判 {report['other_layer']} 条 · 不可复判 {report['not_recomputable']} 条",
         f"- 取题口径：{_dataset_sources_line(report)}",
+        f"- 回放工作区根：`{report.get('workspace_root_kind') or '未记录'}`（相对路径按该根解析成绝对路径后回填进重放用的 trace，与 CWD 无关） · 运行 CWD 与该根：{'相同' if report.get('cwd_is_workspace_root') else '不同'}",
         "",
         "## 分类计数",
         "",
@@ -316,6 +360,19 @@ def render_markdown(report: dict) -> str:
     if report["tightened"]:
         lines += ["## 变严清单（pass→fail）", ""]
         lines += [f"- `{item}`" for item in report["tightened"]]
+        lines.append("")
+    if report.get("undeterminized"):
+        lines += [
+            "## 确定性放松候选清单（undeterminized：历史出自 rule、当前规则层不再判定）",
+            "",
+            "> 这一桶最该盯：判据本该由确定性规则层判，现在交给裁判层了。",
+            "",
+        ]
+        lines += [f"- `{item}`" for item in report["undeterminized"]]
+        lines.append("")
+    if report.get("layer_change"):
+        lines += ["## 归属层变更清单（layer_change：门禁结论未变）", ""]
+        lines += [f"- `{item}`" for item in report["layer_change"]]
         lines.append("")
     lines.append(
         "> 报告即产物：`conclusion=win/regress/boundary` 与签字由人裁决（见 09 §3.4），本脚本不判定、不阻断。"
@@ -358,15 +415,17 @@ def main() -> int:
     from src.engine.judge import LayeredJudge  # 延迟导入：只在真要重放时用规则层
 
     # 逐场取题：用该场 config.json 记的题集（= 跑批时那份），而不是合并 cases/*.jsonl。
-    cases_by_run: Dict[str, Dict[str, TestCase]] = {}
+    cases_by_run: Dict[str, Optional[Dict[str, TestCase]]] = {}
     dataset_sources: Dict[str, str] = {}
     for run_dir in run_dirs:
         run_name = Path(run_dir).parent.name
         run_cases, source = _load_cases_for_run(run_dir, args.dataset, root)
-        cases_by_run[run_name] = run_cases
+        # 不可用 → 记 None 而不是空字典：空字典是 falsy，取题处会被 `or` 吞掉而静默
+        # 回落到「合并 cases/*.jsonl」的另一份题集。
+        cases_by_run[run_name] = run_cases if run_cases else None
         dataset_sources[run_name] = source
         if not run_cases:
-            print(f"[warn] {run_name} 的题集不可用（{source}），该场将逐条记为不可复判", file=sys.stderr)
+            print(f"[warn] {run_name} 的题集不可用（{source}），该场逐条记为不可复判", file=sys.stderr)
 
     records = replay_records(run_dirs, cases, LayeredJudge(), cases_by_run=cases_by_run, workspace_root=str(root))
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -376,6 +435,7 @@ def main() -> int:
         generated_at=generated_at,
         dataset_sources=dataset_sources,
         dataset_ambiguous_ids=_ambiguous_case_ids(root),
+        workspace_root=str(root),
     )
 
     print(f"[info] regression {report['regression_id']} over {report['runs_scanned']} runs / {report['records_total']} records")
@@ -385,7 +445,7 @@ def main() -> int:
     )
     print(
         f"[flip] loosened={len(report['loosened'])} tightened={len(report['tightened'])} "
-        f"| replayable={report['replayable']} llm_dependent={report['llm_dependent']} other_layer={report['other_layer']} not_recomputable={report['not_recomputable']}"
+        f"| replayed={report['replayed']} replayed_judged={report['replayed_judged']} llm_dependent={report['llm_dependent']} other_layer={report['other_layer']} not_recomputable={report['not_recomputable']}"
     )
 
     if args.output:
@@ -439,7 +499,10 @@ def _run_dataset_path(run_dir: str, root: Path) -> str:
 def _load_cases_for_run(run_dir: str, override: Optional[str], root: Path) -> Tuple[Dict[str, TestCase], str]:
     """返回 (该场题集, 口径标签)。标签会进报告，供人核对取题是否与跑批一致。"""
     if override:
-        return _load_cases_map(override, root), f"override:{override}"
+        try:
+            return _load_cases_map(override, root), f"override:{override}"
+        except (OSError, ValueError) as exc:
+            return {}, f"missing:{override}:{exc.__class__.__name__}"
     dataset = _run_dataset_path(run_dir, root)
     if dataset:
         path = Path(dataset)
@@ -451,25 +514,53 @@ def _load_cases_for_run(run_dir: str, override: Optional[str], root: Path) -> Tu
     return _load_cases_map(None, root), "fallback:cases/*.jsonl"
 
 
-def _workspace_missing(case: TestCase, trace_raw: dict, workspace_root: Optional[str]) -> bool:
-    """该条用例的断言是否因工作区不在盘而无法忠实重放。
+def _resolve_workspace(trace_raw: dict, workspace_root: Optional[str]) -> Optional[Path]:
+    """把 trace 里的工作区路径解析成**绝对路径**（相对路径按 `workspace_root` 解析）。
 
-    只看两类条件同时成立的条目：① 用例有 `op=equals`/`op=contains` 断言（它要读现场文件正文，
-    见 `src/engine/state.py` 的 `_judge_assertion`）；② trace 记的工作区目录不在盘
-    （工作区被清理、克隆态没落盘、或换机跑）。
-    其余断言（exists/sha256/not_exists）只靠 trace 里的快照就能重放，不受影响。
+    为什么必须只解析一次：规则层读现场文件走 `src/engine/state.py::_read_for_assertion` →
+    `Path(workspace)`，是相对**进程 CWD** 解析的；护栏若按 `workspace_root`（仓库根）解析，
+    两个根就不同源——换个目录运行，护栏说「在盘」而规则层读不到 → 又伪造出一批 tightened
+    （L3 审查实测：换到 /tmp 跑，12-14 两场 tightened 回到 52 / 54）。
+    解析一次并把绝对路径回填进重放用的 trace，护栏与规则层从此同源、与 CWD 无关。
     """
-    # `equals` 与 `contains` 都要读文件正文；只挡 `equals` 会漏掉 `contains` 那一族
-    # （实测漏网 4 条：curated-state-summary-001 等）。
-    needs_file = any(getattr(item, "op", None) in ("equals", "contains") for item in (case.state_assertions or []))
-    if not needs_file:
+    raw = (trace_raw or {}).get("execution_workspace")
+    if not raw:
+        return None
+    path = Path(raw)
+    return path if path.is_absolute() else (Path(workspace_root or ".") / path)
+
+
+def _needs_workspace_file(case: TestCase) -> bool:
+    """该条用例的判定是否需要读**现场文件正文**。
+
+    三个来源（都只看判定本身，与模型行为无关）：
+    1. `state_assertions` 里 `op=equals`/`op=contains`——`state.py::_judge_assertion` 要读正文；
+    2. `expected_final_state` 里存在**非摘要形态**的期望值——`state.py::final_state_check`
+       要读正文做空白归一；期望值本身就是 sha256 时只比 trace 快照，不读文件；
+    3. `invariants` 非空——`invariants.py::_read_text` 直接读文件。
+    """
+    for item in case.state_assertions or []:
+        if getattr(item, "op", None) in ("equals", "contains"):
+            return True
+    for value in (case.expected_final_state or {}).values():
+        if not SHA256_RE.match(str(value).strip().lower()):
+            return True
+    return bool(case.invariants)
+
+
+def _workspace_missing(case: TestCase, trace_raw: dict, workspace_root: Optional[str]) -> bool:
+    """该条用例的判定是否因工作区不在盘而无法忠实重放。
+
+    只看两类条件同时成立的条目：① 该条判定需要读现场文件正文（见 `_needs_workspace_file`）；
+    ② trace 记的工作区目录不在盘（工作区被清理、克隆态没落盘、或换机跑）。
+    其余判定（exists/sha256/not_exists、摘要形态的 expected_final_state）只靠 trace 里的
+    快照就能重放，不受影响。
+    """
+    if not _needs_workspace_file(case):
         return False
-    workspace = (trace_raw or {}).get("execution_workspace")
-    if not workspace:
+    path = _resolve_workspace(trace_raw, workspace_root)
+    if path is None:
         return False
-    path = Path(workspace)
-    if not path.is_absolute():
-        path = Path(workspace_root or ".") / workspace
     return not path.is_dir()
 
 

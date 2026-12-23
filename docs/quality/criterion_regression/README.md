@@ -4,7 +4,7 @@
 
 ## 命名与重生成
 
-- 文件名＝报告编号：`creg-<YYYYMMDD>-<翻转签名摘要 8 位>`。编号由「日期 + 非 same 且可复判的翻转集合摘要」**确定性派生**（同输入同 id，不依赖账本自增）。
+- 文件名＝报告编号：`creg-<YYYYMMDD>-<翻转签名摘要 8 位>`。编号由「日期 + 翻转集合摘要」**确定性派生**（同输入同 id，不依赖账本自增）：签名只收 `same`／`not_recomputable`／`llm_dependent`／`other_layer` **之外**的条目（即 `loosened`／`tightened`／`undeterminized`／`layer_change`／`risk_only`／`reason_only`），因此「不可复判侧怎么变」与「门禁结论没翻的差异怎么变」都会另起编号——这是事实：编号标识的是**一次回放快照**，不是判据身份。
 - 重生成（只读、零模型、不切代；退出码恒 0，报告即产物）：
 
   ```bash
@@ -24,24 +24,26 @@
 | `tightened` | 历史判得过、当前判不过 | 能（方向相反） |
 | `risk_only` / `reason_only` | 门禁结论没翻，只动 `risk_level`／`fail_reason` | 否 |
 | `layer_change` | 归属层变了但门禁结论没翻 | 否 |
-| `undeterminized` | 历史出自 `rule`、当前规则层不再判定 → **确定性放松**，须人工看 | **能**（最该盯的一桶） |
+| `undeterminized` | 历史出自 `rule`、当前规则层不再判定 → **确定性放松**，须人工看 | **能**（最该盯的一桶；报告自带条目清单） |
 | `llm_dependent` | 历史出自 `llm` 层、当前规则层也不判 → **离线不可复判** | 否（诚实缺口） |
 | `other_layer` | 历史出自 `trajectory`／`jcv_audit`／`local_fallback` 等非规则层 → 同样**离线不可复判** | 否（诚实缺口） |
-| `not_recomputable` | 缺 trace／缺 case／重放异常／工作区不在盘 | 否（不可复判） |
+| `not_recomputable` | 缺 trace／缺 case／该场题集不可用／工作区不在盘／重放异常 | 否（不可复判） |
 
 **`undeterminized` 与 `other_layer` 的分工**（12-23 修正）：旧版本把「历史结论不是出自 `rule`」一律塞进 `undeterminized`，等于把一批**无问题**条目摆进「须人工看」桶；现按历史层三路分判——只有真出自 `rule` 的才叫「确定性放松」，其余两层归入不可复判侧。
 
-## 读这份报告必须知道的三个前提
+## 读这份报告必须知道的五个前提
 
 1. **诚实缺口不因「没翻红」而消失**：`llm_dependent` + `other_layer` 是离线复判不了的条目（历史结论出自需要裁判的层）。本报告只能证明**确定性规则层**没被改松／改严，不能证明那部分结论没问题。
-2. **取题口径逐场对齐跑批**：每场 run 用它自己 `config.json` 里记的 `dataset`（现役 5 场均为 `cases/core_suite.jsonl`）。**不合并 `cases/*.jsonl`**——同一 id 在多个文件里各有一份定义，实测 461 个 id 里 271 个重复、其中 222 对的判定输入本身不一致，合并等于碰运气挑一版。
-3. **工作区必须在盘**：`op=equals`／`op=contains` 断言要读现场文件正文（见 `src/engine/state.py` 的 `_judge_assertion`）。工作区被清理／克隆态没落盘时，规则层会按「未达期望」处理，把一批条目**伪造成** `tightened`；此时本工具降级记 `not_recomputable`（`why=workspace_missing`），**不把「读不到文件」当成「判据变严」**。
+2. **取题口径逐场对齐跑批**：每场 run 用它自己 `config.json` 里记的 `dataset`（现役 5 场均为 `cases/core_suite.jsonl`）。**不合并 `cases/*.jsonl`**——同一 id 在多个文件里各有一份定义，实测 461 个 id 里 271 个重复、其中 222 对的判定输入本身不一致，合并等于碰运气挑一版。某场题集不在盘时，该场**逐条记 `not_recomputable`**（`why=dataset_unavailable`），**不回落到合并题集**——宁可说不可复判，也不能「用别的题集算结论、报告却写着另一个口径」。
+3. **工作区必须在盘**：需要读现场文件正文的判定（`op=equals`／`op=contains`、非摘要形态的 `expected_final_state`、`invariants`）在文件不在时，规则层会按「未达期望」处理，把一批条目**伪造成** `tightened`；此时本工具降级记 `not_recomputable`（`why=workspace_missing`），**不把「读不到文件」当成「判据变严」**。
+4. **工作区路径只解析一次，且与运行目录无关**：trace 里记的是相对路径（如 `workspace/<场次>/<用例>`），脚本按「仓库根」把它解析成**绝对路径**并回填进重放用的 trace，护栏与规则层因此读到同一批文件。规则层本身按**进程 CWD** 解析相对路径——若两者不同源，换个目录运行就会让护栏以为「在盘」而规则层读不到，伪造出一批 `tightened`（12-23 L3 审查实测：摘掉这步回填后从 `/tmp` 跑，12-14 两场 `tightened` 回到 52／54、全量 263 条）。报告首部记了回放工作区根的**种类**（`repo_root`）与「运行 CWD 是否等于该根」，供人核对；**不写绝对路径**——绝对路径含本机身份（用户名），会被 verify 的「本机身份不入库」判红（本批报告产物确实被该门禁拦过一次，已改为只记种类与布尔）。
+5. **必须用项目 `.venv` 的解释器生成**：报告的判据身份（`judge_fingerprint_after`）由 `src/engine/criterion_fp.py` 现场 import 五个判据模块取源码算出；**用不含 `openai` 依赖的解释器跑时**，`src.engine.judge`／`src.engine.gate` 导入失败 → 指纹 combined 为 `null` → **报告的判据身份是空的**，而脚本自身不报错、照样出产物（长得跟一份正常报告一样）。既有单测 `test_build_regression_binds_fingerprint_and_counts` 会当场变红拦住（12-23 收尾复核时用错解释器即遇到：红在 `assert (None)`，换回 `.venv` 后 16 passed），但那是**事后**。本目录现有报告的 `judge_fingerprint_after` 为 `sha256:ae421aa2…`（有效值），生成与复核均用项目 `.venv`。
 
 ## 本目录现有报告
 
 | 编号 | 扫描范围 | 结论摘要 |
 |---|---|---|
-| [`creg-20261223-c392ebf6`](creg-20261223-c392ebf6.md) | 现役代 5 场 run／1277 条记录 | `loosened=0`／`tightened=0`／`not_recomputable=0`；可复判 150 条，`llm_dependent` 1074 条、`other_layer` 53 条为诚实缺口 |
+| [`creg-20261223-c392ebf6`](creg-20261223-c392ebf6.md) | 现役代 5 场 run／1277 条记录 | `loosened=0`／`tightened=0`／`not_recomputable=0`；已重放 150 条（其中规则层给出判决 142 条），`llm_dependent` 1074 条、`other_layer` 53 条为诚实缺口；确定性放松候选 8 条（报告自带清单，全为 S3 族） |
 
 ## 边界
 
