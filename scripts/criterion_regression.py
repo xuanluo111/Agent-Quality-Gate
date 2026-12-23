@@ -2,8 +2,9 @@
 """P1-4 判据修订回归回放（只读、零模型、不改结果、不切代）。
 
 用途（对应 06 §六 行 32 的窗口 B / P1-4，契约见 `docs/quality/09` §2/§3）：判据代码改动后，
-把历史 run 的每条 attempt **用当前判据代码重跑确定性规则层**（`LayeredJudge._rule_based`），
-与落盘的原结论对比 → 量化「有没有变松 / 翻正翻负各多少」，产出一份**带编号的回归回放报告**，
+把历史 run 的每条 attempt **用当前判据代码重跑确定性判定层**（`LayeredJudge.precondition_verdict`
+→ `LayeredJudge._rule_based`，与真实判定 `evaluate()` 同序同源），与落盘的原结论对比 →
+量化「有没有变松 / 翻正翻负各多少」，产出一份**带编号的回归回放报告**，
 供 `criterion_experiments.jsonl` 账本的 `regression_ref` 字段引用（09 §2：每次判据修订必须附一份）。
 
 它把一次性取证脚本 `_f1_recheck.py`（明确「不入库」）的模式**产品化**为可复用、可单测、带判据身份的
@@ -12,7 +13,7 @@
 五条底线（写进设计）：
 
 1. **只读**：只读 `results.jsonl` 里内联的 `trace` 重放，绝不回写 run 产物、不动 `cases/`、不切代。
-2. **零模型**：只重放确定性规则层；旧结论出自 llm 层的（新规则层也不再判定）记 `llm_dependent`，
+2. **零模型**：只重放确定性判定层；旧结论出自 llm 层的（新规则层也不再判定）记 `llm_dependent`，
    **离线不可复判**——这是诚实缺口（纪律 6），不拿「没翻红」冒充「复判过且没问题」。
    同理，旧结论出自 trajectory/jcv_audit/local_fallback 这类**非规则层**的记 `other_layer`：
    规则层「不判定」对它们是常态，不是「确定性放松」，不与 `undeterminized` 混为一谈。
@@ -209,7 +210,16 @@ def replay_records(
                 )
                 continue
             try:
-                new_view = view_from_eval(judge._rule_based(case, AgentTrace(**trace_raw)))
+                trace = AgentTrace(**trace_raw)
+                # 回放必须与真实判定**同源**：先走确定性前置分支（环境类结论），没有前置
+                # 结论才进规则层。此前只调 `_rule_based()`，把前置分支整段漏掉——命中它的
+                # 条目拿不到判决，被记成「规则层不再判定」（undeterminized），看着像判据被
+                # 改松，实际只是回放入口比真实判定入口窄（12-23 实测 8 条，成因 100% 是
+                # harness `policy_blocked` 前置分支）。
+                precondition = judge.precondition_verdict(case, trace)
+                new_view = view_from_eval(
+                    precondition if precondition is not None else judge._rule_based(case, trace)
+                )
             except Exception as exc:  # noqa: BLE001 - 重放异常即不可复判，不吞成「同结论」
                 records.append(
                     {
