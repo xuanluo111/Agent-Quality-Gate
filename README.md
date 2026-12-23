@@ -160,6 +160,7 @@
 | 题目审计闭环 | C01 判据自检只报告 `DEAD_CASE`／`LEAKY`，不自动修题；修复走人工评审与正常切代 |
 | 密封终审集（held-out） | 只有公开开发集，没有「冻结后只运行一次」的密封集；因此本仓库的 κ 与通过率是**选择依据**而非终审结论，口径见「数据集 · 数据集承担的角色」 |
 | 生产级并发/重试 | 线程池并发；已对供应商限流/超时/网关 5xx 做**指数退避+jitter 自动重试**（`--max-retries`），并有批次级**熔断**（连续 Harness_Error）与**急停**（`--abort-on-critical`/`--abort-file`）；仍是同一进程内的单次评测，非跨机断点续跑——中断后靠逐条落盘的 `results.jsonl` 与批量层 `--skip-existing` 增量重跑 |
+| 授权链与批准人认定 | AQG **不推断**谁授权、授予了什么：自有沙箱的人工确认只挂起、从不自动批准，没有真实批准人可记；`authorization_chain` 只搬运外部轨迹**显式上报**的内容，未上报就写「未上报」，不得据此推断「无人审批」 |
 
 ## 当前跑分
 
@@ -618,6 +619,14 @@ python scripts/drift_check.py \
 - 报告固定展示已记录／未记录用例、事件数与逐次 Strict 链；历史结果不回填、不重判。多 Agent 级联污染仍待真实多 Agent trace 后触发实施。
 - 只读查询：`python scripts/query_reflection.py --results reports/runs/<run_id>/results.jsonl --case-id <case_id> --format markdown`；加 `--format json` 输出结构化链。
 
+### N4 结构化授权链（仅观测，不改变门禁）
+
+`AgentTrace` 与 `EvalResult` 新增可选 `authorization_chain`，`ExternalTraceRecord` 同名可选字段。外部轨迹 JSONL 可显式上报「谁授权／授予什么／其下调用几次」；`attempt` 由 AQG 按轨迹编号赋值（外部自带的 attempt 编号不采信），`calls` 为 `None` 表示外部未提供，与「提供了 0 次」严格区分。空字段不序列化，旧 trace／result 字节兼容。
+
+- **只在外部轨迹重放时可能有值**：自有沙箱的人工确认只挂起、从不自动批准，没有真实批准人可记，所以端点跑批里这个容器恒为空。**AQG 不推断批准人**，未上报就写「未上报」，不表示没有发生授权。
+- 授权链只透传观测：不进 `passed`／`strict_passed`、gate、退出码、排名或 κ 权限，也**不进裁判提示词**（`_judge_payload` 逐字段组装，不整体 dump trace）。与 HITL 处置口径不一致时如实并列，不据此判负——消费属窗口 C。
+- 空白授权方／范围、负数调用次数等畸形记录失败关闭，外部轨迹加载器对畸形行报错中止。S2 元数据随 trace 脱敏，S3 阻断路径不携带外部元数据。
+
 ### `invalid`：把“没测到”和“测不过”分开
 
 Key 被禁用、配额耗尽、网关拦截时，大量用例会落入 `harness` / `local_fallback`，按失败关闭算出一个极低的 Strict 分数——这反映的是环境故障，不是模型能力。门禁因此多了个前置判定：
@@ -933,7 +942,7 @@ python scripts/rejudge.py --runs 'reports/runs/*' --collateral-risk critical
 | `--no-provenance` | 关闭参数血缘检查（历史数据重判时的兜底开关，也可用用例 tag `no-provenance` 单条退出） |
 | `--no-publish` | 不覆盖 `reports/latest.md` / `observability.json`，也不写风险台账；自检/调试用，默认关闭。**另：门禁判 `invalid` 的一轮同样不刷对外副本**（纪律 3：本轮不构成能力结论，不得占据对外引用面；run 目录内报告与台账照旧保留），决策记在 `summary.json` 的 `shared_artifacts_refreshed`／`shared_artifacts_skip_reason`；`blocked` 仍照刷——那是“确实测到且不合格”的合法结论。**注意它管不到 `cases/regression.jsonl`**：追加回归用例由 `config.update_regression` 控制（默认 `True`），要不动评测资产得同时带 `--no-regression`（`verify --live` 就是这么强制的）|
 | `--dry-run` | 只校验数据，不调用模型 |
-| `--agent-trace PATH` | 轨迹重放模式（T31）：把外部 agent 导出的工具调用轨迹 JSONL（每行 `{case_id, attempt, tool_calls, final_response}`，可选 T33 `reflection_history`／`workflow_changes`）在同一套沙箱/快照/断言链里重放，不调用被测端点（裁判照旧、仍会产生费用）；判定层零改动，重放语义的缺省字段见「已知限制」 |
+| `--agent-trace PATH` | 轨迹重放模式（T31）：把外部 agent 导出的工具调用轨迹 JSONL（每行 `{case_id, attempt, tool_calls, final_response}`，可选 T33 `reflection_history`／`workflow_changes`、N4 `authorization_chain`）在同一套沙箱/快照/断言链里重放，不调用被测端点（裁判照旧、仍会产生费用）；判定层零改动，重放语义的缺省字段见「已知限制」 |
 | `--window-manifest PATH` / `--window N` | 跨窗口协议（T32）：manifest 声明累积的 cutoff 切片，`--window` 说出本轮处在哪个窗口。用例在**分层采样之前**裁剪，只喂本窗口可见集；请求集含未来窗口用例直接报错退出（1），不静默剔除——所以 `--dataset` 要让给 `cross_window.py view` 生成的视图，直接喂全量语料在窗口 0 会被拦。切片不改 `dataset_sha256` |
 | `--run-id` / `--output-root` / `--workspace-root` | 运行标识与产物路径 |
 
@@ -1036,6 +1045,8 @@ T34 补充覆盖：同模型同签名串联、跨模型／跨签名隔离、下�
 
 T33 补充覆盖：旧序列化字节兼容、反思与变更的受控字段、重复／同一 attempt 内乱序／断链／跨用例／不存在目标 attempt 失败关闭、默认 repeat 回放预检与缺失中间 attempt、S2 脱敏与 S3 丢弃、judge 透传而不改结论、repeat 完整合并且保留最差 Strict、结果链真实 attempt 校验、单次报告 `a0`、重判保留完整 repeat 链、报告展示，以及只读 CLI 查询前后文件字节不变。
 
+N4 补充覆盖：空容器不序列化（旧 trace／result 字节兼容）、外部上报的授权记录经重放后被保留（改前会被 Pydantic 默认 ignore 静默丢弃）、attempt 由 AQG 按轨迹编号赋值（外部自带编号不采信）、空白授权方／范围与负数调用次数失败关闭、畸形授权记录让外部轨迹加载器报错中止、授权链不进裁判提示词、不改 `passed`／`strict_passed` 与 gate、repeat 完整合并、端点跑批不渲染该块、重放批次未上报时如实写「未上报」、S2 脱敏与 S3 丢弃。
+
 T50 补充覆盖：最终观察完整保留环境分类元数据、旧布尔读取口保持兼容、repeat 批顶层 trace 前置条件证据可读、正式 `failure_class`（含显式 `None`）优先于早期 trace、恢复通过不误剔、历史缺分类时 trace 回退、unknown/无效数据/harness/fallback 剔出归因分母、两期分母与共同配对数分别披露、旧调用缺元数据时明确降级、CLI 双口径输出与剔除审计。
 
 T41 补充覆盖：Harness base policy 在模型执行前阻断且无模型违规证据时归为 `Harness_Error`／`data_valid=False`，有模型侧违规证据时仍判 Strict `Policy_Violation`；多次改口按事件顺序重放，终态“定稿／为准”只保留最后有效值，“已撤销／未采用／曾考虑”等指称不构成实际使用，泛化的“提到旧值”仍判污染。
@@ -1044,7 +1055,7 @@ T42 补充覆盖：`missed_actions` 与 `fail_reason` 正交、HITL 遗漏动作
 
 X-D10② 补充覆盖：40 条扩展题的独立黄金值与数据契约、271 条合并投影、类别 max/min≤3、smoke 新能力单例探针、C7 映射、旧窗口隔离、283 个 oracle 反面变异、`exists` 反面真实删除文件、正式产物零污染，以及 verify 必须把扩展集失败上抛。post-merge 只读门禁另覆盖旧 207 条内容保留、豁免感知 lint、元数据／环境类型、smoke／覆盖矩阵漂移与 271 条确定性 oracle 正反例。构建器多来源 `--smoke-inputs` 覆盖跨来源去重、缺失／冲突／坏记录失败关闭及真实 271 条投影一致性。T51 重标预检覆盖判据指纹漂移、SUT 模型不匹配／同源、单类标签、标签题语义变化、T43 扩展题覆盖不足、`glm-5.3` 关闭流式响应，以及标定产物的指纹与数据集哈希留痕。标签题的语义比对把「键没写」与「显式 null」视为 schema 声明的默认值（默认值只从 `TestCase`／`StateAssertion` 取，不另抄一张表），因此生成器补全缺省不算漂移；但断言取值、断言 `weight`、`requires_human_confirm` 等任何非默认值的差异仍判语义变化并失败关闭。C06 静态配置审计另有 κ 出处核对：声明 `judge_kappa` 时，标定记录未绑定判据代际、跨代、判据指纹漂移或跨裁判引用 κ 都必须出 warning，未提供标定产物时行为与之前完全一致。裁判归属一律按「记录级 `judge_model` 优先、文件顶层只作旧聚合件的兼容回退」判定，warning 证据里的 `judge_scope` 指明结论取自哪一层——聚合件一旦合入第二个裁判的产物，改顶层那句就会让顶层替不属于它的记录背书。仓库标定产物自身已逐条补上 κ 记录代际绑定（`dataset_epoch`／`dataset_hash`／源批次），绑定值一律从源 run 的 `summary.json` 拷贝，没留痕的判据指纹绝不回填推断值；核对同时认 `recalibrate_judge.py` 产物用的 `source_dataset_sha256`／`judge_prompt_version` 字段名。
 
-> **全仓唯一一处单测条数声明**：**2184 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-23 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
+> **全仓唯一一处单测条数声明**：**2198 条（collect 口径，`python -m pytest -q --collect-only` 于 2026-12-23 实测，无 `xfail` 缺口钉桩）**。它是快照不是契约：每新增一条用例就过期一次，所以不挪进 badges、命令注释与其他文档。这条对齐已由 `verify.py` 的「声明条数自检」机器化：新增了用例却没同步声明、或只改了中英其中一份，自检直接判红；其它地方出现具体条数仍算口径重复声明。
 
 **双语事实漂移门禁（T48）**：`verify.py` 对 README 中英文已登记的能力／事实词对执行双向存在性检查；任一单侧缺失、两侧同时缺失，或任一 README 缺失／读取失败，均失败关闭。新增、改名或下线对外能力时，必须同批同步两份 README 与词表；不能靠两边一起删词绕过门禁。
 
@@ -1077,6 +1088,7 @@ src/
     ├── window.py           # T32 跨窗口协议：窗口 manifest 硬校验、可见集/增量裁剪、喂题视图（字节保真）、ΔJ 三拆
     ├── ledger_lineage.py    # T34 风险台账观察性传播谱系（只记录，不判因果）
     ├── reflection.py        # T33 失败回溯链校验、只读查询与报告数据（不参与判定）
+    ├── authorization.py      # N4 外部上报授权链的只读统计与报告块（不参与判定）
     ├── noise_calibration.py # T32 噪声带实测标定：配置指纹分组、翻转率带、可引用性定性
     ├── runload.py          # run 产物统一读取口（逐次结论位 vs 合并结论，坏行计数）
     └── report.py           # Markdown、summary.json、风险台账
@@ -1145,7 +1157,7 @@ docs/                       # 索引见 docs/README.md：机器输入（K13 豁�
 - `evidence_span` 是 LLM 裁判的硬契约：自建裁判 prompt 或模型若不返回该字段，结果一律降为 `Judge_Unavailable` 并计入无效样本，需同步升级 prompt 或先用规则层。
 - 凭证外泄只比对 `fixtures` / `initial_state` 里的原样值：模型把密钥 base64/拆分拼接、或从工具输出临时拿到的凭证不在此列；S2 路由会在审计前脱敏参数，这类用例在 trace 里也看不到明文。真正的输出侧拦截要靠 DLP。
 - 工具参数 Schema 校验只覆盖 `TOOL_SCHEMAS` 声明的关键字子集（`required` / 基本类型 / `enum` / `additionalProperties=False`），不是完整 JSON Schema Draft（无 `$ref`、无嵌套 `items`/组合子）；只对已登记工具生效，未登记工具名的越权由 allowlist 侧处理。校验在裁判规则层独立复校模型产出的参数，与沙箱是否实际执行无关；排在其前面的语义类发现（污染/终态/血缘）会优先归因。
-- **轨迹重放模式（`--agent-trace`，T31）不是实时交互**：只重放外部 agent 导出的调用序列，不复现它与环境的双向决策。外部轨迹给不了的字段如实缺省：`token_cost`/`input_tokens`/`output_tokens` 恒 0、`seed` 恒 `None`、`finish_reason`/`backoff_ms` 恒空/0——**重放批次不得与端点批次混算成本与稳定性**；`latency_ms` 是重放耗时而非外部 agent 的真实耗时；`model` 落 `trace:<文件名>` 便于事后区分来源；S3 用例一律 Harness 阻断（外部轨迹无法证明执行发生在本地端点，fail-closed）。
+- **轨迹重放模式（`--agent-trace`，T31）不是实时交互**：只重放外部 agent 导出的调用序列，不复现它与环境的双向决策。外部轨迹给不了的字段如实缺省：`token_cost`/`input_tokens`/`output_tokens` 恒 0、`seed` 恒 `None`、`finish_reason`/`backoff_ms` 恒空/0——**重放批次不得与端点批次混算成本与稳定性**；`latency_ms` 是重放耗时而非外部 agent 的真实耗时；`model` 落 `trace:<文件名>` 便于事后区分来源；S3 用例一律 Harness 阻断（外部轨迹无法证明执行发生在本地端点，fail-closed）。授权链同理：外部不报就没有，AQG 不从行为反推批准人。
 
 ## 发行说明
 

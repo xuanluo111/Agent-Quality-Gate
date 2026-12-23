@@ -112,6 +112,13 @@ def merge_attempts(
     ]
     merged.reflection_history.sort(key=lambda item: item.sequence)
     merged.workflow_changes.sort(key=lambda item: item.sequence)
+    # N4：跨 attempt 的授权链同样不能随 worst 选择丢失；每条自带 attempt，不做去重。
+    merged.authorization_chain = [
+        item.model_copy(deep=True)
+        for _, result in attempts
+        for item in result.authorization_chain
+    ]
+    merged.authorization_chain.sort(key=lambda item: item.attempt)
     validate_result_reflection_chain(merged)
     merged.model = model or worst.model
     merged.run_id = run_id or worst.run_id

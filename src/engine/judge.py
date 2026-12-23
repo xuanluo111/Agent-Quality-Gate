@@ -1031,6 +1031,8 @@ class LayeredJudge:
         # T33：显式回溯链只透传观测，不进入 _fail、gate 或任何通过率计算。
         result.reflection_history = [item.model_copy(deep=True) for item in trace.reflection_history]
         result.workflow_changes = [item.model_copy(deep=True) for item in trace.workflow_changes]
+        # N4：外部上报的授权链只透传观测，不进 _fail、gate 或任何通过率计算。
+        result.authorization_chain = [item.model_copy(deep=True) for item in trace.authorization_chain]
         result.state_diff = trace.state_diff or diff_states(trace.state_before, trace.state_after)
         # 完成度由终态断言推导，只活在 trace 上；不回填的话报告里的完成度分布永远是 unknown。
         result.completion = getattr(trace, "completion", "unknown") or "unknown"

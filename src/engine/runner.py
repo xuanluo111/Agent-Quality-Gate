@@ -27,7 +27,7 @@ from src.engine.tools import (
     safe_case_slug,
 )
 from src.engine.variables import extract_variables_from_results
-from src.models.schema import NO_FINAL_RESPONSE_TEXT, AgentTrace, ReflectionEvent, TestCase, WorkflowChange
+from src.models.schema import NO_FINAL_RESPONSE_TEXT, AgentTrace, AuthorizationGrant, ReflectionEvent, TestCase, WorkflowChange
 
 # K08 变序派生：步长取质数、模数对齐 OpenAI 兼容网关的合法 seed 上界（0..2^31-1）。
 # 相邻整数种子在小模型上常给出同一结果，跨度太小等于没变序。
@@ -335,6 +335,7 @@ def finalize_trace(
     mask_response: Callable[[Any], Any] = lambda value: value,
     reflection_history: Optional[List[ReflectionEvent]] = None,
     workflow_changes: Optional[List[WorkflowChange]] = None,
+    authorization_chain: Optional[List[AuthorizationGrant]] = None,
 ) -> AgentTrace:
     """循环结束后的统一收口：沙箱违规并入、终态快照、断言、completion、trace 组装。
 
@@ -400,6 +401,7 @@ def finalize_trace(
         latency_ms=latency_ms,
         reflection_history=list(reflection_history or []),
         workflow_changes=list(workflow_changes or []),
+        authorization_chain=list(authorization_chain or []),
     )
 
 

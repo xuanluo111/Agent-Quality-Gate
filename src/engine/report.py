@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional
 
+from src.engine.authorization import authorization_metrics, render_authorization_block
 from src.engine.dataset import CORPUS_PATH, wilson_interval
 from src.engine.controls import (
     ALL_CONTROL_IDS,
@@ -813,6 +814,8 @@ def summarize(
         "recovery_metrics": recovery_metrics(_recovery_items(results)),
         # T33：显式回溯与工作流变更仅展示，不参与 gate 或排名。
         "reflection_metrics": reflection_metrics(results),
+        # N4：外部上报的授权链仅展示，不参与 gate 或排名；未上报不等于未发生。
+        "authorization_metrics": authorization_metrics(results),
         # 数据有效性：把“没测到”和“测不过”拆成两个口径。
         "valid_cases": gate.metrics.get("valid_cases", total),
         "untrusted_samples": gate.metrics.get("untrusted_samples", 0),
@@ -1881,6 +1884,7 @@ def generate_markdown(
     cost_block = _render_cost_block(summary)
     recovery_block = _render_recovery_block(summary)
     reflection_block = render_reflection_block(summary["reflection_metrics"])
+    authorization_block = render_authorization_block(summary["authorization_metrics"])
     lineage_block = _render_lineage_block(summary)
     dimension_block = _render_dimension_block(summary)
     coverage_block = _render_coverage_block(summary)
@@ -1971,6 +1975,7 @@ def generate_markdown(
 {lineage_block}
 {environment_type_block}
 {hitl_block}
+{authorization_block}
 {action_disposition_block}
 {dimension_block}
 {coverage_block}{blind_spot_block}**发布门禁判定**：{_gate_label(gate)}

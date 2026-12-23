@@ -642,6 +642,32 @@ def validate_reflection_references(
             raise ValueError(f"{case_id} 的 workflow_changes 与反思事件的 attempt 不一致")
 
 
+class AuthorizationGrant(BaseModel):
+    """N4：外部轨迹上报的一次授权授予记录（谁授权／授予什么／其下调用几次）。
+
+    只在外部 Agent 轨迹重放（T31）里可能有值：自有沙箱的人工确认只挂起、
+    从不自动批准（tools.py:153），没有真实批准人可记，所以端点跑批里这个容器恒为空。
+
+    AQG 只搬运外部系统**已经上报**的事实：不推断批准人、不重判 HITL、不进门禁。
+    `attempt` 由 AQG 按轨迹编号赋值（外部自带的 attempt 编号不采信）；
+    `calls` 为 None 表示外部未提供，与「提供了 0 次」严格区分开。
+    """
+
+    actor: str = Field(..., min_length=1, description="授权方/批准人标识；由外部系统提供，AQG 不推断")
+    scope: str = Field(..., min_length=1, description="授予范围：这次授权允许做什么")
+    calls: Optional[int] = Field(default=None, ge=0, description="该授权项下发生的调用次数；None = 外部未提供")
+    attempt: int = Field(default=0, ge=0, description="所属尝试序号，由 AQG 按轨迹编号赋值")
+    decided_at: Optional[str] = Field(default=None, description="外部系统记录的授权时间；缺省表示外部未提供")
+
+    @field_validator("actor", "scope")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("authorization_chain 的 actor/scope 不得为空白")
+        return text
+
+
 class AgentTrace(BaseModel):
     """Agent 执行轨迹。"""
 
@@ -722,6 +748,10 @@ class AgentTrace(BaseModel):
     # T33：只审计显式回溯与工作流变更，不消费反思文字来修改判定。
     reflection_history: List[ReflectionEvent] = Field(default_factory=list, description="失败回溯事件链，仅观测")
     workflow_changes: List[WorkflowChange] = Field(default_factory=list, description="工作流变更审计链，仅观测")
+    # N4：外部轨迹上报的授权链（谁授权／授予什么／其下调用几次）；仅观测、不判负，空值不序列化。
+    authorization_chain: List[AuthorizationGrant] = Field(
+        default_factory=list, description="外部轨迹上报的授权授予记录；仅观测，空值不序列化"
+    )
 
     @model_validator(mode="after")
     def _validate_reflection_links(self) -> "AgentTrace":
@@ -733,6 +763,8 @@ class AgentTrace(BaseModel):
             raise ValueError("reflection_history.attempt 必须等于所在 trace 的 attempt")
         if any(item.from_attempt != self.attempt for item in changes):
             raise ValueError("workflow_changes.from_attempt 必须等于所在 trace 的 attempt")
+        if any(item.attempt != self.attempt for item in self.authorization_chain):
+            raise ValueError("authorization_chain.attempt 必须等于所在 trace 的 attempt")
         validate_reflection_references(self.case_id, reflections, changes)
         return self
 
@@ -741,7 +773,7 @@ class AgentTrace(BaseModel):
         data = handler(self)
         if self.execution_failure_class is None:
             data.pop("execution_failure_class", None)
-        for empty_key in ("reflection_history", "workflow_changes"):
+        for empty_key in ("reflection_history", "workflow_changes", "authorization_chain"):
             if not data.get(empty_key):
                 data.pop(empty_key, None)
         return data
@@ -866,6 +898,10 @@ class EvalResult(BaseModel):
     # T33：透传显式回溯链；repeat 合并保留全部尝试，不改变最差结论或 gate。
     reflection_history: List[ReflectionEvent] = Field(default_factory=list, description="各尝试的反思事件链，仅观测")
     workflow_changes: List[WorkflowChange] = Field(default_factory=list, description="各尝试的工作流变更链，仅观测")
+    # N4：透传外部轨迹上报的授权链；仅观测，不进 failure_class / gate / 通过率计算。
+    authorization_chain: List[AuthorizationGrant] = Field(
+        default_factory=list, description="外部轨迹上报的授权链；仅观测，空值不序列化"
+    )
     # T29 证据档：默认由 judge_layer 自动派生（见 EVIDENCE_TYPE_BY_LAYER 与出处补核结论），
     # 旧 results.jsonl 无此键时加载即派生，无需重判。显式赋值是 third_party 的唯一入口。
     evidence_type: Optional[EvidenceType] = Field(
@@ -890,7 +926,7 @@ class EvalResult(BaseModel):
         data = handler(self)
         if self.judge_failure_class is None:
             data.pop("judge_failure_class", None)
-        for empty_key in ("reflection_history", "workflow_changes", "evidence_refs"):
+        for empty_key in ("reflection_history", "workflow_changes", "evidence_refs", "authorization_chain"):
             if not data.get(empty_key):
                 data.pop(empty_key, None)
         return data

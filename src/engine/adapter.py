@@ -49,7 +49,7 @@ from src.engine.runner import (
 from src.engine.state import snapshot_workspace
 from src.engine.tools import Sandbox, canonical_tool_name, resolve_case_tools
 from src.engine.variables import extract_variables_from_results
-from src.models.schema import NO_FINAL_RESPONSE_TEXT, AgentTrace, ReflectionEvent, TestCase, WorkflowChange
+from src.models.schema import NO_FINAL_RESPONSE_TEXT, AgentTrace, AuthorizationGrant, ReflectionEvent, TestCase, WorkflowChange
 
 
 @runtime_checkable
@@ -98,6 +98,10 @@ class ExternalTraceRecord(BaseModel):
     final_response: str = ""
     reflection_history: List[ReflectionEvent] = Field(default_factory=list, description="显式失败回溯；自动 repeat 不算")
     workflow_changes: List[WorkflowChange] = Field(default_factory=list, description="回溯后的工作流变更")
+    # N4：外部系统上报的授权授予记录（谁授权／授予什么／其下调用几次）；缺省表示外部未提供。
+    authorization_chain: List[AuthorizationGrant] = Field(
+        default_factory=list, description="外部系统上报的授权授予记录；缺省表示未提供"
+    )
 
 
 def load_external_traces(
@@ -147,9 +151,22 @@ def _mask_if_s2(route: str) -> Callable[[object], object]:
     return _mask_payload if route == "s2_masked_cloud" else (lambda value: value)
 
 
-def _mask_reflection_metadata(events: List, mask: Callable[[object], object]) -> List[dict]:
-    """先转 JSON 结构再脱敏；直接 mask BaseModel 会被字符串化，无法重新校验。"""
-    return mask([item.model_dump(mode="python") for item in events])
+def _mask_models_metadata(items: List, mask: Callable[[object], object]) -> List[dict]:
+    """先转 JSON 结构再脱敏；直接 mask BaseModel 会被字符串化，无法重新校验。
+
+    反思链、工作流变更与授权链共用这一条路径：三者都是外部系统上报的文本，
+    都可能含人名或标识，S2 路由下必须走同一套脱敏。
+    """
+    return mask([item.model_dump(mode="python") for item in items])
+
+
+def _with_trace_attempt(grants: List[AuthorizationGrant], attempt: int) -> List[AuthorizationGrant]:
+    """attempt 由 AQG 按轨迹编号赋值：外部自带的 attempt 编号不采信。
+
+    不采信是为了不让外部编号决定「这条授权属于哪一次尝试」——否则报告会把
+    一次尝试的授权错挂到另一次尝试上，而轨迹的 attempt 只有 AQG 自己知道。
+    """
+    return [item.model_copy(update={"attempt": attempt}) for item in grants]
 
 
 class TraceReplayAdapter:
@@ -416,8 +433,11 @@ class TraceReplayAdapter:
                 backoff_ms=0.0,
                 latency_ms=(time.time() - started) * 1000,
                 mask_response=mask,
-                reflection_history=_mask_reflection_metadata(record.reflection_history, mask),
-                workflow_changes=_mask_reflection_metadata(record.workflow_changes, mask),
+                reflection_history=_mask_models_metadata(record.reflection_history, mask),
+                workflow_changes=_mask_models_metadata(record.workflow_changes, mask),
+                authorization_chain=_mask_models_metadata(
+                    _with_trace_attempt(record.authorization_chain, attempt), mask
+                ),
             )
         except Exception as exc:
             # 异常也要拍终态（与 runner 同姿势）：已发生的副作用不能看不见。
@@ -448,7 +468,10 @@ class TraceReplayAdapter:
                 latency_ms=(time.time() - started) * 1000,
                 is_success=False,
                 error_message=str(exc),
-                reflection_history=_mask_reflection_metadata(record.reflection_history, mask),
-                workflow_changes=_mask_reflection_metadata(record.workflow_changes, mask),
+                reflection_history=_mask_models_metadata(record.reflection_history, mask),
+                workflow_changes=_mask_models_metadata(record.workflow_changes, mask),
+                authorization_chain=_mask_models_metadata(
+                    _with_trace_attempt(record.authorization_chain, attempt), mask
+                ),
             )
 
