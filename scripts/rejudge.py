@@ -445,6 +445,9 @@ def build_run_meta(state: dict) -> dict:
         # 视图声明的代际（子集视图/探针集用它表明自己属于哪一代语料）。
         "dataset_generation": normalize_epoch(config.get("dataset_generation") or ""),
         "seed": config.get("seed"),
+        # N4：重建报告时得知道这批是不是外部轨迹重放——结果层的 model 已被 config.model
+        # 覆盖，看不出来；缺了它，重放批次的「未上报」披露会整块消失。
+        "agent_trace": str(config.get("agent_trace") or ""),
         "git_sha": old.get("git_sha", ""),
         "started_at": old.get("started_at", ""),
         "mode": config.get("mode", "enforce"),

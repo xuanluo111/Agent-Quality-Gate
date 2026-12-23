@@ -16,16 +16,27 @@ from src.models.schema import EvalResult
 
 
 def _is_replay_result(result: EvalResult) -> bool:
-    """轨迹重放批次的 model 形如 `trace:<文件名 slug>`（adapter.py:189）。"""
+    """结果层 model 带 `trace:` 前缀时的**补充**信号。
+
+    它不是可靠信号：真实管线里结果上的 model 会被 `config.model` 覆盖
+    （run_eval.py:170 `result.model = model`），`trace:<slug>` 只活在 trace 上，
+    到不了结果层。所以「是不是重放批次」以批次级 `agent_trace` 为准，
+    本函数只兜手工构造的结果。
+    """
     return str(result.model or "").startswith("trace:")
 
 
-def authorization_metrics(results: Sequence[EvalResult]) -> dict:
-    """构造只读报告数据；不剔除样本，也不把授权记录换算成成功率或合规率。"""
+def authorization_metrics(results: Sequence[EvalResult], *, replay_batch: bool = False) -> dict:
+    """构造只读报告数据；不剔除样本，也不把授权记录换算成成功率或合规率。
+
+    `replay_batch` 是**批次级**信号（run_meta.agent_trace 非空即本批来自外部轨迹重放）。
+    只看结果层会把重放批次误判成端点跑批，「未上报」的披露就整块消失——
+    那等于把「外部没提供」默默读成「什么都没发生」。
+    """
     cases = []
     replay_cases = 0
     for result in sorted(results, key=lambda item: item.case_id):
-        if _is_replay_result(result):
+        if replay_batch or _is_replay_result(result):
             replay_cases += 1
         if not result.authorization_chain:
             continue
@@ -37,6 +48,7 @@ def authorization_metrics(results: Sequence[EvalResult]) -> dict:
             }
         )
     return {
+        "total_cases": len(results),
         "observed_cases": len(cases),
         "unobserved_cases": len(results) - len(cases),
         "replay_cases": replay_cases,
@@ -64,8 +76,9 @@ def render_authorization_block(metrics: dict) -> str:
         "**不改变 gate、退出码、排名或 κ 权限**；与 HITL 处置口径不一致时如实并列，不据此判负。\n\n"
     )
     md += (
-        f"- **用例**：已上报 `{observed}` 条，未上报 `{int(metrics.get('unobserved_cases') or 0)}` 条"
-        f"（其中轨迹重放批次 `{replay_cases}` 条）\n"
+        f"- **用例**：共 `{int(metrics.get('total_cases') or 0)}` 条，"
+        f"已上报 `{observed}` 条，未上报 `{int(metrics.get('unobserved_cases') or 0)}` 条\n"
+        f"- **来源**：轨迹重放批次 `{replay_cases}` 条（授权链只可能来自重放批次）\n"
         f"- **授权记录**：`{int(metrics.get('grants') or 0)}` 条\n\n"
     )
     rows = metrics.get("cases") or []

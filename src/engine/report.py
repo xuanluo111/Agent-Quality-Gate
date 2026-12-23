@@ -815,7 +815,11 @@ def summarize(
         # T33：显式回溯与工作流变更仅展示，不参与 gate 或排名。
         "reflection_metrics": reflection_metrics(results),
         # N4：外部上报的授权链仅展示，不参与 gate 或排名；未上报不等于未发生。
-        "authorization_metrics": authorization_metrics(results),
+        # 批次级信号取 run_meta.agent_trace：结果层的 model 已被 config.model 覆盖，
+        # 认不出重放批次会让「未上报」的披露整块消失（只信结果层就等于默默改口径）。
+        "authorization_metrics": authorization_metrics(
+            results, replay_batch=bool(run_meta.get("agent_trace"))
+        ),
         # 数据有效性：把“没测到”和“测不过”拆成两个口径。
         "valid_cases": gate.metrics.get("valid_cases", total),
         "untrusted_samples": gate.metrics.get("untrusted_samples", 0),

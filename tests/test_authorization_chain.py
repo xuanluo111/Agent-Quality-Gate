@@ -165,28 +165,44 @@ def test_report_renders_grants():
     result = make_result(
         authorization_chain=[AuthorizationGrant(**grant())],
         hitl_mode="escalated",
-        model="trace:ext",
     )
-    metrics = authorization_metrics([result, make_result(case_id="plain")])
+    metrics = authorization_metrics([result, make_result(case_id="plain")], replay_batch=True)
     block = render_authorization_block(metrics)
     assert "结构化授权链" in block
     assert "张工" in block and "只读导出 metrics.csv" in block
     assert "不改变 gate" in block
     assert metrics["observed_cases"] == 1 and metrics["unobserved_cases"] == 1
-    assert metrics["replay_cases"] == 1
+    assert metrics["replay_cases"] == 2
 
 
 def test_replay_batch_without_grants_discloses_absence():
     """重放批次但没上报：如实写「未上报」，不得让人推断成「无人审批」。"""
-    block = render_authorization_block(authorization_metrics([make_result(model="trace:ext")]))
+    block = render_authorization_block(authorization_metrics([make_result()], replay_batch=True))
     assert "未上报" in block
     assert "不表示没有发生授权" in block
 
 
+def test_replay_detection_uses_batch_signal_not_result_model():
+    """回归：真实管线里结果层的 model 被 config.model 覆盖（run_eval.py:170），
+    `trace:<slug>` 只活在 trace 上。只信结果层会把重放批次误判成端点跑批，
+    「未上报」的披露整块消失——所以准的信号必须是批次级的。
+    """
+    result = make_result(model="MiniMax-M4")
+    assert authorization_metrics([result])["replay_cases"] == 0
+    assert authorization_metrics([result], replay_batch=True)["replay_cases"] == 1
+    block = render_authorization_block(authorization_metrics([result], replay_batch=True))
+    assert "未上报" in block and "不表示没有发生授权" in block
+
+
 def test_report_file_contains_authorization_block(tmp_path):
-    result = make_result(authorization_chain=[AuthorizationGrant(**grant())], model="trace:ext")
+    result = make_result(authorization_chain=[AuthorizationGrant(**grant())])
     report_path = tmp_path / "report.md"
-    generate_markdown([result], str(report_path), write_ledger=False)
+    generate_markdown(
+        [result],
+        str(report_path),
+        write_ledger=False,
+        run_meta={"agent_trace": "traces.jsonl"},
+    )
     text = report_path.read_text(encoding="utf-8")
     assert "结构化授权链（N4，仅观测）" in text
     assert "张工" in text
