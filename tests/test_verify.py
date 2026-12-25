@@ -952,6 +952,55 @@ def test_table_gaps_green_on_well_formed_table():
     assert (violations, tables) == ([], 1)
 
 
+# ---- 引用块表格盲区（12-25：引用块内表格此前整块不在扫描面内）--------------------
+QUOTED_TABLE = "> | # | 事项 |\n> |---|---|\n> | 1 | a |\n> | 2 | b |\n"
+QUOTED_BAD_TABLE = "> | # | 事项 |\n> |---|---|\n> | 1 | a | 多出来的一列 |\n"
+
+
+def test_table_gaps_detect_quote_block_table_column_mismatch():
+    """引用块里的表格是真表格：列数错了同样静默错位，必须与普通表格同等受检。
+
+    摘掉引用块支持本例即红（引用块表格整块落回扫描面外）。
+    """
+    from scripts.verify import markdown_table_column_gaps
+
+    violations, tables = markdown_table_column_gaps([("doc.md", QUOTED_BAD_TABLE)])
+
+    assert tables == 1, "引用块表格没被识别成表格"
+    assert len(violations) == 1, violations
+    assert "表头 2 列而该行 3 列" in violations[0], violations
+
+
+def test_table_gaps_green_on_well_formed_quote_block_table():
+    from scripts.verify import markdown_table_column_gaps
+
+    violations, tables = markdown_table_column_gaps([("doc.md", QUOTED_TABLE)])
+
+    assert (violations, tables) == ([], 1)
+
+
+def test_table_gaps_ignores_table_whose_head_and_separator_quote_depth_differ():
+    """表头带 `>` 而分隔行不带时渲染上不是同一张表：宁可漏检也不造假阳。"""
+    from scripts.verify import markdown_table_column_gaps
+
+    mixed = "> | # | 事项 |\n|---|---|\n> | 1 | a | 多出来的一列 |\n"
+
+    violations, tables = markdown_table_column_gaps([("doc.md", mixed)])
+
+    assert (violations, tables) == ([], 0)
+
+
+def test_quote_depth_counts_layers_and_strip_removes_them():
+    from scripts.verify import _quote_depth, _strip_quote_prefix
+
+    assert _quote_depth("| a |") == 0
+    assert _quote_depth("> | a |") == 1
+    assert _quote_depth(">> | a |") == 2
+    assert _strip_quote_prefix("> | a |") == "| a |"
+    assert _strip_quote_prefix(">> | a |") == "| a |"
+    assert _strip_quote_prefix("| a |") == "| a |"
+
+
 def test_table_gaps_detect_bare_pipe_splitting_a_row():
     """12-10 真实缺陷形态：单元里写正则样本没转义竖线，一行被静默多算几列（那次是 4→9）。"""
     from scripts.verify import markdown_table_column_gaps

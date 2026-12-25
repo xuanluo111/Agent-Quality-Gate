@@ -1189,6 +1189,30 @@ def step_guidance_branch_coverage() -> Step:
 # 不是表格，不进扫描面。
 TABLE_SEP_RX = re.compile(r"^\|[\s:|-]+\|$")
 TABLE_FENCE_PREFIXES = ("```", "~~~")
+# 引用块前缀：`>` 可多层、每层后可带一个空白。12-25 补的盲区——引用块里的表格是真表格
+# （GitHub 照常渲染），列数错了同样静默错位，而此前 `startswith("|")` 把它整块排除在外。
+QUOTE_PREFIX_RX = re.compile(r"^(?:>[ \t]?)+")
+
+
+def _quote_depth(line: str) -> int:
+    """该行的引用块层数（`>` 的个数）；非引用块返回 0。
+
+    用来要求**表头与分隔行引用层数相同**才当表格：表头带 `>` 而分隔行不带时，
+    渲染上根本不是同一张表，猜成表格只会造假阳。
+    """
+    depth = 0
+    rest = line.lstrip()
+    while rest.startswith(">"):
+        depth += 1
+        rest = rest[1:]
+        if rest[:1] in (" ", "\t"):
+            rest = rest[1:]
+    return depth
+
+
+def _strip_quote_prefix(line: str) -> str:
+    """剥掉引用块前缀，返回正文行（无前缀时原样返回）。"""
+    return QUOTE_PREFIX_RX.sub("", line, count=1)
 
 
 def md_cell_count(line: str) -> int:
@@ -1208,6 +1232,10 @@ def markdown_table_column_gaps(entries: list) -> tuple:
     识别口径故意取窄（表头以竖线开头 + 下一行是带首尾竖线的分隔行）：12-10 实测本仓
     全部表格都落在该口径内（**0 处盖不住**，单独的 `---` 共 833 处正确排除），
     宁窄不漏比宁漏不误判重要。表格张数不写进注释：它随文档新增而变，钉死就是埋假红。
+
+    12-25 补上引用块盲区：引用块内表格此前整块不在扫描面内。扩展方式只放宽识别、不改
+    任何现有行为——仅当表头与分隔行的**引用层数相同**时才按引用块表格处理，非引用块
+    表格的判定路径逐字未变。
     """
     violations = []
     tables = 0
@@ -1221,16 +1249,25 @@ def markdown_table_column_gaps(entries: list) -> tuple:
                 fence = not fence
                 index += 1
                 continue
-            following = lines[index + 1].strip() if index + 1 < len(lines) else ""
-            if fence or not stripped.startswith("|") or not TABLE_SEP_RX.match(following):
+            following_raw = lines[index + 1].strip() if index + 1 < len(lines) else ""
+            head_depth = _quote_depth(stripped)
+            if fence or head_depth != _quote_depth(following_raw):
                 index += 1
                 continue
-            declared = md_cell_count(stripped)
+            head = _strip_quote_prefix(stripped)
+            following = _strip_quote_prefix(following_raw)
+            if not head.startswith("|") or not TABLE_SEP_RX.match(following):
+                index += 1
+                continue
+            declared = md_cell_count(head)
             tables += 1
             cursor = index + 2
             while cursor < len(lines):
-                row = lines[cursor].strip()
-                if row.startswith(TABLE_FENCE_PREFIXES) or not row.startswith("|"):
+                row_raw = lines[cursor].strip()
+                if row_raw.startswith(TABLE_FENCE_PREFIXES) or _quote_depth(row_raw) != head_depth:
+                    break
+                row = _strip_quote_prefix(row_raw)
+                if not row.startswith("|"):
                     break
                 actual = md_cell_count(row)
                 if actual != declared:
