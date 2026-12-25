@@ -192,11 +192,15 @@ def test_ci_step_names_with_bare_inner_colon_are_rejected():
 
 
 def test_ci_push_trigger_surface_covers_the_authoring_branch():
-    """12-10 拍板：hzg 必须在 push 触发面里。
+    """12-10 拍板：hzg 必须在 push 触发面里；12-25 追加第 4 条线 feat/isaca-control-coverage。
 
     此前只列 main／dev，两次推 hzg 实测零 run（`gh run list` 按 headSha 查不到）。这类
     回退最阴：CI 没跑不等于 CI 失败，流水线上一片绿而那次提交根本没被检过。本例同时
     拒绝「触发面写法被改动却没来看我」——正则取不到就明确报错，不当成通过。
+
+    12-25 扩面（方向**变严**，不是放宽）：该线曾是 11-30 至 12-08 的主力工作分支（PR
+    #2–#6 均从它开出），直接推它而不开 PR 时 push 事件零 run。断言仍取**精确相等**而非
+    「包含 hzg 即可」，守护强度不变——触发面再变仍须有人来看。
     """
     import re
 
@@ -204,4 +208,4 @@ def test_ci_push_trigger_surface_covers_the_authoring_branch():
     assert match, "找不到 on.push.branches：触发面形态变了，请同步更新本例而不是让它静默放行"
 
     branches = [item.strip() for item in match.group(1).split(",") if item.strip()]
-    assert branches == ["main", "dev", "hzg"], branches
+    assert branches == ["main", "dev", "hzg", "feat/isaca-control-coverage"], branches
