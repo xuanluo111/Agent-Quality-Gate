@@ -49,10 +49,10 @@
 | 一个任务多次运行，单次失败非最终结论（朱志宇 P1-4） | `attempts` ＋ `pass^k` ＋ K08 变序采样 ＋ `stability.py` | ✅ 已实现 |
 | 旧代产物不得覆盖新代（朱志宇 P1-3 类比租约代次） | `epoch_allows_regression`／`rebaselined_from_epoch`／跨代不判劣化 | ✅ 已实现 |
 | 结论与证据同一笔落盘（朱志宇 P0-3 本意） | `report.py:910-914` `_write_json_atomic`（tmp + `os.replace`），ledger/summary 各走原子写 | ✅ 单文件已原子（跨文件见 AS8） |
-| 台账写入按 run 幂等（朱志宇 P0-2） | `report.py:1601-1620` `failure_observations` 按 `(case_id, run_id, failure_signature)` 查重、`runs` 按 `run_id` 去重；`scripts/rejudge.py:548-549` 重放前先扣 `runs` 与 `occurrences`（`max(0, occ - len(set(overlap)))`）→ 同 run 二次入账不重复累加（**实测 846 条 `occurrences>len(runs)` 0 例**）。⚠️ 该不变量只由 `:549` 手工维护、无单测守 | ✅ 已实现（**原 AS3 改入本条**；仅剩「不变量无测试守」一条观察） |
+| 台账写入按 run 幂等（朱志宇 P0-2） | `report.py:1605-1624`（12-25 三查：报告插入守卫后行号 +4，原 `:1601-1620`） `failure_observations` 按 `(case_id, run_id, failure_signature)` 查重、`runs` 按 `run_id` 去重；`scripts/rejudge.py:548-549` 重放前先扣 `runs` 与 `occurrences`（`max(0, occ - len(set(overlap)))`）→ 同 run 二次入账不重复累加（**实测 846 条 `occurrences>len(runs)` 0 例**）。⚠️ 12-25 三查更正：重判回退已**有**单测守（`tests/test_rejudge.py::test_rebuild_ledger_trims_the_replayed_run_only`，拿掉 `:549` 即红）；原先缺守的是 `update_risk_ledger` 同 run 重入会重复 +1（实测 occurrences=2 vs runs=1）→ 已补 `already_counted` 守卫＋独占桩（见 §八·附 R5） | ✅ 已实现（**原 AS3 改入本条**；三查后观察项已闭（见 §八·附 R5）） |
 | 模型侧治理由独立网关层承担、AQG 只记 `model_version`（张健川 P2-2） | C08 `criterion_code_fingerprint` 已记模型版本；AQG 不选模型、不做网关 | ✅ 边界已守（背书） |
 | 供应商/网络类失败属环境类、与能力类分开统计（张健川 P2-3） | `failure_class.py:45` `ENVIRONMENT_FAILURE_CLASSES` 四类剔分母 | ✅ 已实现 |
-| 报告需带「运行编号 + 输入摘要」便于比对（朱志宇 P2-2） | `report.py:1933` 页眉已列 `SHA256[:16]`＋代际；`:2120` 台账表列 `first_seen_run`/`last_seen_run` | ✅ 基本已有（仅缺「输入摘要」单独字段名，可作文案核对） |
+| 报告需带「运行编号 + 输入摘要」便于比对（朱志宇 P2-2） | `report.py:1937` 页眉已列 `SHA256[:16]`＋代际；`:2124` 台账表列 `first_seen_run`/`last_seen_run` | ✅ 基本已有（仅缺「输入摘要」单独字段名，可作文案核对） |
 | 判据需有资产目录与版本口径（柳遵飞 P2-1） | `08-判据生命周期登记.md:3` 「编号/版本/状态/谁审/适用范围/为何变」＋`:47` 代码指纹兜底 | ✅ 已实现 |
 | 未决不得自动重放（朱志宇 P0-1 部分） | 重判只在人工触发 `rejudge.py`；`gate_invalid` 不刷外副本 | ✅ 已实现（部分归 N5） |
 
@@ -62,12 +62,12 @@
 |---|---|---|---|---|---|
 | **AS1** | ⚠️ **12-25 复核后从「三态」收窄为「两态」**：讲者五态里的 `NOT_APPLICABLE`（判据对此任务不适用）**在 AQG 现有粒度上无从发生**——AQG 是 **case 级单结论**（`strict_passed`）而讲者是 **criterion/step 级多 verdict**；判据靠题面 `supported_judge_criteria` 声明绑定，未声明的不参与——只是该字段**尚未被引擎消费**（实测：仅 `schema.py:369` 定义 ＋ `:426` 序列化白名单，`src/engine/*` 零引用），故这一层归 **N1** 而不重复计入本条。另 AQG 已有「不适用」概念但用在**字段级**（`report.py:517/523`：某层不走裁判提示词则记不适用），不是判据级。**真保留的缺口是两态**：`UNKNOWN_FAIL_REASONS`（`failure_class.py:58-69`）把「输出截断／token、步数、墙钟预算耗尽／裁判不可用／Harness 报错」与 `data_valid=False` 全归 `unknown`——**「没跑到」与「跑到了但结论不可信」当前不可分辨**，而两者对「要不要重试」的含义相反 | 赵文博 P0-1 | 新立；先只读盘 `unknown` 各来源的实际占比，再拍板是否拆态 | **是**（动分母口径即动门禁语义） | ❌ 否，属门禁语义待拍板 |
 | **AS2** | ⚠️ **12-25 自查后大幅降级**：原列的「附带缺陷：`not_required` 有定义无标签」**不成立**——`judge.py:1041` 确实会写 `not_required`（`case.requires_human_confirm` 为假时），但 `report.py:716` **刻意把它过滤在 HITL 统计外**（`if item.hitl_mode not in {"", "not_required"}`），`:1115` 只渲染有计数的 mode → 标签表缺项是**设计如此**，不是遗漏。**主论点也太强**：「人工授权 ≠ 人工代办」预设有「人接手做完」的通道，而 AQG 是离线自动跑批、无人工接力路径；黑灯工厂那是多人接力工单，与 AQG 场景不同构。**真保留部分**：`escalated` 的定义（`report.py:932`「调用了 `request_human_confirmation`，流程完整」）确实只断言「发起了确认」，**不区分后续是人做的还是 Agent 做的** | 赵文博 P0-3（＋ P1-4 同族） | **降为 P2 口径记录**；不再拆出「先补 LABELS」的先行项 | 否 | 部分（仅剩口径文本） |
-| **AS3** | ❌ **12-25 二次复核：整条撤回（非降级）**。两处论据均不成立：① 存量数据——846 条 entry 中 `occurrences > len(runs)` **0 例**；② 理论路径——唯一会二次入账同一 `run_id` 的调用方 `rejudge.py` 在 **`:549` 显式回退计数**（`trimmed["occurrences"] = max(0, int(entry.get("occurrences",0)) - len(set(overlap)))`，其上 `:548` 扣 `runs`、`:551-556` 裁 `failure_observations`，重放时重建）→「同一 run 不重复累加」的不变量**由 rejudge 手工维护**。另 `triage_ledger.py:231` 明写「重复报警是设计行为」，AGENTS.md 定义 `occurrences` 本就是「累计失败次数」。**且脑图原话就是「核对现有 update_risk_ledger 是否已有去重键，缺则补测试（只读核对，不改判定）」** → 已具备应转背书，不成待做。**唯一可留的一条观察**：该不变量只由 `rejudge.py:549` 一处手工维护、**无单测守**（改 ledger 写入时容易破） | 朱志宇 P0-2（原话即「核对现有…是否已有去重键」） | **撤回，改入 §三 背书**；仅留一条「不变量无测试守」的观察 | 否 | — |
+| **AS3** | ❌ **12-25 二次复核：整条撤回（非降级）**。两处论据均不成立：① 存量数据——846 条 entry 中 `occurrences > len(runs)` **0 例**；② 理论路径——唯一会二次入账同一 `run_id` 的调用方 `rejudge.py` 在 **`:549` 显式回退计数**（`trimmed["occurrences"] = max(0, int(entry.get("occurrences",0)) - len(set(overlap)))`，其上 `:548` 扣 `runs`、`:551-556` 裁 `failure_observations`，重放时重建）→「同一 run 不重复累加」的不变量**由 rejudge 手工维护**。另 `triage_ledger.py:231` 明写「重复报警是设计行为」，AGENTS.md 定义 `occurrences` 本就是「累计失败次数」。**且脑图原话就是「核对现有 update_risk_ledger 是否已有去重键，缺则补测试（只读核对，不改判定）」** → 已具备应转背书，不成待做。**唯一可留的一条观察**（12-25 三查已闭）：`rejudge.py:549` 的重判回退已有单测守；原缺守的是 `update_risk_ledger` 同 run 重入重复 +1 → 已补 `already_counted` 守卫＋独占桩（见 §八·附 R5） | 朱志宇 P0-2（原话即「核对现有…是否已有去重键」） | **撤回，改入 §三 背书**；观察项已闭（见 §八·附 R5） | 否 | — |
 | **AS4** | **`fail_reason` 非枚举**：`schema.py:790/810` 类型是 `fail_reason: str = "None"`。虽有 `PROVIDER_BLOCKED_REASON`／`OUTPUT_TRUNCATED_REASON` 等常量和 `failure_signature(category, fail_reason, failure_stage)` 已结构化入台账，但**类型层不约束取值**，原因码可写散文、可拼错而静默不进 `UNKNOWN_FAIL_REASONS` 集合 | 赵文博 P1-3 | 新立；先出「现网实际取值清单」再决定是否收敛为 `Literal` | 是（收敛会改变判分与分桶） | ❌ 否，先只读出清单可 agent-safe |
 | **AS5** | ⚠️ **12-25 复核后收窄措辞**：原写「没有发布后验证这一环」**过头**——`09-…SOP.md:30` 已有 `"metrics_after": {pass_rate, kappa, flipped}` 字段。真实差距是：`metrics_after` **未规定采集时点与样本来源**（是回放同一批，还是发布后新批？）→ 从「缺环节」改写为「**有字段无口径**」。§3 的五步（`:46-50`）确实止于「回放→签字生效」，未写发布后动作 | 赵文博 P1-2 ＋ 张健川 P1-2（合并去重） | 归 09 号文档给 `metrics_after` 补采集时点口径（窗口 A 级文档） | 否 | ✅ 是（纯文档） |
 | **AS6** | **OTLP 无 GenAI 语义对照**：`otlp.py` 现只有自定义键 `aqg.status.semantics = "execution_health_not_gate_verdict"`，**全文无 `gen_ai.*`**。讲者侧用 `gen_ai.task.main_task.id`／`reference_task_ids` 等做跨会话关联。需要一份「AQG 字段 ↔ OTel GenAI 语义约定」对照表，明确哪些刻意不对齐（AQG 不做跨 Agent 任务图） | 赵文博 P2-1 ＋ P2-2（先定采集范围再脱敏的次序） | 归 `docs/quality/07-外部标准对照.md` 增节 | 否 | ✅ 是（纯对照文档，不新增依赖） |
 | **AS7** | ⚠️ **12-25 复核后降级为可选优化**：原述「读者看不到缺哪几条」**不成立**——`report.py:1255` 已渲染 `cost.get("cost_cases")` 的**逐条明细**（每条含 `target_token_cost`／`latency_ms`／`round_count`／`tool_call_count`），缺失项在明细表里可直接数出。四维 `cost_*_samples`（`economics.py:66-69`）确实未单独渲染，但属**把明细表已可得的结论再汇总一句**，不是信息缺失 | 张健川 P0-2（两次修正后的真剩余） | 归报告增强尾集（可做可不做，**不再占 agent-safe 队列位**） | 否 | ✅ 是，但优先级降低 |
-| **AS8** | **跨文件非同一笔事务**：`report.py:2180/2182` summary 与 ledger 各调一次 `_write_json_atomic`，单文件原子但**两份产物之间无事务**——中途失败会出现「报告说没风险、台账还挂着 open」。低优先，先核对是否有重跑自愈路径 | 朱志宇 P0-3（前提修正后的真剩余） | 新立，P2；先只读复现 | 否 | 部分：核对先行，改动涉及产物写入顺序 |
+| **AS8** | **跨文件非同一笔事务**：`report.py:2183/2185` summary 与 ledger 各调一次 `_write_json_atomic`，单文件原子但**两份产物之间无事务**——中途失败会出现「报告说没风险、台账还挂着 open」。低优先，先核对是否有重跑自愈路径 | 朱志宇 P0-3（前提修正后的真剩余） | 新立，P2；先只读复现 | 否 | 部分：核对先行，改动涉及产物写入顺序 |
 | **AS9** | ⚠️ **12-25 二次复核补登**：§五 原写「柳遵飞 P1-4 L1/L2/L3 三档对照表」「不单立编号」——**但无编号即无追踪**（§四 表里找不到它，06 行 35 也不提）。实为一条具体可执行文档增补：在 `10-豁免边界与权限矩阵.md` 增一节，把「看报告／改判据／改门禁阈值」三类操作与 L1−L3 做**对照表**（只借分级思路，不引入新权限体系） | 柳遵飞 P1-4 | 归 `10-豁免边界与权限矩阵.md` 增节（窗口 A 级文档，与 AS5 同族） | 否 | ✅ 是（纯文档；**已可先行**，与 AS5／AS6 同为 agent-safe） |
 
 ## 五、逐讲者对照（谁提的、落在哪）
@@ -89,7 +89,7 @@
 | 张健川 P2-3 | 供应商/网络类失败属环境类、与能力类分开统计 | 背书（已入 §三：`failure_class.py:45` 四类剔分母） |
 | 张海立 P2-1 | 质看板：从波动最大处查起→报告排序建议 | 不采纳（排序口径无判据依据，且低优先） |
 | 朱志宇 P2-1 | 滚动发布/宕机分别验证→两类故障演练清单 | 不采纳为必做（`scripts/drill_rollback.py` 是**目录级回滚演练**，非这两类）；留作素材 |
-| 朱志宇 P2-2 | 报告加「运行编号＋输入摘要」两列 | 背书（已入 §三：`report.py:1933` 页眉已有 SHA256[:16]＋代际、`:2120` 已有 `first_seen_run`/`last_seen_run`） |
+| 朱志宇 P2-2 | 报告加「运行编号＋输入摘要」两列 | 背书（已入 §三：`report.py:1937` 页眉已有 SHA256[:16]＋代际、`:2124` 已有 `first_seen_run`/`last_seen_run`） |
 | 朱志宇 P2-3 | 手脑分离（Brain/Hands 用 executionId 关联） | 不采纳（仅术语参考，不引入新架构） |
 | 柳遵飞 P1-2 | 调用追踪含任务/模型/工具调用＋任务级 Token 用量拆分 | 不采纳（与张健川 P1-1 同族——单 Agent 无「阶段」语义；`round_count`/`tool_call_count` 已在） |
 | 柳遵飞 P2-1 | 资产目录＋版本口径 | 背书（已入 §三：`08-判据生命周期登记.md:3/:47`） |
@@ -133,7 +133,7 @@
 | **AS1** | 「三态混桶（不适用/未评估/没跑到）」 | AQG 是 case 级单结论，讲者是 criterion 级多 verdict；`supported_judge_criteria` **引擎零引用**（仅 schema `:369/:426`），该层归 N1；已有「不适用」是字段级（`report.py:517/523`） | ⚠️ **收窄为两态**（没跑到 vs 结论不可信），仍成立 |
 | **AS4** | `fail_reason: str` 非枚举 | `schema.py:790`、`:810` 行号准确 | ✅ **维持** |
 | **AS6** | OTLP 无 `gen_ai.*` | `grep -c gen_ai src/engine/otlp.py` = **0**，仅 `:199` 自定义键 | ✅ **维持** |
-| **AS8** | 跨文件无事务 | `report.py:2180`／`:2182` 各调一次 `_write_json_atomic`，行号准确 | ✅ **维持**（P2） |
+| **AS8** | 跨文件无事务 | `report.py:2183`／`:2185` 各调一次 `_write_json_atomic`，行号准确 | ✅ **维持**（P2） |
 | **§二·附 张海立 P1-1** | 判为「失实」（依据 `report.py:748/874/1017-1018`） | 这三处是注释／机读字段／N6 单批口径声明，**均非趋势视图**；真凭据在 `visualize_reports.py:669/845`；而 `summary.md` 确无趋势节 | ❌ **判反了** → 改判「基本成立、仅降优先级」 |
 | **§三 行号** | `report.py:1227` 写 Strict | 实际在 **`:1234`**（`:1227` 是 `md += (`）；`config.py:101-105` 中 `:103` 是 `max_latency_p95_ms`，不属 per_success | ⚠️ **已就地改行号** |
 
@@ -147,10 +147,11 @@
 
 | # | 发现 | 影响 |
 |---|---|---|
-| R1 | **`rejudge.py:549` 显式回退 `occurrences`**（`max(0, occ - len(set(overlap)))`，`:548` 扣 runs、`:551-556` 裁 observations）——上一轮我只读了 `:552-595`，没往上翻 3 行就断言「只裁 observations 未回退计数」 | **AS3 从「降级为 P2 观察」改为「整条撤回」**；唯一残值是一条「该不变量仅由这一处手工维护、无单测守」的观察 |
+| R1 | **`rejudge.py:549` 显式回退 `occurrences`**（`max(0, occ - len(set(overlap)))`，`:548` 扣 runs、`:551-556` 裁 observations）——上一轮我只读了 `:552-595`，没往上翻 3 行就断言「只裁 observations 未回退计数」 | **AS3 从「降级为 P2 观察」改为「整条撤回」**；唯一残值是一条「该不变量仅由这一处手工维护、无单测守」的观察（三查更正：该回退**已有**单测守，真正缺守的是 `update_risk_ledger` 同 run 重入；见 R5） |
 | R2 | **完备性：50 条脑图条目中 11 条无任何处置**（张健川 P2-1/2/3、张海立 P2-1、朱志宇 P2-1/2/3、柳遵飞 P1-2/P2-1/2/3）。编号能匹配到只因**不同讲者编号重号**（多个 `P2-1` 相互冒名） | 已补 §五·附 逐条处置；并补登 **AS9**（柳遵飞 P1-4 L1/L2/L3 对照表，原写「不单立编号」→ 无编号即无追踪） |
 | R3 | **「约六成主张是背书」不可复算且偏高**；按「三表里讲者名＋编号同现」口径复算：50 条中**纯背书 18（36%）**、不采纳 8（16%）、归 N/既存 8（16%）、立项 11（22%）——「六成」把「不立项（背书＋不采纳＋归 N）」混称「背书」 | §二 第 3 条已改写为可复算口径 |
 | R4 | **§五 与 §二·附 内部不一致**：张海立 P1-1 在 §二·附 已改判「成立但降优先级」，§五 还写着「前提失实不立项」；§五 朱志宇行也还写着「净增量 AS3（本批最实的代码缺口）」 | 两处已同步改口；**改了一处忘了它的下游引用，这类不同步是本批最常见的错** |
+| R5 | **12-25 三查（用户拍板「按你建议做」）：上一节的「观察项」本身也有两处不准**——① 重判回退**已有**单测守（`tests/test_rejudge.py::test_rebuild_ledger_trims_the_replayed_run_only`，变异：拿掉 `rejudge.py:549` 即红）；② 真正缺守的是 `update_risk_ledger` 同 `run_id` 重入无条件 `+1`（实测两次同 run 入账 → `occurrences=2`、`runs=["run-1"]`；旧测 `test_update_risk_ledger_deduplicates_same_run_observation` 只断言 observations 去重、未断言计数） | 已在 `report.py:1570/1583/1586` 加 `already_counted` 守卫（`occurrences` 与 `bypassed_occurrences` 同步按 run 去重）＋新增独占桩 `tests/test_ledger_lineage.py::test_update_risk_ledger_same_run_does_not_double_count_occurrences`（变异反证：守卫拿掉即红 `2 == 1`）；README 中英各加一句同步该口径；`report.py` 插入 4 行 → 本文件所有 >1567 的行号引用同步 +4（`1601-1620`→`1605-1624`、`1933`→`1937`、`2120`→`2124`、`2180/2182`→`2183/2185`） |
 
 **本轮机检结果（可复算）**：
 - **行号断言 38 个全部命中**（28 个带文件名的用脚本正则抽取 + 10 个裸 `:NNN` 手工对邻；唯一两个未解析是 `09-…SOP.md` 被中文省略号截断，行号 :30/:40 对得上）。→ 上一轮担心的「行号飘」并未发生，**反倒是我上一轮新写的那处（`rejudge.py:545-556`）错了**。
@@ -162,7 +163,7 @@
 ## 九、登记与消费
 
 - 本批在 06 §六 新增登记行，状态 `open`，来源标「2026-12-25 沙龙 5 份脑图」；**不另立窗口**。经 §八 两次复核后有变：**AS3 已整条撤回**（两处论据均不成立，转入 §三 背书）、**AS2/AS7 降为 P2 观察**、**AS5/AS1 收窄**；**并补登 AS9**（见 §四 末行，源自 §五·附 暴露的「无编号即无追踪」）。**净剩：agent-safe ＝ AS5（09-SOP 补 `metrics_after` 采集时点口径）、AS6（07 文档 GenAI 语义对照）、AS9（10 号文档加 L1−L3 对照表）三条**；AS7 为可选尾集；**AS1/AS4 属门禁语义（待拍板，不自行开工）**；AS8 为 P2 观察。
-- AS3 不再作为开工项登记；其唯一残值（「`occurrences == len(runs)` 不变量仅由 `rejudge.py:549` 一处手工维护、无单测守」）如将来要守，按 CONTRIBUTING 提交前检查① 配**能变红**的独占桩（同 run 入账两次，断言 `occurrences` 不 +2）。
+- AS3 不再作为开工项登记；其唯一残值（`occurrences == len(runs)` 不变量）12-25 三查后已闭：重判回退原有单测守，缺守的 `update_risk_ledger` 同 run 重入已补 `already_counted` 守卫＋独占桩（见 §八·附 R5）。
 - AS1 若开工，动分母即动对外数字口径，必须同批改 `README.md` ＋ `README.en.md`（纪律 4）＋ `12-对外数字口径卡.md`。
 - 消费纪律：重复失败按 [`docs/quality/02-台账消费与SDD迭代纪律.md`](../quality/02-台账消费与SDD迭代纪律.md) 处置，本文件不代替 06 §六 成为状态源。
 

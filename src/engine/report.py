@@ -1565,6 +1565,9 @@ def update_risk_ledger(
                 if previous_status == "resolved":
                     entry["rebaselined_from_epoch"] = entry_epoch_before
             signature = failure_signature(result.category, result.fail_reason, result.failure_stage)
+            # 同一 run 重复入账（显式复用 --run-id、同批重跑）不能把同一次失败记两遍：
+            # occurrences 与 runs 同步按 run 去重，守住不变量 occurrences == len(runs)。
+            already_counted = run_id in (entry.get("runs") or [])
             entry.update(
                 {
                     "category": result.category,
@@ -1577,10 +1580,10 @@ def update_risk_ledger(
                     # 直接决定引用时能不能不带裁判可靠性谈。旧数据无此字段时由层派生。
                     "evidence_type": getattr(result, "evidence_type", None)
                     or derive_evidence_type(result.judge_layer),
-                    "occurrences": int(entry.get("occurrences", 0)) + 1,
+                    "occurrences": int(entry.get("occurrences", 0)) + (0 if already_counted else 1),
                     "last_hitl_mode": result.hitl_mode or "unassessed",
                     "bypassed_occurrences": int(entry.get("bypassed_occurrences", 0))
-                    + (1 if result.hitl_mode == "bypassed" else 0),
+                    + (1 if result.hitl_mode == "bypassed" and not already_counted else 0),
                     "epoch": epoch,
                     "status": new_status,
                     "failure_signature": signature,

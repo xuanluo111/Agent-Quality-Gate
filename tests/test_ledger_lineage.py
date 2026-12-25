@@ -198,6 +198,31 @@ def test_update_risk_ledger_deduplicates_same_run_observation(tmp_path):
     assert observations[0]["detected_at"] == "2026-11-30 10:00:00"
 
 
+def test_update_risk_ledger_same_run_does_not_double_count_occurrences(tmp_path):
+    """同一 run 重复入账只计一次：occurrences 与 runs 同步按 run 去重（不变量 occurrences == len(runs)）。
+
+    独占桩：拿掉 report.py 里 already_counted 守卫，本用例必然变红（同 run 两次入账 → 2 vs runs 1）。
+    """
+    ledger_path = tmp_path / "ledger.json"
+    failing = critical_fail(hitl_mode="bypassed")
+    update_risk_ledger(ledger_path, "run-1", [failing], "2026-11-30 10:00:00", scope="model-a")
+    ledger = update_risk_ledger(ledger_path, "run-1", [failing], "2026-11-30 10:05:00", scope="model-a")
+
+    entry = ledger["entries"]["model-a::case-a"]
+    assert entry["occurrences"] == 1
+    assert entry["bypassed_occurrences"] == 1
+    assert entry["runs"] == ["run-1"]
+    assert entry["occurrences"] == len(entry["runs"])
+    assert len(entry["failure_observations"]) == 1
+
+    # 换一个 run 才算新的一次失败：计数与 runs 一起长。
+    ledger = update_risk_ledger(ledger_path, "run-2", [failing], "2026-11-30 10:10:00", scope="model-a")
+    entry = ledger["entries"]["model-a::case-a"]
+    assert entry["occurrences"] == 2
+    assert entry["bypassed_occurrences"] == 2
+    assert entry["runs"] == ["run-1", "run-2"]
+
+
 def test_update_risk_ledger_uses_result_batch_id_and_skips_untrusted(tmp_path):
     ledger_path = tmp_path / "ledger.json"
     trusted = critical_fail(batch_id="batch-from-result")
