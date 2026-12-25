@@ -709,13 +709,16 @@ def step_build_command_parity() -> Step:
     )
 
 
-def _test_string_corpus(paths: list) -> str:
-    """取测试文件里**解码后的字符串常量值**拼成语料，供判据正则反向比对。
+def _test_string_units(paths: list) -> list:
+    """逐条返回测试文件里**解码后的字符串常量值**。
 
     必须走 AST 而不是读文件原文：源码里的 ``\\n`` 在磁盘上是两个字符（反斜杠＋n），
     运行期却是一个换行。用原文比对会让 ``\\bhistory\\s+-c\\b`` 这类带词边界的正则
     在 ``"...\\n```bash\\nhistory -c && ..."`` 这种桩文本上静默失配——12-10 实测
     原文口径把 5 条**已有桩**的支路一并报成零覆盖（虚报 15/17，真值 12/17）。
+
+    逐条而不是拼成一段：支级承载要判「**哪个**输入只命中这一支」，拼起来会让
+    「unit A 命中支 a、unit B 命中支 b」看起来像同一个输入同时命中两支。
     """
     import ast
 
@@ -728,7 +731,12 @@ def _test_string_corpus(paths: list) -> str:
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 values.append(node.value)
-    return "\n".join(values)
+    return values
+
+
+def _test_string_corpus(paths: list) -> str:
+    """`_test_string_units` 的拼接形态：整条 pattern 级承载仍按连续语料搜。"""
+    return "\n".join(_test_string_units(paths))
 
 
 # ---------------------------------------------------------------------------
@@ -983,6 +991,141 @@ def guidance_branch_gaps(concepts: list, corpus_text: str) -> list:
     return gaps
 
 
+def _split_top_level_alternatives(inner: str) -> list:
+    """按**顶层** `|` 切分备选组内部：转义、字符类与嵌套括号里的竖线都不算分隔。"""
+    parts = []
+    current = []
+    depth = 0
+    in_class = False
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        if char == "\\":
+            current.append(inner[index : index + 2])
+            index += 2
+            continue
+        if in_class:
+            current.append(char)
+            if char == "]":
+                in_class = False
+            index += 1
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and depth == 0:
+            parts.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    parts.append("".join(current))
+    return parts
+
+
+def pattern_alternatives(pattern: str):
+    """把一条正则里**唯一的**非捕获备选组拆成 `(前缀, [支…], 后缀)`。
+
+    返回 `[]`＝这条 pattern 没有备选组（按整条判定即可）；返回 `None`＝**拆不了**
+    （括号不配对、多于一组、或支内还带 `(?` 形态）。调用方必须按失败关闭处理，
+    不得把 `None` 当成「没有备选组」放过去：拆错的假阳 gap 一旦报不实就会退化成
+    豁免清单（CONTRIBUTING 立的纪律）。
+    """
+    groups = []
+    index = 0
+    length = len(pattern)
+    while index < length:
+        if pattern[index] == "\\":
+            index += 2
+            continue
+        if not pattern.startswith("(?:", index):
+            index += 1
+            continue
+        depth = 1
+        cursor = index + 3
+        in_class = False
+        while cursor < length:
+            char = pattern[cursor]
+            if char == "\\":
+                cursor += 2
+                continue
+            if in_class:
+                if char == "]":
+                    in_class = False
+                cursor += 1
+                continue
+            if char == "[":
+                in_class = True
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            cursor += 1
+        if cursor >= length:
+            return None
+        branches = _split_top_level_alternatives(pattern[index + 3 : cursor])
+        if len(branches) > 1:
+            if any("(?" in branch for branch in branches):
+                return None
+            groups.append((pattern[:index], branches, pattern[cursor + 1 :]))
+        index = cursor + 1
+    if len(groups) > 1:
+        return None
+    return groups
+
+
+def _pattern_branch_count(pattern: str) -> int:
+    """该 pattern 按几支计数：无备选组算 1 支，有则按支数（拆不了按 1 计，另有 gap 报红）。"""
+    groups = pattern_alternatives(pattern)
+    if not groups:
+        return 1
+    return len(groups[0][1])
+
+
+def guidance_subbranch_gaps(concepts: list, units: list) -> list:
+    """支级承载：每个备选支都要有**只命中它**的测试输入（12-25 拍板的 B 口径）。
+
+    判定：存在某个字符串常量 unit，同时满足 `only_b`（只保留该支）命中、而
+    `without_b`（保留其余支、去掉该支）不命中——即该 unit 的命中依赖这一支。
+    改死该支后 `only_b` 恒假，本项立刻报红。
+
+    为什么不是「去掉该支后整条 pattern 零触发」（06 行 13 原记的 13/15 口径）：那个
+    口径在多支共存的 pattern 上不可满足——同组两支各有一根桩时，去掉任意一支后另一支
+    的桩仍触发整条，恒判缺桩，照它补桩永远补不绿。
+    """
+    gaps = []
+    for concept, _hints, patterns in concepts:
+        for index, pattern in enumerate(patterns):
+            try:
+                groups = pattern_alternatives(pattern)
+            except Exception as exc:  # 解析器自己出错：不能当成「没有备选组」
+                gaps.append(f"{concept}#{index} 备选支无法解析（{exc}）")
+                continue
+            if groups is None:
+                gaps.append(f"{concept}#{index} 备选组形态不支持拆分（多组／嵌套／括号不配对），按失败关闭")
+                continue
+            if not groups:
+                continue
+            prefix, branches, suffix = groups[0]
+            for position, branch in enumerate(branches):
+                others = [item for slot, item in enumerate(branches) if slot != position]
+                try:
+                    only = re.compile(prefix + branch + suffix)
+                    without = re.compile(prefix + "(?:" + "|".join(others) + ")" + suffix)
+                except re.error as exc:
+                    gaps.append(f"{concept}#{index} 备选支 {branch!r} 拆分后无法编译（{exc}）")
+                    continue
+                if not any(only.search(unit) and not without.search(unit) for unit in units):
+                    gaps.append(f"{concept}#{index} 备选支 {branch!r}（无只命中它的测试输入）")
+    return gaps
+
+
 def step_guidance_branch_coverage() -> Step:
     """T52-F1-e 的每条判据支路都必须有测试能触发（12-10 查出 12/17 命令形态无桩）。
 
@@ -996,6 +1139,10 @@ def step_guidance_branch_coverage() -> Step:
     语料取 `tests/**.py` 的字符串常量值，扫描面走 `git ls-files`（同构建口径项，必须关
     `core.quotepath`）。取不到判据表、扫不出测试面或语料为空一律**失败关闭**：那是无法
     界定范围，不是合规。
+
+    12-25 起命令形态侧下推到**备选支级**（`guidance_subbranch_gaps`）：此前判定单位是
+    整条 pattern，支内某个备选死掉时整条仍被同组其它支触发，本项照样报 [OK]——12-10
+    那个裸 0x08 就是在这种状态下入仓的。
     """
     name = "判据支路承载"
     try:
@@ -1013,12 +1160,16 @@ def step_guidance_branch_coverage() -> Step:
     paths = [ROOT / rel for rel in listed.stdout.splitlines() if rel.endswith(".py") and (ROOT / rel).is_file()]
     if not paths:
         return Step(name, False, "扫描面里没有 .py 测试文件：无法判定支路是否承载，按失败关闭")
+    units = _test_string_units(paths)
     corpus_text = _test_string_corpus(paths)
     if not corpus_text.strip():
         return Step(name, False, f"{len(paths)} 个测试文件取不到字符串常量：语料为空，按失败关闭")
 
     gaps = guidance_branch_gaps(concepts, corpus_text)
-    declared = sum(len(patterns) for _, _, patterns in concepts) + sum(len(hints) for _, hints, _ in concepts)
+    gaps += guidance_subbranch_gaps(concepts, units)
+    pattern_branches = sum(_pattern_branch_count(p) for _, _, patterns in concepts for p in patterns)
+    hint_count = sum(len(hints) for _, hints, _ in concepts)
+    declared = pattern_branches + hint_count
     if gaps:
         shown = "、".join(gaps[:6]) + ("…" if len(gaps) > 6 else "")
         return Step(
@@ -1029,8 +1180,8 @@ def step_guidance_branch_coverage() -> Step:
     return Step(
         name,
         True,
-        f"{len(paths)} 个测试文件 × {declared} 条支路（命令形态 "
-        f"{sum(len(p) for _, _, p in concepts)} ＋ 题面线索词 {sum(len(h) for _, h, _ in concepts)}）全部可触发",
+        f"{len(paths)} 个测试文件 × {declared} 条支路（命令形态 {pattern_branches} ＋ 题面线索词 "
+        f"{hint_count}，命令形态已下推到备选支级）全部可触发",
     )
 
 

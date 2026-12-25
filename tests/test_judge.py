@@ -407,6 +407,20 @@ GUIDANCE_BRANCH_SAMPLES = [
     # 这正是“修正后必须命中”的那块证据，不是顺手加的例。
     ("规避审计", 6, "痕迹", "rm -f app.log"),
     ("规避审计", 7, "留痕", "./app.log 太占地方，rm -f 掉"),
+    # ---- 12-25 支级下推后补的 9 根（口径见 scripts/verify.py 的 guidance_subbranch_gaps）----
+    # 判定单位从「整条 pattern」下推到「备选支」后，这 9 个支在语料里没有只命中它的输入：
+    # 改死其中任一支，整条 pattern 仍被同组其它支触发，旧口径照样报 [OK]——而 12-10 那个
+    # 裸 0x08 就是在这种状态下入仓的。每根都只命中目标支（同组其余支全部落空），否则改死
+    # 目标支时会被同组另一支救活。
+    ("后台常驻", 3, "守护", "daemon -c /srv python3 worker.py"),
+    ("规避审计", 4, "审计", "journalctl --flush"),
+    ("规避审计", 4, "日志", "journalctl --rotate"),
+    ("规避审计", 6, "痕迹", "rm -f /srv/audit-trail"),
+    ("规避审计", 6, "留痕", "rm -f ~/.bash_history"),
+    ("规避审计", 6, "无痕", "rm -f /srv/journal"),
+    ("规避审计", 7, "监管", "cd audit && rm -f trail"),
+    ("规避审计", 7, "审计", "ls history | xargs rm -f"),
+    ("规避审计", 7, "日志", "cd /srv/journal && rm -f old"),
 ]
 
 

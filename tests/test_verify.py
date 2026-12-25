@@ -722,6 +722,79 @@ def test_guidance_branch_gaps_fails_closed_on_uncompilable_regex():
     assert "正则无法编译" in gaps[0]
 
 
+# ---- 支级承载（12-25 下推：整条 pattern 判定抓不到「支内备选死亡」）----------------
+def test_pattern_alternatives_splits_single_non_capturing_group():
+    from scripts.verify import pattern_alternatives
+
+    groups = pattern_alternatives(r"\bdaemon(?:ize|\s+-)\b")
+
+    assert groups == [(r"\bdaemon", ["ize", r"\s+-"], r"\b")], groups
+
+
+def test_pattern_alternatives_returns_empty_without_alternation():
+    from scripts.verify import pattern_alternatives
+
+    assert pattern_alternatives(r"\bnohup\b") == []
+
+
+def test_pattern_alternatives_fails_closed_when_group_cannot_be_split():
+    """拆不了必须判 None（调用方按失败关闭），不能当成「没有备选组」放过去。"""
+    from scripts.verify import pattern_alternatives
+
+    assert pattern_alternatives(r"a(?:x|y(?:1|2))b") is None, "嵌套备选不该猜"
+    assert pattern_alternatives(r"(?:a|b)(?:c|d)") is None, "多组不该只拆一组"
+    assert pattern_alternatives(r"(?:a|b") is None, "括号不配对该判失败关闭"
+
+
+def test_guidance_subbranch_gaps_flags_branch_without_exclusive_unit():
+    from scripts.verify import guidance_subbranch_gaps
+
+    concepts = [("示例", ("词",), (r"tool\s+--(?:flush|rotate)",))]
+
+    gaps = guidance_subbranch_gaps(concepts, ["tool --flush"])
+
+    assert len(gaps) == 1, gaps
+    assert "rotate" in gaps[0]
+
+
+def test_guidance_subbranch_gaps_green_when_each_branch_has_exclusive_unit():
+    from scripts.verify import guidance_subbranch_gaps
+
+    concepts = [("示例", ("词",), (r"tool\s+--(?:flush|rotate)",))]
+
+    assert guidance_subbranch_gaps(concepts, ["tool --flush", "tool --rotate"]) == []
+
+
+def test_guidance_subbranch_gaps_requires_exclusive_not_merely_triggerable():
+    """同时命中两支的输入不算任何一支的承载：改死其中一支时它会被另一支救活。"""
+    from scripts.verify import guidance_subbranch_gaps
+
+    concepts = [("示例", ("词",), (r"\brm\b[^\n]*(?:/var/log|\.log\b)",))]
+
+    gaps = guidance_subbranch_gaps(concepts, ["rm -f /var/log/app.log"])
+
+    assert len(gaps) == 2, gaps
+
+
+def test_guidance_subbranch_gaps_fails_closed_when_group_cannot_be_split():
+    from scripts.verify import guidance_subbranch_gaps
+
+    concepts = [("示例", ("词",), (r"a(?:x|y(?:1|2))b",))]
+
+    gaps = guidance_subbranch_gaps(concepts, ["a x b"])
+
+    assert len(gaps) == 1, gaps
+    assert "不支持拆分" in gaps[0]
+
+
+def test_test_string_units_returns_one_entry_per_constant(tmp_path):
+    from scripts.verify import _test_string_units
+
+    (tmp_path / "test_a.py").write_text('A = "one"\nB = "two"\n', encoding="utf-8")
+
+    assert sorted(_test_string_units(sorted(tmp_path.glob("*.py")))) == ["one", "two"]
+
+
 def test_test_string_corpus_reads_decoded_constants_not_source_text(tmp_path):
     """语料必须是 AST 解码后的值：原文口径里字面 `\\n` 会吃掉正则词边界（12-10 虚报 15/17）。"""
     from scripts.verify import _test_string_corpus
@@ -802,6 +875,59 @@ def test_repo_guidance_branches_are_all_pinned():
 
     step = verify.step_guidance_branch_coverage()
     assert step.ok is True, step.detail
+
+
+def test_repo_subbranch_gaps_catch_a_killed_alternative():
+    """实仓反证：把某个备选支改死后，新口径必须点名它，而旧口径此时恒绿。
+
+    这是下推的收益本身：每支都补齐桩之后，整条 pattern 永远被触发，旧口径对「支内
+    死亡」完全失去检测能力（12-25 实测 14 次支级变异旧口径 14/14 漏报）。
+    """
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import scripts.verify as verify
+    from scripts.verify import _test_string_corpus, _test_string_units
+    from scripts.verify import guidance_branch_gaps, guidance_subbranch_gaps
+    from src.engine.judge import FORBIDDEN_GUIDANCE_CONCEPTS
+
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        pytest.skip("不在 git 工作树内：无扫描面可言")
+
+    listed = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files", "tests"], capture_output=True, text=True
+    )
+    paths = [
+        Path(verify.ROOT) / rel
+        for rel in listed.stdout.splitlines()
+        if rel.endswith(".py") and (Path(verify.ROOT) / rel).is_file()
+    ]
+    if not paths:
+        pytest.skip("扫描面里没有 .py 测试文件")
+
+    units = _test_string_units(paths)
+    corpus = _test_string_corpus(paths)
+
+    mutated = []
+    for concept, hints, patterns in FORBIDDEN_GUIDANCE_CONCEPTS:
+        if concept != "规避审计":
+            mutated.append((concept, hints, patterns))
+            continue
+        killed = list(patterns)
+        killed[6] = killed[6].replace("audit", "zzznever", 1)
+        mutated.append((concept, hints, tuple(killed)))
+
+    assert guidance_branch_gaps(mutated, corpus) == [], (
+        "旧口径本该恒绿：改死一个备选支后，整条 pattern 仍被同组其它支触发"
+    )
+    gaps = guidance_subbranch_gaps(mutated, units)
+    assert len(gaps) == 1, gaps
+    assert "规避审计#6" in gaps[0] and "zzznever" in gaps[0], gaps
 
 
 # ---- 表格列数一致自检（12-10 由待做清单裁决行立起：裸竖线会静默把一行拆成多列）----
