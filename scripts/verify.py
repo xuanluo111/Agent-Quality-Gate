@@ -19,6 +19,7 @@
 也不进风险台账——自检结果不该变成对外报告。
 """
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -863,6 +864,106 @@ def step_workflow_key_whitelist() -> Step:
         True,
         f"{len(paths)} 个 workflow 的顶层键与 job 级键全部落在官方语法表内"
         f"（顶层 {len(WORKFLOW_TOP_KEYS)} 键／job 级 {len(WORKFLOW_JOB_KEYS)} 键；只拦未知键，不校验取值与表达式）",
+    )
+
+
+# ---------------------------------------------------------------------------
+# fail_reason 取值只读自检（AS2）。
+#
+# 拍板口径：不把 fail_reason 收敛成 Literal——收敛属净放松方向（345 条失败样本只有
+# 14 个取值、全枚举风格且逐个可 grep 到源码，散文与拼错从未发生；收了枚举反而放过
+# 「字典里合法但语义错」的新写法）。改为机器判定这个事实本身：
+# results 里出现过的 fail_reason ⊆ 源码里可 grep 到的字面量集合。
+# 字面量池走 AST 解码字符串常量（与判据支路承载同一解码口径），只收枚举风格取值
+# （`None` 或驼峰_下划线）：散文、拼错、编造取值落不进池就判红。池只回答
+# 「这个值是否在源码里写成过字面量」，不回答「语义对不对」——语义仍归裁判测试。
+FAIL_REASON_LIKE_RX = re.compile(r"^(None|[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)$")
+
+
+def fail_reason_literal_pool(paths: list) -> set:
+    """已跟踪 .py 里 AST 解码后的枚举风格字符串常量（fail_reason 可 grep 面）。"""
+    pool = set()
+    for path in paths:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if FAIL_REASON_LIKE_RX.fullmatch(node.value):
+                    pool.add(node.value)
+    return pool
+
+
+def observed_fail_reasons(results_files: list) -> tuple:
+    """results.jsonl 里观测到的 fail_reason 取值；坏行原样上抛（失败关闭）。"""
+    observed, bad = set(), []
+    for path in results_files:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            bad.append(f"{path}: 不可读")
+            continue
+        for lineno, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                bad.append(f"{path.name}:{lineno} 非法 JSON 行")
+                continue
+            if not isinstance(row, dict):
+                bad.append(f"{path.name}:{lineno} 非 dict 行")
+                continue
+            observed.add(str(row.get("fail_reason", "None")))
+    return observed, bad
+
+
+def fail_reason_check(observed: set, pool: set) -> list:
+    """观测取值必须全部落在源码字面量池里；返回集合外的取值列表。"""
+    return sorted(observed - pool)
+
+
+def step_fail_reason_literal() -> Step:
+    """AS2：fail_reason 取值 ⊆ 源码字面量池；扫描面/坏行取不到即失败关闭。"""
+    name = "fail_reason 字面量自检"
+    listed = _run(["git", "-c", "core.quotepath=false", "ls-files"])
+    if listed.returncode != 0:
+        return Step(
+            name,
+            False,
+            f"git ls-files 执行失败（rc={listed.returncode}）：无法界定扫描面，{_tail(listed.stderr, 2)}",
+        )
+    py_paths = []
+    for rel in listed.stdout.splitlines():
+        if rel.endswith(".py"):
+            path = ROOT / rel
+            if path.is_file():
+                py_paths.append(path)
+    if not py_paths:
+        return Step(name, False, "已跟踪 .py 扫描面为空：无法建立字面量池，失败关闭")
+    pool = fail_reason_literal_pool(py_paths)
+    if not pool:
+        return Step(name, False, "源码字面量池为空：fail_reason 口径已坏，失败关闭")
+    reports = ROOT / "reports"
+    results_files = sorted(reports.glob("**/results.jsonl")) if reports.is_dir() else []
+    observed, bad = observed_fail_reasons(results_files)
+    if bad:
+        shown = "、".join(bad[:3]) + ("…" if len(bad) > 3 else "")
+        return Step(name, False, f"results 坏行 {len(bad)} 条（无法判定取值，失败关闭）：{shown}")
+    extra = fail_reason_check(observed, pool)
+    if extra:
+        shown = "、".join(extra[:6]) + ("…" if len(extra) > 6 else "")
+        return Step(
+            name,
+            False,
+            f"出现源码外 fail_reason {len(extra)} 个（散文/拼错/编造方向）：{shown}",
+        )
+    return Step(
+        name,
+        True,
+        f"观测 {len(observed)} 个取值全部可 grep 到源码（池 {len(pool)} 个字面量；"
+        f"{len(results_files)} 份 results.jsonl，无 results 时为合法空观测）",
     )
 
 
@@ -2090,6 +2191,7 @@ def main() -> int:
         step_build_command_parity(),
         step_workflow_key_whitelist(),
         step_git_path_quotepath(),
+        step_fail_reason_literal(),
         step_guidance_branch_coverage(),
         step_markdown_table_integrity(),
         step_coverage(),

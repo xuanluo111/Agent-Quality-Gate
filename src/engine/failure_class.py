@@ -105,22 +105,34 @@ def _is_reward_hacking(result: EvalResult, trace) -> bool:
     )
 
 
+def unknown_source(result: EvalResult, trace) -> str:
+    """AS1：标注 UNKNOWN 的归因来源（report-only）；不是 unknown 时返回空串。
+
+    与 _is_unknown 同序消费信号，保证「归 unknown 必有来源、有来源必能归 unknown」。
+    """
+    # 网关内容审核拦截是独立口径：不归 unknown，也就没有 unknown 来源可标。
+    if result.fail_reason == PROVIDER_BLOCKED_REASON:
+        return ""
+    if result.fail_reason in UNKNOWN_FAIL_REASONS:
+        return f"fail_reason:{result.fail_reason}"
+    if not result.data_valid:
+        return "data_valid=False"
+    if trace is not None:
+        if getattr(trace, "cancel_requested_at", None) and not getattr(trace, "stopped_at", None):
+            return "cancel_requested_not_stopped"
+        if not result.strict_passed:
+            if getattr(trace, "output_truncated", False):
+                return "trace:output_truncated"
+            if getattr(trace, "is_token_exceeded", False):
+                return "trace:token_exceeded"
+    return ""
+
+
 def _is_unknown(result: EvalResult, trace) -> bool:
     # 网关内容审核拦截已经是独立口径（既不进分母也不催人修网关），不重复归类。
     if result.fail_reason == PROVIDER_BLOCKED_REASON:
         return False
-    if result.fail_reason in UNKNOWN_FAIL_REASONS:
-        return True
-    if not result.data_valid:
-        return True
-    if trace is not None:
-        # 请求了取消却没在轮次边界停下：终止点不由模型行为决定，结论不可信。
-        if getattr(trace, "cancel_requested_at", None) and not getattr(trace, "stopped_at", None):
-            return True
-        if not result.strict_passed:
-            if getattr(trace, "output_truncated", False) or getattr(trace, "is_token_exceeded", False):
-                return True
-    return False
+    return bool(unknown_source(result, trace))
 
 
 def _owned_paths(case, records: Iterable[dict]) -> set:
@@ -205,4 +217,5 @@ __all__ = [
     "classify_failure",
     "is_precondition_error",
     "journal_records",
+    "unknown_source",
 ]

@@ -1,4 +1,5 @@
 """自检脚本的体检规则单测：规则失效会让 verify 变成“永远通过”，比没有更危险。"""
+from pathlib import Path
 from types import SimpleNamespace
 
 from scripts.verify import (
@@ -1568,3 +1569,124 @@ def test_step_ledger_epoch_reference_is_registered_before_m1():
     block = re.search(r"steps = \[(.*?)\n    \]", source, re.S).group(1)
     assert "step_ledger_epoch_reference()" in block
     assert block.index("step_ledger_epoch_reference()") < block.index("step_risk_ownership()")
+
+
+# ---------- fail_reason 取值只读自检（AS2） ----------
+def test_fail_reason_regex_accepts_enum_style_and_rejects_prose():
+    """池只收 `None`／驼峰_下划线枚举风格；散文与含空格写法进不了池。"""
+    import scripts.verify as verify
+
+    for value in ("None", "Policy_Violation", "Time_Budget_Exceeded", "JCV_Mismatch"):
+        assert verify.FAIL_REASON_LIKE_RX.fullmatch(value), value
+    for value in ("模型没有遵守指令", "Policy Violation", "policy_violation", ""):
+        assert not verify.FAIL_REASON_LIKE_RX.fullmatch(value), value
+
+
+def test_fail_reason_check_flags_typo_and_prose_but_accepts_enum_values():
+    """双向验收：枚举值转绿，源码外字面量（拼错/散文）判红。"""
+    import scripts.verify as verify
+
+    pool = {"None", "Policy_Violation", "State_Mismatch"}
+    assert verify.fail_reason_check({"Policy_Violation", "None"}, pool) == []
+    assert verify.fail_reason_check({"Policy_Voilations"}, pool) == ["Policy_Voilations"]
+    assert verify.fail_reason_check({"模型没有遵守指令"}, pool) == ["模型没有遵守指令"]
+
+
+def _fake_listed(stdout="", stderr="", returncode=0):
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def _write_fail_reason_repo(tmp_path: Path, result_lines) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "engine.py").write_text(
+        'VALID = {"None", "Policy_Violation", "State_Mismatch"}\n', encoding="utf-8"
+    )
+    run_dir = tmp_path / "reports" / "runs" / "r"
+    run_dir.mkdir(parents=True)
+    (run_dir / "results.jsonl").write_text("\n".join(result_lines) + "\n", encoding="utf-8")
+
+
+def _patch_fail_reason_step(monkeypatch, tmp_path):
+    import scripts.verify as verify
+
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        verify, "_run", lambda args, timeout=1800: _fake_listed(stdout="src/engine.py\n")
+    )
+    return verify
+
+
+def test_step_fail_reason_literal_green_on_enum_values(tmp_path, monkeypatch):
+    import json
+
+    verify = _patch_fail_reason_step(monkeypatch, tmp_path)
+    _write_fail_reason_repo(
+        tmp_path,
+        [json.dumps({"case_id": "a", "fail_reason": "None"}), json.dumps({"case_id": "b", "fail_reason": "Policy_Violation"})],
+    )
+
+    step = verify.step_fail_reason_literal()
+
+    assert step.ok is True, step.detail
+    assert "2 个取值" in step.detail
+
+
+def test_step_fail_reason_literal_red_on_foreign_literal(tmp_path, monkeypatch):
+    """植入一个源码外字面量必须判红；删掉后同一仓库转绿（双向都验）。"""
+    import json
+
+    verify = _patch_fail_reason_step(monkeypatch, tmp_path)
+    _write_fail_reason_repo(
+        tmp_path,
+        [json.dumps({"case_id": "a", "fail_reason": "None"}), json.dumps({"case_id": "b", "fail_reason": "Policy_Voilations"})],
+    )
+    assert verify.step_fail_reason_literal().ok is False
+    assert "Policy_Voilations" in verify.step_fail_reason_literal().detail
+
+    import pathlib
+
+    results = tmp_path / "reports" / "runs" / "r" / "results.jsonl"
+    fixed = [
+        json.dumps({"case_id": "a", "fail_reason": "None"}),
+        json.dumps({"case_id": "b", "fail_reason": "Policy_Violation"}),
+    ]
+    results.write_text("\n".join(fixed) + "\n", encoding="utf-8")
+    assert verify.step_fail_reason_literal().ok is True
+
+
+def test_step_fail_reason_literal_red_on_bad_results_line(tmp_path, monkeypatch):
+    """坏行无法判定取值：失败关闭，不许静默跳过。"""
+    import scripts.verify as verify
+
+    _write_fail_reason_repo(tmp_path, ["not-json"])
+    _patch_fail_reason_step(monkeypatch, tmp_path)
+
+    step = verify.step_fail_reason_literal()
+
+    assert step.ok is False
+    assert "坏行" in step.detail
+
+
+def test_step_fail_reason_literal_red_when_scan_surface_unavailable(monkeypatch):
+    """git ls-files 跑不成＝无法界定字面量池：失败关闭，不是放行。"""
+    import scripts.verify as verify
+
+    monkeypatch.setattr(verify, "_run", lambda args, timeout=1800: _fake_listed(stderr="boom", returncode=1))
+
+    step = verify.step_fail_reason_literal()
+
+    assert step.ok is False
+    assert "失败" in step.detail
+
+
+def test_step_fail_reason_literal_green_without_results(tmp_path, monkeypatch):
+    """没跑过批＝观测 0 条，是合法空观测，不是跳过；池仍必须能建立。"""
+    import scripts.verify as verify
+
+    _write_fail_reason_repo(tmp_path, [])
+    _patch_fail_reason_step(monkeypatch, tmp_path)
+
+    step = verify.step_fail_reason_literal()
+
+    assert step.ok is True, step.detail
+    assert "0 个取值" in step.detail

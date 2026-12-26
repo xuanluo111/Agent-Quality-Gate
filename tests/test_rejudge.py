@@ -532,3 +532,69 @@ def test_rejudge_run_stamps_current_fingerprint_instead_of_blank(tmp_path, monke
 
     assert stats["targets"] == 1
     assert _read_results(run_dir)[0]["judge_prompt_version"] == judge_prompt_fingerprint()
+
+
+# ---------- A3：--report-only 独占桩（唯一的零 token 自愈路径） ----------
+def test_report_only_rewrites_results_without_judge(tmp_path, monkeypatch):
+    """report-only 必须真的不碰裁判：连构造 Judge 都算违规。"""
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("report-only 路径调用了裁判构造/重判")
+
+    monkeypatch.setattr(rejudge, "build_judge", _forbidden)
+    monkeypatch.setattr(rejudge, "LayeredJudge", _forbidden)
+    monkeypatch.setattr(rejudge, "rejudge_run", _forbidden)
+    monkeypatch.setattr(rejudge, "BACKUP_ROOT", tmp_path / "bak")
+
+    untested = make_result(
+        case_id="case-trunc",
+        passed=False,
+        strict_passed=False,
+        fail_reason="Output_Truncated",
+        data_valid=False,
+        failure_class=None,
+    )
+    run_dir = _write_run(tmp_path, [untested])
+    state = rejudge.prepare_run(run_dir)
+
+    rejudge.run_report_only([state], stamp="a3-stamp")
+
+    rows = _read_results(run_dir)
+    assert rows[0]["failure_class"] == UNKNOWN
+    # AS1：report-only 落盘的归因来源与分类同源刷新，不留旧值说谎。
+    assert rows[0]["unknown_source"] == "fail_reason:Output_Truncated"
+    assert state["rejudge"] == {"targets": 0, "flips": 0, "fallbacks": 0, "missing": 0}
+    backup = tmp_path / "bak" / "a3-stamp" / run_dir.name / "results.jsonl"
+    assert backup.is_file() and backup.read_text(encoding="utf-8") != ""
+
+
+def test_report_only_branch_is_exclusive_short_circuit():
+    """变异反证：拿掉 report-only 短路（走进 rejudge_run/裁判）→ 本桩必须红。
+
+    分支内不得出现 rejudge_run／build_judge，只许 backup ＋ dump_results；
+    summary 与 ledger 两份由共享尾段重建，分支外必须仍有 rebuild_ledger 与
+    generate_markdown——少任何一样，report-only 都不再是一份完整的自愈。
+    """
+    import inspect
+
+    source = inspect.getsource(rejudge)
+    start = source.index("if args.report_only:")
+    if_else = source.index("\n    else:", start)
+    tail_start = source.index('print("\\n=== 重建风险台账 ===")', start)
+    block = source[start:if_else]
+    else_branch = source[if_else:tail_start]
+    fn_start = source.index("def run_report_only(")
+    fn_end = source.index("\ndef ", fn_start + 1)
+    fn_body = source[fn_start:fn_end]
+
+    assert "rejudge_run" not in block
+    assert "build_judge" not in block
+    assert "run_report_only(states, stamp)" in block
+    # 短路本体只许 backup ＋ dump_results；rejudge_run／build_judge 在函数体里同样算违规。
+    assert "backup_run(state, stamp)" in fn_body and "dump_results(state)" in fn_body
+    assert "rejudge_run" not in fn_body and "build_judge" not in fn_body
+    # 对照组：裁判路径必须活在 else 分支里——report-only 与它互斥，不是同一行拼出来。
+    assert "rejudge_run" in else_branch
+
+    tail = source[tail_start:]
+    assert "rebuild_ledger(states)" in tail
+    assert "generate_markdown(" in tail

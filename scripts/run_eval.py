@@ -18,7 +18,7 @@ from src.config import add_run_args, config_as_dict, config_from_args
 from src.engine.adapter import AgentAdapter, TraceReplayAdapter
 from src.engine.config_audit import audit_run_config, build_audit_report
 from src.engine.dataset import audit_cases, case_ids, load_cases, stratified_sample
-from src.engine.failure_class import ENVIRONMENT_FAILURE_CLASSES, OOM, classify_case
+from src.engine.failure_class import ENVIRONMENT_FAILURE_CLASSES, OOM, UNKNOWN, classify_case, unknown_source
 from src.engine.journal import JOURNAL_FILENAME, recover as recover_journal
 from src.engine.judge import LayeredJudge
 from src.engine.recovery import trace_recovery
@@ -176,9 +176,11 @@ def run_single_case(
             result.failure_class = classify_case(
                 result, trace, journal_path=getattr(runner, "journal_path", None), case=case
             )
+            result.unknown_source = unknown_source(result, trace) if result.failure_class == UNKNOWN else ""
         except Exception as exc:
             trace, result = _harness_failure(case, exc, run_id, model)
             result.failure_class = classify_case(result, trace, case=case)
+            result.unknown_source = unknown_source(result, trace) if result.failure_class == UNKNOWN else ""
         # T36：被测成本从 trace 透传，裁判 token 仍只留在 result.token_cost。
         for field, value in trace_cost(trace).items():
             setattr(result, field, value)
@@ -531,6 +533,7 @@ def main() -> int:
                 except Exception as exc:
                     trace, result = _harness_failure(case, exc, config.run_id, config.model)
                     result.failure_class = classify_case(result, trace, case=case)
+                    result.unknown_source = unknown_source(result, trace) if result.failure_class == UNKNOWN else ""
                     result.batch_id = config.batch_id or None
                     case_traces = [trace]
                 result.batch_id = config.batch_id or None

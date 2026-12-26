@@ -32,7 +32,7 @@ from dotenv import load_dotenv
 
 from openai import OpenAI
 
-from src.engine.failure_class import classify_case
+from src.engine.failure_class import UNKNOWN, classify_case, unknown_source
 from src.engine.journal import JOURNAL_FILENAME
 from src.engine.judge import LayeredJudge, is_environment_error
 from src.engine.lineage import dataset_epoch, normalize_epoch
@@ -407,6 +407,8 @@ def reclassify_results(state: dict) -> int:
         trace = AgentTrace(**row["trace"])
         case = state["cases"].get(result.case_id)
         classified = classify_case(result, trace, journal_path=path, case=case)
+        # AS1：unknown 归因来源与分类同源刷新；非 unknown 必须清空，避免旧来源说谎。
+        result.unknown_source = unknown_source(result, trace) if classified == UNKNOWN else ""
         if classified == result.failure_class:
             continue
         if result.failure_class is None and classified is not None:
@@ -505,6 +507,20 @@ def backup_run(state: dict, stamp: str) -> None:
     """重判会就地覆盖结果，改之前先把可复原的三件套存下来。"""
     for name in ("results.jsonl", "report.md", "summary.json"):
         backup(state["dir"] / name, stamp, state["dir"].name)
+
+
+def run_report_only(states: list[dict], stamp: str) -> None:
+    """--report-only：唯一的零 token 自愈路径——不调裁判，直接用现有 results.jsonl 重建。
+
+    summary 与 ledger 两份产物由 main 的共享尾段重建（rebuild_ledger ＋ generate_markdown）；
+    本函数只负责把现有 results.jsonl 的归因补齐落盘。独占桩钉在 tests/test_rejudge.py：
+    短路里出现裁判构造/重判调用、或短路整个被拿掉，桩必须变红。
+    """
+    for state in states:
+        state["rejudge"] = {"targets": 0, "flips": 0, "fallbacks": 0, "missing": 0}
+        # 归因要落回 results.jsonl，否则下次重判从这里读到的还是缺 class 的旧结果。
+        backup_run(state, stamp)
+        dump_results(state)
 
 
 def _ledger_scope(key: str) -> str:
@@ -798,11 +814,7 @@ def main() -> int:
     if args.report_only:
         print("\nreport-only：不调用裁判，直接用现有 results.jsonl 重建")
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        for state in states:
-            state["rejudge"] = {"targets": 0, "flips": 0, "fallbacks": 0, "missing": 0}
-            # 归因要落回 results.jsonl，否则下次重判从这里读到的还是缺 class 的旧结果。
-            backup_run(state, stamp)
-            dump_results(state)
+        run_report_only(states, stamp)
     else:
         api_key = resolve_api_key(required=args.force)
         if not api_key:

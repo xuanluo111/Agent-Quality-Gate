@@ -832,6 +832,12 @@ class EvalResult(BaseModel):
         default=None,
         description="误报归属：precondition_failed/unknown/orphan_effect/framework_decision/oom/diverged/reward_hacking；空表示确实是模型问题",
     )
+    # AS1：unknown 归因不拆新状态（拆态会动分母口径），只标注来源——
+    # report-only：不进 gate、不改 passed/strict_passed、不进分母。
+    unknown_source: str = Field(
+        default="",
+        description="UNKNOWN 归因来源：fail_reason:<值>/data_valid=False/cancel_requested_not_stopped/trace:output_truncated/trace:token_exceeded；仅记录不判负",
+    )
     # T41/K10：裁判侧失效与执行侧失效分开记录，不污染历史行的默认序列化。
     judge_failure_class: Optional[JudgeFailureClass] = None
     # 从 trace 带过来的取消时间点：报告要能把“请求取消但没停下”的样本单列。

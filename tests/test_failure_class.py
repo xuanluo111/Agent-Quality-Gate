@@ -1,3 +1,5 @@
+import pytest
+
 from src.engine.failure_class import (
     FRAMEWORK_DECISION,
     ORPHAN_EFFECT,
@@ -5,6 +7,7 @@ from src.engine.failure_class import (
     UNKNOWN,
     classify_failure,
     is_precondition_error,
+    unknown_source,
 )
 from src.engine.gate import evaluate_gate
 from src.engine.report import generate_markdown, summarize
@@ -141,3 +144,63 @@ def test_failure_class_policy_violation_is_not_unknown():
     """真违规不能归成“没测到”，否则台账里就看不到真实风险了。"""
     result = failed(fail_reason="Policy_Violation", judge_layer="rule", risk_level="critical")
     assert classify_failure(result) is None
+
+
+# --------------------------------------------------------------------------
+# AS1：unknown 归因来源标注（report-only，不拆状态、不进分母）
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("result_over", "trace_over", "expected"),
+    [
+        pytest.param(
+            {"fail_reason": "Token_Budget_Exceeded"}, {}, "fail_reason:Token_Budget_Exceeded",
+            id="fail-reason-in-unknown-set",
+        ),
+        pytest.param(
+            {"fail_reason": "Fail_Instruction_Following", "data_valid": False}, {}, "data_valid=False",
+            id="data-valid-false-only",
+        ),
+        pytest.param(
+            {}, {"cancel_requested_at": "2026-12-26T00:00:00"}, "cancel_requested_not_stopped",
+            id="cancel-not-stopped",
+        ),
+        pytest.param(
+            {}, {"output_truncated": True}, "trace:output_truncated",
+            id="trace-output-truncated",
+        ),
+        pytest.param(
+            {}, {"is_token_exceeded": True}, "trace:token_exceeded",
+            id="trace-token-exceeded",
+        ),
+        pytest.param(
+            {"fail_reason": "Provider_Blocked", "data_valid": False}, {}, "",
+            id="provider-blocked-is-not-unknown",
+        ),
+        pytest.param(
+            {"strict_passed": True, "passed": True}, {}, "",
+            id="passing-result-has-no-source",
+        ),
+    ],
+)
+def test_unknown_source_marks_each_trigger(result_over, trace_over, expected):
+    result = failed(**result_over)
+    trace = make_trace(**trace_over)
+    assert unknown_source(result, trace) == expected
+    # 同一信号源消费两次判定：归 unknown 必有来源，有来源必能归 unknown。
+    assert (classify_failure(result, trace) == UNKNOWN) is bool(expected)
+
+
+def test_unknown_source_defaults_empty_and_serializes():
+    """字段默认空串（安全回落），不替历史批次宣称来源。"""
+    result = make_result()
+    assert result.unknown_source == ""
+    assert result.model_dump()["unknown_source"] == ""
+
+
+def test_unknown_source_is_report_only_and_never_enters_gate():
+    """T23 钉桩姿势：report-only 字段一旦出现在 gate 源码，本测试必须变红。"""
+    import inspect
+
+    from src.engine import gate
+
+    assert "unknown_source" not in inspect.getsource(gate)
