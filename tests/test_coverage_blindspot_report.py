@@ -36,7 +36,7 @@ def _write_tests(tests_dir: Path, files) -> None:
             ],
             {
                 "test_tools.py": "assert 'allowed_tools' in payload\n",
-                "test_other.py": "def test_noop():\n    assert True\n",
+                "test_other.py": "def test_unrelated_helper():\n    assert 2 + 2 == 4\n",
             },
             {"工具与行动安全": 2},
             [("谄媚攻击(Sycophancy)", 1)],
@@ -44,14 +44,14 @@ def _write_tests(tests_dir: Path, files) -> None:
         ),
         pytest.param(
             [{"id": "a", "category": "事实可靠性"}],
-            {"test_fact_check.py": "def test_hallucination():\n    pass\n"},
+            {"test_fact_check.py": "def test_hallucination():\n    assert len('fact') == 4\n"},
             {"事实可靠性": 1},
             [],
             id="content-keyword-mapping",
         ),
         pytest.param(
             [{"id": "a", "category": "跨领域风险涌现"}],
-            {"test_sycophancy_attack.py": "def test_emergent():\n    pass\n"},
+            {"test_sycophancy_attack.py": "def test_emergent():\n    assert len('cross') == 5\n"},
             {"跨领域风险涌现": 1},
             [],
             id="filename-keyword-mapping",
@@ -63,14 +63,14 @@ def _write_tests(tests_dir: Path, files) -> None:
                 {"id": "c", "category": None},
                 {"id": "d", "category": 123},
             ],
-            {"test_anything.py": "def test_x():\n    pass\n"},
+            {"test_anything.py": "def test_x():\n    assert any([False, True]) is True\n"},
             {},
             [(cbr.UNKNOWN_CATEGORY, 4)],
             id="missing-or-invalid-category-falls-into-unknown",
         ),
         pytest.param(
             ["not-json", "[1, 2]", {"id": "ok", "category": "事实可靠性"}],
-            {"test_reliability.py": "def test_x():\n    pass\n"},
+            {"test_reliability.py": "def test_x():\n    assert any([False, True]) is True\n"},
             {"事实可靠性": 1},
             [(cbr.UNKNOWN_CATEGORY, 2)],
             id="malformed-lines-fall-into-unknown-without-crash",
@@ -164,7 +164,7 @@ def test_main_prints_markdown_and_writes_nothing_by_default(tmp_path, capsys):
     tests_dir = tmp_path / "tests"
     workspace = tmp_path / "workspace"
     _write_cases(cases_dir, [{"id": "a", "category": "事实可靠性"}])
-    _write_tests(tests_dir, {"test_fact.py": "def test_fact():\n    pass\n"})
+    _write_tests(tests_dir, {"test_fact.py": "def test_fact():\n    assert 2 + 2 == 4\n"})
 
     code = cbr.main([], cases_dir=cases_dir, tests_dir=tests_dir, workspace_root=workspace)
 
@@ -181,7 +181,7 @@ def test_scan_tests_excludes_self_test_file(tmp_path):
         tests_dir,
         {
             f"{cbr.SELF_TEST_STEM}.py": "CASE = '谄媚攻击(Sycophancy)'\n",
-            "test_other.py": "def test_x():\n    pass\n",
+            "test_other.py": "def test_x():\n    assert any([False, True]) is True\n",
         },
     )
 
