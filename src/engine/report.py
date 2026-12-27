@@ -795,6 +795,8 @@ def summarize(
         "category_failures": dict(category_failures.most_common()),
         "by_category": dict(by_category),
         "by_judge_layer": dict(by_judge_layer),
+        # CJ3：交叉复核 provenance 位只计数呈现，不进 gate、不改判定。
+        "judge_cross_reviewed_count": sum(1 for item in results if getattr(item, "judge_cross_reviewed", False)),
         "evidence_type_counts": dict(evidence_type_counts),
         "skipped_data": stats.get("skipped_data", 0),
         "duplicates": stats.get("duplicates", stats.get("skipped_data", 0)),
@@ -2160,6 +2162,7 @@ def generate_markdown(
 
 - **类别分布**：`{summary['by_category']}`
 - **裁判层级分布**：`{summary['by_judge_layer']}`
+- **交叉复核**：`{summary['judge_cross_reviewed_count']}` 条结论经第二次独立复核（CJ3 provenance 位，仅记录不判负）
 - **失败类别分布**：`{summary['category_failures']}`
 - **失败环节分布**：`{summary['failure_stage_distribution']}`
 - **稳定性**：pass@k `{summary['pass_at_k']:.2f}%` ｜ pass^k `{summary['pass_pow_k']:.2f}%` ｜ stability `{summary['stability_rate']:.2f}%` ｜ flaky `{summary['flaky_cases']}`
@@ -2180,7 +2183,11 @@ def generate_markdown(
     output.write_text(md, encoding="utf-8")
     summary_path = output.parent / "summary.json"
     summary["report_path"] = relative_report_path(output)
-    _write_json_atomic(summary_path, summary)
+    # AS8 写序倒置：先落台账再落 summary（各自仍是原子写，这里只管跨文件顺序）。
+    # 两段写之间崩溃时，「summary 缺失」可以用零 token 的 rejudge --report-only 重生成
+    # 补齐；反过来「summary 先行、台账缺失」会让报告宣称的失败在台账里无账可查
+    # （K14 漏记、occurrences 丢），那个方向不可恢复——所以事实源必须先落盘。
     if write_ledger:
         _write_json_atomic(ledger_target, ledger)
+    _write_json_atomic(summary_path, summary)
     return summary

@@ -204,3 +204,32 @@ def test_unknown_source_is_report_only_and_never_enters_gate():
     from src.engine import gate
 
     assert "unknown_source" not in inspect.getsource(gate)
+
+
+# --------------------------------------------------------------------------
+# CJ3：交叉复核 provenance 位（report-only，False 不序列化、不进 gate）
+# --------------------------------------------------------------------------
+def test_judge_cross_reviewed_defaults_false_and_not_serialized():
+    """缺省 False 且不序列化：旧 results 行字节兼容，新行不冒充复核过。"""
+    result = make_result()
+    assert result.judge_cross_reviewed is False
+    assert "judge_cross_reviewed" not in result.model_dump()
+
+
+def test_judge_cross_reviewed_true_serializes_and_summary_counts():
+    """True 落盘并在 summary 计数；summarize 不因该位改变任何判定统计。"""
+    result = make_result(judge_cross_reviewed=True)
+    assert result.model_dump()["judge_cross_reviewed"] is True
+
+    summary = summarize([result], run_meta={"run_id": "r1"})
+    assert summary["judge_cross_reviewed_count"] == 1
+    assert result.passed == make_result().passed
+
+
+def test_judge_cross_reviewed_is_report_only_and_never_enters_gate():
+    """T23 钉桩姿势：report-only 位一旦被 gate 源码消费，本测试必须变红。"""
+    import inspect
+
+    from src.engine import gate
+
+    assert "judge_cross_reviewed" not in inspect.getsource(gate)

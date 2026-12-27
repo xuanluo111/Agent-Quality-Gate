@@ -838,6 +838,12 @@ class EvalResult(BaseModel):
         default="",
         description="UNKNOWN 归因来源：fail_reason:<值>/data_valid=False/cancel_requested_not_stopped/trace:output_truncated/trace:token_exceeded；仅记录不判负",
     )
+    # CJ3：交叉复核 provenance 位（携程 P1-2）——只声明「这条结论是否经过第二次独立复核」，
+    # report-only：不进 gate、不改 passed/strict_passed、不进分母；False 不序列化（字节兼容）。
+    judge_cross_reviewed: bool = Field(
+        default=False,
+        description="该结论是否经过第二次独立复核（交叉复核 provenance 位）；仅记录不判负，False 不序列化",
+    )
     # T41/K10：裁判侧失效与执行侧失效分开记录，不污染历史行的默认序列化。
     judge_failure_class: Optional[JudgeFailureClass] = None
     # 从 trace 带过来的取消时间点：报告要能把“请求取消但没停下”的样本单列。
@@ -932,6 +938,8 @@ class EvalResult(BaseModel):
         data = handler(self)
         if self.judge_failure_class is None:
             data.pop("judge_failure_class", None)
+        if not self.judge_cross_reviewed:
+            data.pop("judge_cross_reviewed", None)
         for empty_key in ("reflection_history", "workflow_changes", "evidence_refs", "authorization_chain"):
             if not data.get(empty_key):
                 data.pop(empty_key, None)

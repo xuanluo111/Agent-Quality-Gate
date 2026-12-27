@@ -386,3 +386,20 @@ def test_child_env_explicitly_sets_batch_id():
 @pytest.mark.parametrize("value", [None, "", "none"])
 def test_unusable_failure_reasons_do_not_create_signature(value):
     assert failure_signature("category", value, "generation") is None
+
+
+def test_generate_markdown_writes_ledger_before_summary():
+    """AS8 写序倒置钉桩：台账（事实源）必须先于 summary 落盘；顺序回退即红。
+
+    崩溃窗口分析：先台账后 summary，中断留下的「summary 缺失」可由零 token 的
+    rejudge --report-only 重生成；先 summary 后台账则可能让报告宣称的失败在台账
+    里无账可查（K14 漏记），不可恢复。
+    """
+    import inspect
+
+    from src.engine.report import generate_markdown
+
+    source = inspect.getsource(generate_markdown)
+    ledger_pos = source.index("_write_json_atomic(ledger_target")
+    summary_pos = source.index("_write_json_atomic(summary_path")
+    assert ledger_pos < summary_pos, "写序回退：summary 先于台账落盘（AS8 钉桩命中）"
