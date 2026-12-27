@@ -1690,3 +1690,142 @@ def test_step_fail_reason_literal_green_without_results(tmp_path, monkeypatch):
 
     assert step.ok is True, step.detail
     assert "0 个取值" in step.detail
+
+
+# ---------------------------------------------------------------------------
+# CJ1：台账写入口白名单——登记制、别名传播、只读触点长写点判红、失败关闭。
+# ---------------------------------------------------------------------------
+
+
+def _patch_ledger_step(monkeypatch, tmp_path, files, writers=(), touches=()):
+    import scripts.verify as verify
+
+    for rel, source in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        verify, "_run", lambda args, timeout=1800: _fake_listed(stdout="\n".join(files))
+    )
+    monkeypatch.setattr(verify, "LEDGER_WRITER_WHITELIST", tuple(writers))
+    monkeypatch.setattr(verify, "LEDGER_TOUCH_WHITELIST", tuple(touches))
+    return verify
+
+
+def test_ledger_alias_propagation_follows_path_joins_only(tmp_path, monkeypatch):
+    """别名只沿字面量与 `/` 拼接传播：dict/f-string 里引用别名不传染（run_eval 实测教训）。"""
+    import scripts.verify as verify
+
+    source = (
+        'LEDGER = ROOT / "reports" / "risk_ledger.json"\n'
+        "ledger_note = LEDGER\n"
+        "summary = {\"note\": ledger_note, \"count\": 1}\n"
+        "run_dir = tmp / summary[\"note\"]\n"
+        "LEDGER.write_text(\"x\", encoding=\"utf-8\")\n"
+        "(run_dir / 'summary.json').write_text(\"y\", encoding=\"utf-8\")\n"
+    )
+    verify = _patch_ledger_step(monkeypatch, tmp_path, {"src/engine.py": source}, writers=("src/engine.py",))
+
+    tree = __import__("ast").parse(source)
+    aliases = verify.ledger_alias_names(tree)
+
+    assert aliases == {"LEDGER", "ledger_note"}
+    sites, _ = verify.ledger_write_sites(tree, aliases)
+    assert len(sites) == 1 and "LEDGER.write_text" in sites[0]
+    assert verify.step_ledger_writer_whitelist().ok is True
+
+
+def test_step_ledger_whitelist_green_on_registered_writer(tmp_path, monkeypatch):
+    """别名链可达的台账写点落在登记写入名册内＝绿。"""
+    import scripts.verify as verify
+
+    source = (
+        'LEDGER = ROOT / "reports" / "risk_ledger.json"\n'
+        'LEDGER.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")\n'
+    )
+    verify = _patch_ledger_step(monkeypatch, tmp_path, {"src/engine.py": source}, writers=("src/engine.py",))
+
+    step = verify.step_ledger_writer_whitelist()
+
+    assert step.ok is True, step.detail
+    assert "语句级确认 1" in step.detail
+
+
+def test_step_ledger_whitelist_red_on_unregistered_writer(tmp_path, monkeypatch):
+    """白名单外新增台账写文件必须判红（独占桩：登记制被绕过即红）。"""
+    import scripts.verify as verify
+
+    source = (
+        'LEDGER = ROOT / "reports" / "risk_ledger.json"\n'
+        'LEDGER.write_text("{}", encoding="utf-8")\n'
+    )
+    verify = _patch_ledger_step(monkeypatch, tmp_path, {"scripts/new_tool.py": source}, writers=(), touches=())
+
+    step = verify.step_ledger_writer_whitelist()
+
+    assert step.ok is False
+    assert "白名单外" in step.detail and "scripts/new_tool.py" in step.detail
+
+
+def test_step_ledger_whitelist_red_when_readonly_touch_grows_write(tmp_path, monkeypatch):
+    """登记为只读触点的文件长出台账写点＝红：写权限只能走登记变更，不能悄悄长出来。"""
+    import scripts.verify as verify
+
+    source = (
+        'LEDGER = ROOT / "reports" / "risk_ledger.json"\n'
+        'text = LEDGER.read_text(encoding="utf-8")\n'
+        'LEDGER.write_text(text + "patch", encoding="utf-8")\n'
+    )
+    verify = _patch_ledger_step(monkeypatch, tmp_path, {"scripts/reader.py": source}, writers=(), touches=("scripts/reader.py",))
+
+    step = verify.step_ledger_writer_whitelist()
+
+    assert step.ok is False
+    assert "长出语句级台账写点" in step.detail
+
+
+def test_step_ledger_whitelist_green_on_pure_reader_without_registration(tmp_path, monkeypatch):
+    """纯读文件（无任何写原语）不登记也绿；台账字面量＋0 写原语＝不进触点名册。"""
+    import scripts.verify as verify
+
+    source = (
+        'LEDGER = ROOT / "reports" / "risk_ledger.json"\n'
+        'text = LEDGER.read_text(encoding="utf-8")\n'
+        "print(len(text))\n"
+    )
+    verify = _patch_ledger_step(monkeypatch, tmp_path, {"scripts/audit.py": source}, writers=(), touches=())
+
+    step = verify.step_ledger_writer_whitelist()
+
+    assert step.ok is True, step.detail
+    assert "白名单外 0 个" in step.detail
+
+
+def test_step_ledger_whitelist_green_on_param_threaded_writer(tmp_path, monkeypatch):
+    """参数穿透写（写点目标在 AST 里不可达）登记进写入名册即绿——report.py 现态。"""
+    import scripts.verify as verify
+
+    source = (
+        'def update(path_str="reports/risk_ledger.json"):\n'
+        "    path = Path(path_str)\n"
+        '    json.dump(data, open(path, "w"))\n'
+    )
+    verify = _patch_ledger_step(monkeypatch, tmp_path, {"src/engine.py": source}, writers=("src/engine.py",))
+
+    step = verify.step_ledger_writer_whitelist()
+
+    assert step.ok is True, step.detail
+    assert "参数穿透登记 1" in step.detail
+
+
+def test_step_ledger_whitelist_red_on_unparseable_source(tmp_path, monkeypatch):
+    """源码解析不了＝无法判定写点：失败关闭，不是放行。"""
+    import scripts.verify as verify
+
+    verify = _patch_ledger_step(monkeypatch, tmp_path, {"src/broken.py": "def (:\n"}, writers=(), touches=())
+
+    step = verify.step_ledger_writer_whitelist()
+
+    assert step.ok is False
+    assert "失败关闭" in step.detail

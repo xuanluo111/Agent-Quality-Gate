@@ -968,6 +968,189 @@ def step_fail_reason_literal() -> Step:
 
 
 # ---------------------------------------------------------------------------
+# CJ1：台账写入口白名单——「risk_ledger.json 只有登记过的路径能写」从口径升级成机器判定。
+#
+# 动因：12-26 仓颉核验时外部材料主张「台账应单一写入口」；实测现态合法写入口不止一个，
+# 且**第一次实测自己又漏了 scripts/rejudge.py（rebuild_ledger 直写 LEDGER）、多算了
+# scripts/drill_rollback.py（只读快照做演练比对，不写现役台账）**。本检把「哪些文件
+# 允许碰台账写原语」变成登记制。
+#
+# 判定面（严格声明，不外推）：
+# ① 文件级：已跟踪 .py（tests/ 豁免——测试在 tmp 目录演练写路径是合法的）AST 解码出
+#   含 "risk_ledger" 的字符串常量，且文件内存在写原语调用 → 必须登记在 WRITER 或
+#   TOUCH 白名单，否则判红（白名单外新增台账触点/写入必须变红）；
+# ② 语句级：别名传播（赋值表达式含台账字面量或已映射名，迭代到不动点）可达的写原语
+#   调用 → 必须登记在 WRITER 白名单；只读触点文件里长出语句级写点即红——写权限只能
+#   走登记变更，不能在「只读」文件里悄悄长出来；
+# ③ 语句级不可见的写（参数穿透，如 update_risk_ledger 内部 path=Path(ledger_path)）
+#   以登记为准：WRITER 白名单是人工复核过的名册，本检不声称能全自动证明 report.py
+#   里没有第二个写点，那由 tests/test_ledger_lineage.py 的行为测试兜底。
+LEDGER_WRITER_WHITELIST = (
+    "src/engine/report.py",                # update_risk_ledger：业务唯一入口（写点经参数穿透，登记为准）
+    "scripts/rejudge.py",                  # rebuild_ledger：重判重建直写（rejudge.py:579）
+    "scripts/apply_ledger_exemptions.py",  # 豁免签字落盘（豁免工具自写）
+)
+LEDGER_TOUCH_WHITELIST = (
+    "deliverables/aqg-2612/build/gen_report_md.py",  # 交付物生成脚本，台账字面量在文案里
+    "scripts/drill_rollback.py",           # 演练回滚：只读台账快照
+    "scripts/run_eval.py",                 # 只把路径传给 generate_markdown
+    "scripts/triage_ledger.py",            # 只读预审
+    "scripts/verify.py",                   # 本自检只读
+)
+LEDGER_NAME_MARK = "risk_ledger"
+LEDGER_WRITE_ATTRS = frozenset({"write_text", "write_bytes", "unlink", "rename"})
+LEDGER_WRITE_FUNCS = frozenset({"json.dump", "_write_json_atomic"})
+
+
+def _ledger_expr_is_ledger(src: str, aliases: set) -> bool:
+    """表达式（ast.unparse 结果）是否指向台账：直接含字面量，或按词引用已映射别名。"""
+    if LEDGER_NAME_MARK in src:
+        return True
+    return any(re.search(rf"\b{re.escape(a)}\b", src) for a in aliases)
+
+
+def _ledger_value_is_ledgerish(node, aliases: set) -> bool:
+    """赋值右值是否台账化：含台账字面量、本身就是别名、或是别名/字面量的 `/` 路径拼接。
+
+    只沿这三条传播（dict/f-string/普通调用里**引用**别名不算）——否则
+    `summary = {..., "ledger_note": ledger_note}` 会把无关变量成片传染（run_eval 实测）。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and LEDGER_NAME_MARK in node.value:
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _ledger_value_is_ledgerish(node.left, aliases) or _ledger_value_is_ledgerish(node.right, aliases)
+    if isinstance(node, ast.Starred):
+        return _ledger_value_is_ledgerish(node.value, aliases)
+    return False
+
+
+def ledger_alias_names(tree) -> set:
+    """别名传播：右值为台账字面量或其 `/` 路径拼接链的变量名集合（迭代到不动点，上限防环）。"""
+    aliases = set()
+    for _ in range(16):
+        grew = False
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [t.id for t in targets if isinstance(t, ast.Name)]
+            if not names:
+                continue
+            if _ledger_value_is_ledgerish(node.value, aliases) and not all(n in aliases for n in names):
+                aliases.update(names)
+                grew = True
+        if not grew:
+            break
+    return aliases
+
+
+def ledger_write_sites(tree, aliases: set) -> tuple:
+    """(语句级台账写点描述列表, 文件内是否存在任何写原语调用)。"""
+    sites, any_write = [], False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in LEDGER_WRITE_ATTRS:
+            any_write = True
+            target_src = ast.unparse(func.value)
+            if _ledger_expr_is_ledger(target_src, aliases):
+                sites.append(f":{node.lineno} {target_src}.{func.attr}(...)")
+            continue
+        qual, arg_idx = None, -1
+        if isinstance(func, ast.Attribute) and func.attr == "dump" and isinstance(func.value, ast.Name) and func.value.id == "json":
+            qual, arg_idx = "json.dump", 1
+        elif isinstance(func, ast.Name) and func.id in LEDGER_WRITE_FUNCS:
+            qual, arg_idx = func.id, 0
+        elif isinstance(func, ast.Name) and func.id == "open":
+            qual, arg_idx = "open", 0
+        if qual is None or len(node.args) <= arg_idx:
+            continue
+        any_write = True
+        if qual == "open":
+            mode = ""
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                mode = node.args[1].value
+            for kw in node.keywords:
+                if kw.arg == "mode" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    mode = kw.value.value
+            if not mode or mode[0] not in "wax":
+                continue
+        target_src = ast.unparse(node.args[arg_idx])
+        if _ledger_expr_is_ledger(target_src, aliases):
+            sites.append(f":{node.lineno} {qual}({target_src}, …)")
+    return sites, any_write
+
+
+def ledger_writer_gaps(py_entries: list, writer_whitelist, touch_whitelist) -> tuple:
+    """按登记制分类台账触点：返回 (红项列表, 语句级确认的写入, 参数穿透写入, 只读触点)。"""
+    gaps, confirmed, threaded, touches = [], [], [], []
+    for rel, tree in py_entries:
+        has_literal = any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and LEDGER_NAME_MARK in n.value
+            for n in ast.walk(tree)
+        )
+        if not has_literal:
+            continue
+        aliases = ledger_alias_names(tree)
+        sites, any_write = ledger_write_sites(tree, aliases)
+        if not any_write:
+            continue  # 纯读文件（连写原语都没有）：无需登记
+        is_writer = rel in writer_whitelist
+        is_touch = rel in touch_whitelist
+        if not (is_writer or is_touch):
+            gaps.append(f"{rel} 白名单外出现台账字面量＋写原语（语句级 {len(sites)} 处，须登记或移除）")
+        elif sites and not is_writer:
+            gaps.append(f"{rel} 登记为只读触点却长出语句级台账写点：{sites[0]}")
+        elif sites:
+            confirmed.append(f"{rel}（语句级 {len(sites)} 处）")
+        elif is_writer:
+            threaded.append(rel)
+        else:
+            touches.append(rel)
+    return gaps, confirmed, threaded, touches
+
+
+def step_ledger_writer_whitelist() -> Step:
+    """CJ1：台账写入口登记制——白名单外写点判红，只读触点长写点判红，解析失败关闭。"""
+    name = "台账写入口白名单"
+    listed = _run(["git", "-c", "core.quotepath=false", "ls-files"])
+    if listed.returncode != 0:
+        return Step(
+            name,
+            False,
+            f"git ls-files 执行失败（rc={listed.returncode}）：无法界定扫描面，{_tail(listed.stderr, 2)}",
+        )
+    py_entries = []
+    for rel in listed.stdout.splitlines():
+        if not rel.endswith(".py") or rel.startswith("tests/"):
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        try:
+            py_entries.append((rel, ast.parse(path.read_text(encoding="utf-8"))))
+        except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+            return Step(name, False, f"{rel}:0 源码无法解析（{exc}）：无法判定写点，失败关闭")
+    if not py_entries:
+        return Step(name, False, "已跟踪 .py 扫描面为空：无法执行登记核对，失败关闭")
+    gaps, confirmed, threaded, touches = ledger_writer_gaps(
+        py_entries, LEDGER_WRITER_WHITELIST, LEDGER_TOUCH_WHITELIST
+    )
+    if gaps:
+        shown = "、".join(gaps[:3]) + ("…" if len(gaps) > 3 else "")
+        return Step(name, False, f"台账写入口登记制被违反 {len(gaps)} 处：{shown}")
+    return Step(
+        name,
+        True,
+        f"写入口 {len(LEDGER_WRITER_WHITELIST)} 个登记（语句级确认 {len(confirmed)}、"
+        f"参数穿透登记 {len(threaded)}）；只读触点 {len(touches)} 个登记；白名单外 0 个",
+    )
+
+
+# ---------------------------------------------------------------------------
 # 第 29 项：git 路径口径一致——把「必须关 core.quotepath」从注释提醒升级成机器判定。
 #
 # 动因：同一个坑 12-10 一天内踩了三次（写自检时、写文档时、写一次性探针时），权威记载见
@@ -2192,6 +2375,7 @@ def main() -> int:
         step_workflow_key_whitelist(),
         step_git_path_quotepath(),
         step_fail_reason_literal(),
+        step_ledger_writer_whitelist(),
         step_guidance_branch_coverage(),
         step_markdown_table_integrity(),
         step_coverage(),
