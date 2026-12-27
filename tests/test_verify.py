@@ -1829,3 +1829,65 @@ def test_step_ledger_whitelist_red_on_unparseable_source(tmp_path, monkeypatch):
 
     assert step.ok is False
     assert "失败关闭" in step.detail
+
+
+# ---------------------------------------------------------------------------
+# CJ2：M1 的「签字无回写物」warning（不阻断；存量追认按簇不点名，现役条目逐条点名）
+# ---------------------------------------------------------------------------
+
+
+def _write_cj2_ledger(tmp_path):
+    import json
+
+    from src.engine.ownership import ACCEPTOR_ALLOWLIST
+
+    acceptor = ACCEPTOR_ALLOWLIST[0]
+    entry = lambda model, cid, reason: {
+        "case_id": cid, "model": model, "owner": "Harness 编排层",
+        "category": "运行环境与隔离", "judge_layer": "rule",
+        "risk_level": "high", "status": "open", "occurrences": 1,
+        "risk_accepted_by": acceptor, "accept_reason": reason, "accepted_epoch": "E1",
+    }
+    entries = {
+        "old-model::c1": entry("old-model", "c1", "12-15 跨代续期：退役线追认维持"),
+        "deepseek-flash::c2": entry("deepseek-flash", "c2", "现役定向豁免带披露"),
+    }
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "risk_ledger.json").write_text(
+        json.dumps({"dataset_epoch": "E1", "entries": entries}, ensure_ascii=False), encoding="utf-8"
+    )
+    (tmp_path / "models.json").write_text(
+        json.dumps({"models": [{"name": "deepseek-flash"}]}, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def test_cj2_followup_gaps_splits_legacy_from_active(tmp_path, monkeypatch):
+    """存量追认（对象非现役）按簇不点名；现役条目缺回写物才逐条点名。"""
+    import scripts.verify as verify
+
+    entries = [
+        {"model": "old-model", "case_id": "c1", "risk_accepted_by": "a", "accept_reason": "x"},
+        {"model": "deepseek-flash", "case_id": "c2", "risk_accepted_by": "a"},
+        {"model": "deepseek-flash", "case_id": "c3", "risk_accepted_by": "a", "follow_up": "crit-budget"},
+        {"model": "old-model", "case_id": "c4"},
+    ]
+    total, legacy, fresh = verify.cj2_followup_gaps(entries, {"deepseek-flash"})
+
+    assert (total, legacy) == (2, 1)
+    assert fresh == ["deepseek-flash::c2"]
+
+
+def test_step_risk_ownership_cj2_warning_does_not_block(tmp_path, monkeypatch):
+    """warning 只进 detail 不改 ok：M1 的判定口径仍由派发/签字有效性决定。"""
+    import scripts.verify as verify
+
+    _write_cj2_ledger(tmp_path)
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+
+    step = verify.step_risk_ownership()
+
+    assert step.ok is True, step.detail
+    assert "CJ2 回写物缺失 2 条（warning 不阻断" in step.detail
+    assert "历史批量追认 1 条按簇不点名" in step.detail
+    assert "deepseek-flash::c2" in step.detail

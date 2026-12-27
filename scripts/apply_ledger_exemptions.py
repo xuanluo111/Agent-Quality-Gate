@@ -26,6 +26,11 @@
   条目旧理由不同文案**，同文案刷 `accepted_epoch` 等于机械续期，会把「重新看过一遍」这个唯一
   价值抹平，因此按跳过处理；
 - `--execute` 时候选非空却写入 0 条（全被跳过）同样退出码 1 且不落盘，不允许「看似成功」。
+- CJ2（12-27 拍板）：可选 `--follow-up` 登记「豁免之后的跟进物」，三选一强校验——`crit-*`
+  判据 ID（须在 `docs/quality/08-判据生命周期登记.md` 在案）／测试节点（须是已跟踪 tests/
+  里真实存在的 `def`）／库内已跟踪文档路径。三选一均不成立即退出码 1，**自由文本进不来**——
+  登记字段一旦接受散文，就会变成没有人读的垃圾场。校验通过后 `follow_up` 随签字三字段一起
+  落账；不传该参数则不登记（与 12-06 存量批行为一致，存量不补录）。
 
 用法：
     .venv/bin/python scripts/apply_ledger_exemptions.py                 # 批量预检
@@ -36,11 +41,16 @@
     .venv/bin/python scripts/apply_ledger_exemptions.py --renew-expired      # 跨代续期预检
     .venv/bin/python scripts/apply_ledger_exemptions.py --renew-expired \
         --execute --acceptor xuanluo111 --reason "12-12 复核：退役线不再复跑，追认继续有效"
+    .venv/bin/python scripts/apply_ledger_exemptions.py --case-ids-file c7.txt \
+        --execute --acceptor xuanluo111 --reason "豁免待复核条" \
+        --follow-up "crit-guidance-hit"                             # CJ2：带跟进物签字
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -57,6 +67,7 @@ from src.engine.ownership import (  # noqa: E402
 
 DEFAULT_LEDGER = "reports/risk_ledger.json"
 DEFAULT_MODELS = "models.json"
+CRITERION_REGISTRY = "docs/quality/08-判据生命周期登记.md"
 
 # 候选口径的两个状态集：签字一律只认 `acceptance_state()` 的返回值，不另判字段。
 UNSIGNED = frozenset({"unsigned"})        # 首次签字
@@ -147,6 +158,61 @@ def targeted_candidates(
     return out
 
 
+def tracked_files(root: Path) -> set:
+    """已跟踪文件集合（关 core.quotepath，与 verify 同口径）；git 不可用即失败关闭。"""
+    proc = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files"],
+        cwd=root, capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(f"[exempt] git ls-files 执行失败（rc={proc.returncode}）：无法核对 --follow-up 指向")
+    return set(proc.stdout.splitlines())
+
+
+def validate_follow_up(value: str, root: Path, listed: set) -> str:
+    """CJ2 回写物三选一强校验，校验不过一律 SystemExit（自由文本进不来）。
+
+    - `crit-*`：判据 ID 须在 08 号判据生命周期登记表里在案（词边界整词命中）；
+    - 测试节点（`test_*` 或 `path::node`）：节点须是已跟踪 tests/ 里真实存在的 `def`；
+    - 其余按文档路径：须是已跟踪且在盘的库内文件。
+    返回归一化后的值（测试节点补全成 `relpath::node`，文档路径剥掉 `./` 前缀）。
+    """
+    v = value.strip()
+    if not v:
+        raise SystemExit("[exempt] --follow-up 为空串：要么不传该参数，要么给三选一实值")
+    if v.startswith("crit-"):
+        registry = root / CRITERION_REGISTRY
+        try:
+            text = registry.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SystemExit(f"[exempt] 判据登记表不可读: {registry}: {exc}") from exc
+        if not re.search(rf"\b{re.escape(v)}\b", text):
+            raise SystemExit(
+                f"[exempt] --follow-up 判据 ID {v!r} 不在登记表 {CRITERION_REGISTRY}：先登记判据再签字"
+            )
+        return v
+    if "::" in v or v.startswith("test_"):
+        node, module = (v.split("::")[-1].strip(), v.split("::")[0].strip() if "::" in v else "")
+        candidates = [
+            rel for rel in listed
+            if rel.startswith("tests/") and rel.endswith(".py")
+            and (not module or rel == module or rel.endswith("/" + module) or rel.endswith(module))
+        ]
+        for rel in sorted(candidates):
+            source = (root / rel).read_text(encoding="utf-8")
+            if re.search(rf"^\s*(async\s+)?def {re.escape(node)}\(", source, re.MULTILINE):
+                return f"{rel}::{node}"
+        raise SystemExit(
+            f"[exempt] --follow-up 测试节点 {v!r} 在已跟踪 tests/ 里找不到对应 def：拒绝登记幻想中的测试"
+        )
+    rel = v.lstrip("./")
+    if rel in listed and (root / rel).is_file():
+        return rel
+    raise SystemExit(
+        f"[exempt] --follow-up {v!r} 不是 crit-* 判据 ID、真实测试节点或库内已跟踪文档，三选一均不成立：拒绝自由文本"
+    )
+
+
 def group_by_model(candidates: "OrderedDict[str, dict]") -> List[Tuple[str, int, List[str]]]:
     """按模型汇总 (model, 条数, 样例 case_id≤3)，排序确定性：条数降序→模型名。"""
     by_model: Dict[str, List[str]] = {}
@@ -169,8 +235,9 @@ def apply_signatures(
     reason: str,
     epoch: str,
     allow_states: frozenset = UNSIGNED,
+    follow_up: str = "",
 ) -> Tuple[int, int]:
-    """就地写三字段，返回 (写入数, 跳过数)。调用前必须已完成全部前置校验。"""
+    """就地写签字字段（＋可选 CJ2 回写物），返回 (写入数, 跳过数)。调用前必须已完成全部前置校验。"""
     written = skipped = 0
     for key in candidate_keys:
         entry = entries.get(key)
@@ -189,6 +256,8 @@ def apply_signatures(
         entry["risk_accepted_by"] = acceptor
         entry["accept_reason"] = reason
         entry["accepted_epoch"] = epoch
+        if follow_up:
+            entry["follow_up"] = follow_up
         written += 1
     return written, skipped
 
@@ -208,8 +277,17 @@ def main(argv: List[str] | None = None) -> int:
         "--renew-expired", action="store_true",
         help="跨代续期：候选口径由「待签 unsigned」换成「跨代失效 expired」，其余守卫一律不变",
     )
+    ap.add_argument(
+        "--follow-up", default="",
+        help="CJ2 回写物（三选一强校验）：crit-* 判据 ID／测试节点／库内已跟踪文档路径；不传则不登记",
+    )
     ap.add_argument("--execute", action="store_true", help="真正写入（默认 dry-run）")
     args = ap.parse_args(argv)
+
+    root = Path(__file__).resolve().parents[1]
+    follow_up = ""
+    if args.follow_up:
+        follow_up = validate_follow_up(args.follow_up, root, tracked_files(root))
 
     ledger_path = Path(args.ledger)
     data = load_json_dict(ledger_path, "台账")
@@ -256,7 +334,8 @@ def main(argv: List[str] | None = None) -> int:
                 print(f"  · {key}")
 
     if not args.execute:
-        print("[exempt] dry-run：未写入。确认无误后加 --execute --acceptor --reason。")
+        suffix = f"（CJ2 回写物将登记：follow_up={follow_up}）" if follow_up else ""
+        print(f"[exempt] dry-run：未写入。确认无误后加 --execute --acceptor --reason。{suffix}")
         return 0
 
     # —— 以下任何一条不满足都不允许走到写文件 ——
@@ -283,7 +362,8 @@ def main(argv: List[str] | None = None) -> int:
         return 1
 
     written, skipped = apply_signatures(
-        entries, list(candidates.keys()), args.acceptor, args.reason.strip(), epoch, want
+        entries, list(candidates.keys()), args.acceptor, args.reason.strip(), epoch, want,
+        follow_up=follow_up,
     )
     # 候选非空却一条没写＝全部被跳过（状态漂移或续期时理由与旧值同文案）。此时既不备份也不
     # 落盘，直接判失败——绝不允许「退出码 0 但台账一字未改」这种看似成功的结果。
@@ -301,6 +381,8 @@ def main(argv: List[str] | None = None) -> int:
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     print(f"[exempt] 已写入 {written} 条（跳过 {skipped}），备份：{backup.name}")
+    if follow_up:
+        print(f"[exempt] CJ2 回写物已登记：follow_up={follow_up}")
     print("[exempt] 收尾必做：重跑 scripts/triage_ledger.py 与 make verify 复核数字。")
     return 0
 

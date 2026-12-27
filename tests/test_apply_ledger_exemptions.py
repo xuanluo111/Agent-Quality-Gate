@@ -465,3 +465,63 @@ def test_zero_candidate_hint_differs_between_renew_and_first_sign(tmp_path, caps
     assert ale.main(base + ["--renew-expired"]) == 1
     err_renew = capsys.readouterr().err
     assert "dataset_epoch" in err_renew and "跑批落账之后" in err_renew
+
+
+# --------------------------------------------------------------------------
+# CJ2：--follow-up 回写物三选一强校验（12-27 拍板：判据 ID／测试节点／库内文档）
+# --------------------------------------------------------------------------
+
+def _write_registry(tmp_path):
+    docs = tmp_path / "docs" / "quality"
+    docs.mkdir(parents=True)
+    (docs / "08-判据生命周期登记.md").write_text(
+        "| crit-guidance-hit | … |\n| crit-budget | … |\n", encoding="utf-8"
+    )
+
+
+def test_follow_up_accepts_registered_criterion(tmp_path):
+    _write_registry(tmp_path)
+    assert ale.validate_follow_up("crit-guidance-hit", tmp_path, set()) == "crit-guidance-hit"
+
+
+def test_follow_up_rejects_unregistered_criterion(tmp_path):
+    _write_registry(tmp_path)
+    with pytest.raises(SystemExit, match="不在登记表"):
+        ale.validate_follow_up("crit-not-registered", tmp_path, set())
+
+
+def test_follow_up_accepts_real_test_node(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_x.py").write_text("def test_thing():\n    assert 1\n", encoding="utf-8")
+    listed = {"tests/test_x.py"}
+    got = ale.validate_follow_up("test_thing", tmp_path, listed)
+    assert got == "tests/test_x.py::test_thing"
+    assert ale.validate_follow_up("tests/test_x.py::test_thing", tmp_path, listed) == got
+
+
+def test_follow_up_rejects_fantasy_test_node(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_x.py").write_text("def test_other():\n    assert 1\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="找不到对应 def"):
+        ale.validate_follow_up("test_fantasy", tmp_path, {"tests/test_x.py"})
+
+
+def test_follow_up_accepts_tracked_doc_rejects_untracked_and_free_text(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "note.md").write_text("x", encoding="utf-8")
+    listed = {"docs/note.md"}
+    assert ale.validate_follow_up("docs/note.md", tmp_path, listed) == "docs/note.md"
+    with pytest.raises(SystemExit, match="三选一均不成立"):
+        ale.validate_follow_up("docs/missing.md", tmp_path, listed)
+    with pytest.raises(SystemExit, match="三选一均不成立"):
+        ale.validate_follow_up("回头补一版判据说明", tmp_path, listed)
+
+
+def test_apply_signatures_writes_follow_up_field(base_entries):
+    written, _ = ale.apply_signatures(
+        base_entries, ["old-model::c1"], ACCEPTOR_ALLOWLIST[0], "豁免待复核条", "E1",
+        follow_up="crit-guidance-hit",
+    )
+    assert written == 1
+    assert base_entries["old-model::c1"]["follow_up"] == "crit-guidance-hit"
+    assert acceptance_state(base_entries["old-model::c1"], "E1") == "signed"

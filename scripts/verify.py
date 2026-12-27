@@ -2166,6 +2166,30 @@ def step_ledger_epoch_reference() -> Step:
     )
 
 
+# CJ2 warning 口径：12-27 拍板「存量不补录、只对未来签字生效」。存量批量追认批的
+# 机械判据**不用文案指纹**（12-15 续期已换过一次措辞，指纹必飘），改用语义判据——
+# 豁免对象不在现役名单＝退役/遗留线的历史追认，按簇计数不逐条点名；现役模型的
+# 定向签字缺回写物才逐条点名（这正是 follow_up 该承载的场景）。
+def cj2_followup_gaps(entries: list, active_models: set) -> tuple:
+    """CJ2 回写物缺口统计：返回 (缺失总数, 存量追认条数, 现役条目 key 列表)。
+
+    只算「已签字（risk_accepted_by 在）且 follow_up 缺失」的条目；未签字条目归待办
+    口径（K14/M1 已有），不在这里重复报警。warning 不阻断。
+    """
+    missing, legacy, fresh = [], [], []
+    for entry in entries:
+        if not isinstance(entry, dict) or not str(entry.get("risk_accepted_by") or ""):
+            continue
+        if str(entry.get("follow_up") or ""):
+            continue
+        missing.append(entry)
+        if str(entry.get("model") or "") not in active_models:
+            legacy.append(entry)
+        else:
+            fresh.append(f"{entry.get('model') or '?'}::{entry.get('case_id') or '?'}")
+    return len(missing), len(legacy), fresh
+
+
 def step_risk_ownership() -> Step:
     """M1 责任入账：每条台账条目必须有责任角色，已签字的必须可追溯。
 
@@ -2200,6 +2224,28 @@ def step_risk_ownership() -> Step:
         by_owner = Counter(str(item.get("owner") or "unassigned") for item in incidents)
         owners = " / ".join(f"{owner} {count}" for owner, count in sorted(by_owner.items()))
         detail += f" | K14 重复失败流程事故 {len(incidents)} 条（仅报警：{owners}）"
+    # CJ2 回写物警示（12-27 拍板：warning 不阻断；存量批量追认批按簇不点名，只对未来签字生效）。
+    models_path = ROOT / "models.json"
+    active_models = set()
+    if models_path.is_file():
+        try:
+            models_data = json.loads(models_path.read_text(encoding="utf-8"))
+            active_models = {
+                str(m.get("name") or "")
+                for m in models_data.get("models", [])
+                if isinstance(m, dict)
+            } - {""}
+        except (OSError, ValueError):
+            active_models = set()
+    gaps_total, gaps_legacy, gaps_fresh = cj2_followup_gaps(entries, active_models)
+    if gaps_total:
+        detail += f" | CJ2 回写物缺失 {gaps_total} 条（warning 不阻断"
+        if gaps_legacy:
+            detail += f"；其中历史批量追认 {gaps_legacy} 条按簇不点名"
+        detail += "）"
+        if gaps_fresh:
+            shown = ", ".join(gaps_fresh[:5]) + ("…" if len(gaps_fresh) > 5 else "")
+            detail += f"：{shown}（补记入口 apply_ledger_exemptions.py --follow-up）"
     problems = []
     if summary["unassigned"]:
         problems.append(
