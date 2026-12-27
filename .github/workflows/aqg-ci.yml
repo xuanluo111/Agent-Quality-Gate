@@ -19,14 +19,15 @@ permissions:
 # 首次受检。多出的成本几乎为零：本 workflow 全离线、不调模型，一次 run 实测 57~74s。
 # 12-25 纳入第 4 条线 feat/isaca-control-coverage：理由与 hzg 同构——该线曾是 11-30 至
 # 12-08 的主力工作分支（PR #2–#6 均从它开出），若有人直接推它而不开 PR，push 事件零 run，
-# 那次提交从未被门禁检过。实测它当前与 main／hzg 同点 `43508fc`、相对 main 无独立提交，
-# 故纳入后**不产生任何存量 run**，属防将来；成本与 hzg 同（全离线、不调模型）。
+# 那次提交从未被门禁检过。→ 12-27 该分支已正式退役（远端＋本地删除、内容全在 dev），
+# 触发面同步移除：留着一个不存在的分支名只会让读者以为它还活着；若将来再开同名分支，
+# 按本注释先例重新拍板纳入即可。
 # 触发面必须保持单行方括号形态：tests/test_supply_chain.py 的
 # test_ci_push_trigger_surface_covers_the_authoring_branch 按 `^  push:` 换行 `    branches: [`
 # 取值，形态一变即判红——刻意如此，触发面被改动必须有人来看。
 on:
   push:
-    branches: [ main, dev, hzg, feat/isaca-control-coverage ]
+    branches: [ main, dev, hzg ]
   pull_request:
     branches: [ main ]
 
