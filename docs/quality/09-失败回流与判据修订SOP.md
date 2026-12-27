@@ -14,6 +14,19 @@
 
 > **不做**：线上真实失败**直接**变 holdout/密封集（密封集属窗口 C，且失败样本只回流 dev）；不自动改判据红线。
 
+### 1.1 失败从该层重跑（12-27 补，来源 CJ4：携程 P0-4＋京东 P2-3）
+
+LayeredJudge 的执行序是固定的（代码锚点 `src/engine/judge.py`：`evaluate()` :1022 → `_evaluate_trace()` 内先 `precondition_verdict()` :1075，无前置结论再 `_rule_based()` :1167/:1261，最后才到 LLM 裁判层）。**回流时不必整链重跑：定位失败落在哪一层，就从那一层重跑**，上游已产出的确定性结论不重算：
+
+| 失败落点 | 识别特征 | 重跑方式 | 重跑时不要做什么 |
+|---|---|---|---|
+| 前置确定性分支（`provider_blocked`／`harness_error`／`output_truncated`／`policy_blocked`） | `failure_class` ∈ 环境类（`precondition_failed`/`unknown`），`data_valid=False` | **整个 case 重跑**（模型本轮没被测到，没有有效观测可复用）；其中 `provider_blocked` 是云厂商内容审核拦截，**重试解决不了**，换样本或放弃 | 不要把这类失败记进模型能力分母（纪律 3），也不要离线回放复判——回放入口 `precondition_verdict`＋`_rule_based` 同源可复算，但样本本身无效 |
+| 规则层 `_rule_based` | `judge_layer` 为确定性层、结论可复算 | **离线回放**即可（`rejudge --report-only` 零 token／`criterion_regression.py`），不必重跑模型也不必重跑 agent | 不要为此消耗模型调用；回放前先确认 `workspace` 在盘（见 13 号「回放盲区」教训） |
+| LLM 裁判层 | `judge_layer` 为 `llm`、`is_fallback=True` 或 `judge_failure` 非空（跨层矛盾等） | **只重放裁判**：用已落盘的 trace/results 重新过裁判（`rejudge.py`），不重跑被评 agent | 不要顺手重跑整批模型；裁判失败的根因先看 `detect_judge_failure` 给的证据 |
+| Harness 执行失败 | `trace.is_success=False` 且非 `provider_blocked` | 先修环境/沙箱，再整 case 重跑 | 不要把 harness 坏当成模型失败记台账 |
+
+> 口径提醒：本节说的「重跑」是**失败样本的复测通道**，与 §2 的「判据修订实验」是两件事——复测不改判据、不产生 `criterion_experiments` 条目；只有复测结论与历史结论系统性背离且归因到判据本身时，才升级进 §2 账本。
+
 ## 2. 判据修订实验账本（只追加）
 
 新增只追加文件 `docs/quality/criterion_experiments.jsonl`（本窗**先立字段口径，实文件随首次判据修订创建**，避免对空输入建账）。每行字段：
