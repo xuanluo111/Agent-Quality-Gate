@@ -84,6 +84,13 @@ BILINGUAL_FACT_PAIRS = (
     ("额度守卫", "Quota guard"),
     ("样本贵", "Sample cost is high"),
     ("离线全绿不等于线上安全", "An offline green run is not production safety"),
+    ("它是方法层", "It is the methodology layer"),
+    ("本门禁测 agent 行为，不评网关实现", "this gate evaluates agent behaviour, not gateway implementations"),
+    ("用例与被测模型分布绑定", "Cases are bound to the models they were written against"),
+    ("本门禁为短程，不覆盖记忆争位置型退化", "This gate is short-horizon and does not cover memory position-arbitration decay"),
+    ("同基座多模型聚合会放大共同偏差", "Aggregating several models from the same base amplifies shared bias"),
+    ("证据链信任根为应用层自证", "The evidence chain's trust root is application-layer self-attestation"),
+    ("本门禁为检测与拦截发布，不提供运行时权限强制", "This gate detects and blocks releases; it does not enforce permissions at runtime"),
 )
 REQUIRED_CAPABILITY_TAGS = ("feature:state", "feature:provenance", "feature:correction", "feature:abstraction")
 REQUIRED_SECTIONS = (
