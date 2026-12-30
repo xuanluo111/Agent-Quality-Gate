@@ -82,6 +82,8 @@ BILINGUAL_FACT_PAIRS = (
     ("OTLP 离线导出（RM-10）", "Offline OTLP export (RM-10)"),
     ("交付物引用可复核", "deliverable reference validation"),
     ("额度守卫", "Quota guard"),
+    ("样本贵", "Sample cost is high"),
+    ("离线全绿不等于线上安全", "An offline green run is not production safety"),
 )
 REQUIRED_CAPABILITY_TAGS = ("feature:state", "feature:provenance", "feature:correction", "feature:abstraction")
 REQUIRED_SECTIONS = (

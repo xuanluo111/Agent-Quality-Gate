@@ -5,6 +5,7 @@ import visualize_reports
 from src.engine.dataset import wilson_interval
 from src.engine.gate import KAPPA_BLOCK_MIN
 from src.engine.report import (
+    GATE_EXIT_CODE_TABLE,
     _comparable_items,
     configuration_state,
     gate_brief,
@@ -1572,3 +1573,44 @@ def test_markdown_contains_judgement_boundary_table(tmp_path):
     assert "**只能报告**" in text
     assert "**必须人判**" in text
     assert "未测到（invalid）不是失败" in text
+
+
+def test_report_renders_gate_exit_code_mapping(tmp_path):
+    """FS-7：报告显式列门禁状态→退出码映射，并给出本轮实际退出码。
+
+    读者只看报告就该知道「退出码 1」是阻断还是本轮没测到——这两种含义不能混读。
+    """
+    report = tmp_path / "report.md"
+    generate_markdown([make_result()], str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "门禁状态 → 退出码" in text
+    for status, code in (("passed", 0), ("shadow", 0), ("warn", 2), ("blocked", 1), ("invalid", 1)):
+        assert f"| `{status}` | `{code}` |" in text
+    assert "「不可作结论」" in text and "「明确不放行」" in text
+
+
+def test_gate_exit_code_table_matches_gate_source():
+    """FS-7 钉桩：展示用的映射表必须与 gate.py 的 GateDecision 构造处逐条一致。
+
+    权威在 src/engine/gate.py。这里用 ast 读源码取出每个 GateDecision(status, exit_code)
+    字面量对，与 report.GATE_EXIT_CODE_TABLE 比对——任一边被单独改掉即红，
+    防止「文档说的退出码」与「脚本实际收到的退出码」长期漂移。
+    """
+    import ast
+
+    source_path = Path(__file__).resolve().parents[1] / "src" / "engine" / "gate.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    pairs = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        if name != "GateDecision" or len(node.args) < 2:
+            continue
+        status_arg, code_arg = node.args[0], node.args[1]
+        if not (isinstance(status_arg, ast.Constant) and isinstance(code_arg, ast.Constant)):
+            continue
+        pairs.add((str(status_arg.value), int(code_arg.value)))
+    assert pairs, "gate.py 里没读到 GateDecision 字面量构造，钉桩失效"
+    assert pairs == {(status, code) for status, code, _ in GATE_EXIT_CODE_TABLE}
