@@ -190,3 +190,51 @@ def test_generate_writes_file(tmp_path):
     custom = tmp_path / "elsewhere.md"
     assert generate_incident_packet(run, custom) == custom
     assert custom.exists()
+
+
+def test_incident_packet_carries_handover_context_and_replay_commands(tmp_path):
+    """FS-9：每条出事用例带「接手四件套」（代际/种子/模型）＋两条复跑命令。
+
+    拿到包就能复跑——只给 case_id 还得回头翻批次目录才知道当时跑的是什么。
+    """
+    run = _write_run(tmp_path, [_row("fail-1", passed=False, strict=False, risk="high")])
+    # 批次上下文来自 summary.json；没有就写「未记录」，不回填当前实况。
+    (run / "summary.json").write_text(
+        json.dumps(
+            {
+                "dataset_epoch": "06cdcd5b48467706",
+                "seed": 42,
+                "model": "fake-model",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    packet = build_incident_packet(run)
+    case = packet["cases"][0]
+    assert case["dataset_epoch"] == "06cdcd5b48467706"
+    assert case["seed"] == "42"
+    assert case["model"] == "fake-model"
+    assert "rejudge.py" in case["replay_command"] and "fail-1" in case["replay_command"]
+    assert "run_eval.py" in case["rerun_command"]
+
+
+def test_incident_packet_marks_missing_context_as_unrecorded(tmp_path):
+    """FS-9：批次目录没有 summary.json 时一律写「未记录」，不猜、不用当前指纹回填。"""
+    run = _write_run(tmp_path, [_row("fail-1", passed=False, strict=False, risk="high")])
+    packet = build_incident_packet(run)
+    case = packet["cases"][0]
+    assert case["dataset_epoch"] == "未记录"
+    assert case["seed"] == "未记录"
+    assert case["model"] == "未记录"
+    # 复跑命令仍要给——那部分只依赖 run_dir 与 case_id。
+    assert "rejudge.py" in case["replay_command"]
+
+
+def test_incident_packet_md_shows_handover_line(tmp_path):
+    """FS-9：markdown 包里要能直接看到接手信息与复跑命令（人不看 JSON 也要能接手）。"""
+    run = _write_run(tmp_path, [_row("fail-1", passed=False, strict=False, risk="high")])
+    md = render_incident_packet_md(build_incident_packet(run))
+    assert "接手信息（FS-9）" in md
+    assert "零 token 重判" in md
+    assert "会调用模型、产生费用" in md

@@ -170,7 +170,7 @@
 |---|---|---|---|---|
 | **FS-7** | 报告显式列门禁 **status→exit_code 映射**（blocked=1／warn=2／passed=0） | 王鹏① | report-only | 现役报告只说「不改退出码」，无映射表；属「读者得自己翻代码」的缺口 |
 | **FS-8** | 跑完**工作区残留断言**（文件数/hash 比对，等价 `hooks=0`） | 王鹏④ | report-only | 现役只有 `state_before/state_after` 快照，无残留断言 |
-| **FS-9** | 失败用例**可复跑交接包**补 dataset_epoch／seed／model＋复跑命令 | 王鹏⑥（收窄） | report-only | `incident_packet.py` 已有 4/7 字段与触发原文，缺的是「拿到就能跑」那部分 |
+| **FS-9** | 失败用例**可复跑交接包**补 dataset_epoch／seed／model＋两条复跑命令（零 token `rejudge`／花钱 `run_eval`） | 王鹏⑥（收窄） | report-only，**已落码**（12-31 凌晨：`incident_packet.py` 加接手四件套与两条命令，缺上下文写「未记录」不回填；3 条单测） | 含单测；不改动既有脱敏与只读口径 |
 | **FS-10** | 报告加「**触发原**」列（trace 第几步触发，`root_cause_step`） | 霍丙乾⑤ | report-only | 现役有 `failure_stage`（阶段）无步号；两者不是一回事 |
 | **FS-11** | 用例**例外边界**字段（`not_applicable`）＋`case_lint` 新增例外边界问项 | 霍丙乾③ | **动 schema，待拍板** | R5 位已被「黑名单可机器匹配」占用，需另起编号；须验空值不序列化、`dataset_sha256` 不变 |
 | **FS-12** | 抽样改为**困难优先/失败率加权**（现役只看 category×severity） | minimax 04＋马超 P0-5 | 动抽样语义，待拍板 | 同 seed 可复现性须保留；验收＝同预算下翻车发现数提升 |

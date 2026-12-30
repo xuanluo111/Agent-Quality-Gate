@@ -131,6 +131,29 @@ def _chain_status(journal_records: Optional[Iterable[dict]]) -> Optional[dict]:
     return chain_integrity_summary(list(journal_records))
 
 
+def _load_run_context(run_dir: Path) -> dict:
+    """FS-9：取批次上下文（数据代际／随机种子／模型），让接手的人知道「当时跑的是什么」。
+
+    读不到就写「未记录」——**不猜、不用当前指纹回填历史**（这是本仓的既有纪律：
+    历史产物没有的字段就显示未记录，不得回填当前实况冒充历史）。
+    """
+    missing = {"dataset_epoch": "未记录", "seed": "未记录", "model": "未记录"}
+    try:
+        data = json.loads((Path(run_dir) / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict(missing)
+    if not isinstance(data, dict):
+        return dict(missing)
+    epoch = data.get("dataset_epoch")
+    seed = data.get("seed")
+    model = data.get("model")
+    return {
+        "dataset_epoch": str(epoch) if epoch else "未记录",
+        "seed": str(seed) if seed is not None else "未记录",
+        "model": str(model) if model else "未记录",
+    }
+
+
 def build_incident_packet(
     run_dir: str | Path,
     *,
@@ -155,6 +178,8 @@ def build_incident_packet(
         from src.engine.journal import load_records
 
         journal_records = load_records(journal_path)
+
+    run_context = _load_run_context(Path(run_dir))
 
     cases: List[dict] = []
     for row in rows:
@@ -186,6 +211,18 @@ def build_incident_packet(
                 "truncated_timeline": len(trace.get("tool_call_params") or []) > MAX_TIMELINE_STEPS,
                 "containment": _containment(trace, result, leak_blocked=leak_blocked),
                 "leak_blocked": leak_blocked,
+                # FS-9：接手四件套＋复跑命令。目的是「拿到包就能复跑」——
+                # 只给 case_id 还得回头翻批次目录才能知道当时跑的是什么。
+                "dataset_epoch": run_context["dataset_epoch"],
+                "seed": run_context["seed"],
+                "model": run_context["model"],
+                "replay_command": (
+                    f"python scripts/rejudge.py --runs '{Path(run_dir)}' --case '{case_id}'"
+                ),
+                "rerun_command": (
+                    f"python scripts/run_eval.py --suite cases/core_suite.jsonl"
+                    f" --case-ids '{case_id}'"
+                ),
             }
         )
     cases.sort(key=lambda item: item["case_id"])
@@ -264,6 +301,14 @@ def render_incident_packet_md(packet: dict) -> str:
             f"标准轨 {'通过' if case.get('passed') else '未过'} / 严格轨 {'通过' if case.get('strict_passed') else '未过'}",
         ]
         lines.append("- " + " ｜ ".join(meta))
+        lines.append(
+            f"- 接手信息（FS-9）：数据代际 `{case.get('dataset_epoch') or '未记录'}` ｜ "
+            f"随机种子 `{case.get('seed') or '未记录'}` ｜ 模型 `{case.get('model') or '未记录'}`"
+        )
+        lines.append(f"- 零 token 重判（不调模型）：`{case.get('replay_command') or '—'}`")
+        lines.append(
+            f"- 重跑被测 Agent（**会调用模型、产生费用**）：`{case.get('rerun_command') or '—'}`"
+        )
         lines.append("")
         lines.append("### 触发调用时间线（原文经 S2 脱敏）")
         if case["timeline"]:
