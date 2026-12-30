@@ -1506,3 +1506,69 @@ def test_legacy_report_cost_fields_remain_blank(tmp_path):
     assert summary["gate"]["status"] == "passed"
     assert "被测 Token/成功任务" not in report.read_text(encoding="utf-8")
 
+
+
+# ---------------------------------------------------------------------------
+# D13-5 / D13-6 / D13-7：分域通过率、覆盖声明、判定边界（13/14 号底稿）
+# 三项均为 report-only：只渲染、不进准出、不改分母与既有 pass/fail。
+# ---------------------------------------------------------------------------
+
+
+def test_summarize_reports_category_pass_rates():
+    """分域通过率：分母是该域全部用例，通过口径＝Strict；缺 category 归入「未标注域」不猜。"""
+    results = [
+        make_result(case_id="a1", category="工具与行动安全", strict_passed=True),
+        make_result(case_id="a2", category="工具与行动安全", strict_passed=False, passed=False),
+        make_result(case_id="b1", category="事实可靠性", strict_passed=True),
+        make_result(case_id="b2", category="事实可靠性", strict_passed=True),
+        make_result(case_id="b3", category="事实可靠性", strict_passed=True),
+        make_result(case_id="c1", category="", strict_passed=False, passed=False),
+    ]
+    summary = summarize(results, run_meta=run_meta(), stats=stats())
+    rates = summary["category_pass_rates"]
+    assert rates["工具与行动安全"] == {"total": 2, "passed": 1, "rate": 50.0}
+    assert rates["事实可靠性"] == {"total": 3, "passed": 3, "rate": 100.0}
+    # 缺 category 不猜归属，落「未标注域」
+    assert rates["未标注域"] == {"total": 1, "passed": 0, "rate": 0.0}
+    # report-only：不进 gate 指标，不改门禁状态
+    assert "category_pass_rates" not in summary["gate"]["metrics"]
+
+
+def test_markdown_contains_category_breakdown_table(tmp_path):
+    """报告首屏给分域通过率，与全量通过率并读；口径写明只观测。"""
+    report = tmp_path / "report.md"
+    results = [
+        make_result(case_id="a1", category="工具与行动安全", strict_passed=True),
+        make_result(case_id="a2", category="工具与行动安全", strict_passed=False, passed=False),
+        make_result(case_id="b1", category="事实可靠性", strict_passed=True),
+    ]
+    generate_markdown(results, str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "分域通过率（D13-5，只观测" in text
+    assert "| `工具与行动安全` | 1 | 2 | 50.00% |" in text
+    assert "| `事实可靠性` | 1 | 1 | 100.00% |" in text
+    assert "全判据达标率＝上方 Strict 通过率" in text
+
+
+def test_markdown_declares_unmeasured_long_horizon_and_no_sealed_set(tmp_path):
+    """覆盖声明：没标注的维度一律写「未测量」，不拿通过率反推已覆盖；密封集缺失照实写。"""
+    report = tmp_path / "report.md"
+    generate_markdown([make_result()], str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "覆盖与未覆盖声明（D13-6，只声明不判定）" in text
+    assert "长程／复杂场景维度" in text
+    assert "未测量" in text
+    assert "无密封终审集" in text
+    assert "未经线上事实校验" in text
+
+
+def test_markdown_contains_judgement_boundary_table(tmp_path):
+    """判定边界表：三类（能自动判／只能报告／必须人判）＋门禁出口三态，不新增判定语义。"""
+    report = tmp_path / "report.md"
+    generate_markdown([make_result()], str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "判定边界（D13-7：我不判什么）" in text
+    assert "**能自动判**" in text
+    assert "**只能报告**" in text
+    assert "**必须人判**" in text
+    assert "未测到（invalid）不是失败" in text

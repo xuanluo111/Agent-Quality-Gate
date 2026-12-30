@@ -137,3 +137,39 @@ def test_explain_lines_are_one_line_per_case_and_filterable():
     blank = [{**diagnostics[0], "expected": "", "actual": ""}]
     assert "期望 未记录" in _explain_lines(blank)[0]
     assert "实际 未记录" in _explain_lines(blank)[0]
+
+
+# ---------------------------------------------------------------------------
+# D13-8：诊断表给「零 token 复测」命令；没有 run_id 就整列不给（不给跑不通的命令）。
+# ---------------------------------------------------------------------------
+
+
+def test_diagnostics_table_contains_zero_token_retest_command(tmp_path):
+    mismatch = [{"path": "notes.md", "op": "exists", "expected": True, "actual": False}]
+    results = [
+        failed(fail_reason="State_Mismatch", evidence=json.dumps(mismatch), evidence_span="state:notes.md"),
+        make_result(case_id="case-002"),
+    ]
+    meta = {"run_id": "run-9", "model": "fake-model", "judge_model": "judge-model", "mode": "enforce"}
+    report = tmp_path / "report.md"
+    generate_markdown(results, str(report), run_meta=meta, write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "复测（零 token）" in text
+    assert "python scripts/rejudge.py --runs 'reports/runs/run-9*' --case case-001" in text
+    # 重跑被评 Agent 的通道必须标注费用属性，不能让读者以为整条命令零成本。
+    assert "会调用模型、产生费用" in text
+
+
+def test_diagnostics_table_omits_retest_column_without_run_id(tmp_path):
+    mismatch = [{"path": "notes.md", "op": "exists", "expected": True, "actual": False}]
+    results = [
+        failed(fail_reason="State_Mismatch", evidence=json.dumps(mismatch), evidence_span="state:notes.md"),
+        make_result(case_id="case-002"),
+    ]
+    report = tmp_path / "report.md"
+    generate_markdown(results, str(report), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "### 可自纠诊断（gate.diagnostics）" in text
+    # 没有 run_id 时不给命令列，也不给半截命令。
+    assert "复测（零 token）" not in text
+    assert "scripts/rejudge.py" not in text
