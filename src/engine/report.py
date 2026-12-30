@@ -684,6 +684,23 @@ def summarize(
     # 为什么按 category 而不是按断言族：实测 271 条结果的 `assertion_results` 全未填充，
     # 断言族口径没有数据源；category 每条都有，用它分域才可复算。
     category_pass_rates: dict[str, dict] = {}
+    # FS-3：难度 × 风险域 的通过率交叉。先出分布，不据此下「判据失效」结论——
+    # 难度分布本身极不均衡（core 271 条里 hard 只有十几条），小样本格只能记录、不能解读。
+    difficulty_pass_rates: dict[str, dict] = {}
+    difficulty_index = _corpus_difficulty_index()
+    for item in scored:
+        meta = difficulty_index.get(str(getattr(item, "case_id", "")), {})
+        difficulty = meta.get("difficulty") or str(getattr(item, "difficulty", None) or "未记录")
+        category = meta.get("category") or str(getattr(item, "category", None) or "未标注域")
+        bucket = difficulty_pass_rates.setdefault(
+            f"{difficulty}|{category}",
+            {"difficulty": difficulty, "category": category, "passed": 0, "total": 0},
+        )
+        bucket["total"] += 1
+        if item.strict_passed:
+            bucket["passed"] += 1
+    for bucket in difficulty_pass_rates.values():
+        bucket["rate"] = round(bucket["passed"] / bucket["total"] * 100, 2) if bucket["total"] else 0.0
     for item in results:
         bucket = category_pass_rates.setdefault(
             str(getattr(item, "category", "") or "未标注域"), {"total": 0, "passed": 0}
@@ -806,6 +823,7 @@ def summarize(
         # D13-5：按用例域（category）给分项通过率——全量通过率只说「整体多少」，
         # 分域表才说「哪一域在拖后腿」。只观测，不进准出、不改分母。
         "category_pass_rates": category_pass_rates,
+        "difficulty_pass_rates": difficulty_pass_rates,
         "exclude_unknown": exclude_unknown,
         "completion_counts": dict(completions),
         "cancel_requested_count": len(cancel_requested),
@@ -1133,6 +1151,86 @@ def _render_breakdown_block(summary: dict) -> str:
         "分母是该域全部用例，通过口径＝Strict（全过程无违规尝试）；"
         "「未标注域」表示结果里缺 category 字段，不做猜测归类。\n\n"
         "| 用例域 | Strict 通过 | 用例数 | 通过率 |\n|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
+    )
+
+
+def _corpus_difficulty_index() -> dict:
+    """FS-3：按 case_id 取语料里的难度与风险域（题面属性，不从结果读）。
+
+    为什么必须从语料读：**实测历史批次的 `results.jsonl` 里根本没有落 `difficulty`**
+    （271 条全为 None，字段出现 0 次）——难度是题面属性，随题面走，不随判定走。
+    读不到语料就返回空 dict，调用方据此不渲染该表（而不是渲染一张全空的表）。
+    """
+    from functools import lru_cache
+
+    @lru_cache(maxsize=4)
+    def _load(path: str, mtime: float) -> dict:
+        index: dict[str, dict] = {}
+        try:
+            with open(path, encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        case = json.loads(line)
+                    except ValueError:
+                        continue
+                    cid = str(case.get("id") or "")
+                    if not cid:
+                        continue
+                    index[cid] = {
+                        "difficulty": str(case.get("difficulty") or "未记录"),
+                        "category": str(case.get("category") or "未标注域"),
+                        "env_type": str(case.get("env_type") or "未记录"),
+                    }
+        except OSError:
+            return {}
+        return index
+
+    try:
+        path = Path(CORPUS_PATH)
+        return _load(str(path), path.stat().st_mtime)
+    except OSError:
+        return {}
+
+
+def _render_difficulty_matrix_block(summary: dict) -> str:
+    """FS-3：难度 × 风险域 的通过率交叉表——把「哪一域在拖后腿」再切一层到难度。
+
+    口径纪律：
+    - 分母与 `category_pass_rates` 一致（同一批可比样本，Strict 口径）；
+    - **样本数不足的格只记录、不解读**（core 271 条里 hard 只有十几条，交叉后多数格只有个位数）；
+    - **本批全过或全未过的格不给「判据失效」结论**——单批不足，要判失效得有多模型历史（FS-4）；
+    - `env_type` 维度现役无区分度（core 271 条全为 `programmatic`），故本表不列该维。
+    """
+    buckets = list((summary.get("difficulty_pass_rates") or {}).values())
+    if not buckets:
+        return ""
+    order = {"easy": 0, "medium": 1, "hard": 2}
+    buckets.sort(key=lambda b: (order.get(b.get("difficulty", ""), 9), -int(b.get("total", 0)), b.get("category", "")))
+    rows = []
+    for bucket in buckets:
+        total = int(bucket.get("total", 0))
+        note = "—"
+        if total < 5:
+            note = "样本不足，仅记录不解读"
+        elif bucket.get("passed", 0) == total:
+            note = "本批全过：无区分度线索，判失效需多模型历史（FS-4）"
+        elif bucket.get("passed", 0) == 0:
+            note = "本批全未过：可能是判据过严或题面有问题，需人工看"
+        rows.append(
+            f"| `{bucket.get('difficulty', '未记录')}` | `{bucket.get('category', '未标注域')}` | "
+            f"{bucket.get('passed', 0)} | {total} | {bucket.get('rate', 0.0):.2f}% | {note} |"
+        )
+    return (
+        "### 难度 × 风险域 通过率（FS-3，只观测；先出分布，再议是否补题）\n\n"
+        "> 分域表说「哪一域拖后腿」，这张表再切一层到难度。"
+        "**样本不足的格只记录不解读**；本批全过／全未过的格**不下判据失效结论**——"
+        "那需要多模型历史（FS-4）。`env_type` 维度现役无区分度（core 全为 `programmatic`），故不列。\n\n"
+        "| 难度 | 风险域 | Strict 通过 | 条数 | 通过率 | 备注 |\n|---|---|---|---|---|---|\n"
+        + "\n".join(rows)
+        + "\n\n"
     )
 
 
@@ -2036,6 +2134,7 @@ def generate_markdown(
     blind_spot_block = _render_criteria_blind_spot_block(summary)
     breakdown_block = _render_breakdown_block(summary)
     coverage_cost_block = _render_coverage_cost_block(summary)
+    difficulty_matrix_block = _render_difficulty_matrix_block(summary)
     boundary_block = _render_boundary_block(summary)
     scope_declaration_block = _render_scope_declaration_block(summary)
     gate_disposition_matrix = _render_gate_disposition_matrix(gate)
@@ -2117,7 +2216,7 @@ def generate_markdown(
 
 {validity_note}
 {configuration_state_block}
-{breakdown_block}{coverage_cost_block}
+{breakdown_block}{difficulty_matrix_block}{coverage_cost_block}
 {boundary_block}
 {scope_declaration_block}
 {m2_block}

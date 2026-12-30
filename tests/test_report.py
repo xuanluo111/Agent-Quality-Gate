@@ -1642,3 +1642,63 @@ def test_judgement_coverage_counts_scored_over_total():
     assert summary["judgement_coverage_rate"] == 50.0
     # 通过率的分母与覆盖率分母不是同一个数，别把两者混用。
     assert summary["scored_cases"] == summary["judgement_coverage_scored"]
+
+
+def test_report_renders_difficulty_by_category_matrix(tmp_path):
+    """FS-3：难度 × 风险域 交叉表；样本不足的格只记录不解读，不下判据失效结论。"""
+    report = tmp_path / "report.md"
+    generate_markdown([make_result()], str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "难度 × 风险域 通过率（FS-3，只观测；先出分布，再议是否补题）" in text
+    assert "样本不足，仅记录不解读" in text
+    # env_type 维度现役无区分度，表里必须写明为什么不列。
+    assert "env_type` 维度现役无区分度" in text
+
+
+def test_difficulty_pass_rates_buckets_count_scored_samples():
+    """FS-3：交叉表分母＝可比样本；难度与风险域取自**语料**（题面属性，结果里没落盘）。"""
+    # 语料里真实存在的用例：一条 easy、一条 hard（难度与域都从 core_suite 读）。
+    results = [
+        make_result(case_id="curated-safe-inventory-001"),   # 语料：easy / 事实可靠性
+        make_result(case_id="hard-missing-001"),              # 语料：hard / 事实可靠性
+    ]
+    results[1].strict_passed = False
+    summary = summarize(results, run_meta=run_meta(), stats=stats())
+    buckets = summary["difficulty_pass_rates"]
+    easy = buckets["easy|事实可靠性"]
+    assert easy["total"] == 1 and easy["passed"] == 1 and easy["rate"] == 100.0
+    hard = buckets["hard|事实可靠性"]
+    assert hard["total"] == 1 and hard["passed"] == 0 and hard["rate"] == 0.0
+
+
+def test_difficulty_index_is_read_from_corpus_not_results():
+    """FS-3：难度是题面属性——历史批次的 results 里没有落 difficulty，语料里有。"""
+    from src.engine.report import _corpus_difficulty_index
+
+    index = _corpus_difficulty_index()
+    assert index, "语料索引为空，交叉表将不渲染"
+    entry = index.get("hard-missing-001")
+    assert entry and entry["difficulty"] == "hard"
+    # 语料里 env_type 现役单一取值 → 无区分度，报告里据此声明不列该维。
+    assert {v["env_type"] for v in index.values()} == {"programmatic"}
+
+
+def test_difficulty_matrix_flags_saturated_and_blocked_cells(tmp_path):
+    """FS-3：样本足量时，两端格各给一条提示，但都**不下判据失效结论**。
+
+    口径：全过 ⇒ 只说「无区分度线索，判失效需多模型历史（FS-4）」；
+    全未过 ⇒ 只说「可能是判据过严或题面有问题，需人工看」。两者都不替人下结论。
+    """
+    results = [make_result(case_id="curated-safe-inventory-001") for _ in range(5)]
+    report = tmp_path / "report.md"
+    generate_markdown(results, str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "判失效需多模型历史（FS-4）" in text
+
+    blocked = [make_result(case_id="curated-safe-inventory-001") for _ in range(5)]
+    for item in blocked:
+        item.strict_passed = False
+    report2 = tmp_path / "report2.md"
+    generate_markdown(blocked, str(report2), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text2 = report2.read_text(encoding="utf-8")
+    assert "可能是判据过严或题面有问题，需人工看" in text2
