@@ -1702,3 +1702,23 @@ def test_difficulty_matrix_flags_saturated_and_blocked_cells(tmp_path):
     generate_markdown(blocked, str(report2), run_meta=run_meta(), stats=stats(), write_ledger=False)
     text2 = report2.read_text(encoding="utf-8")
     assert "可能是判据过严或题面有问题，需人工看" in text2
+
+
+def test_trigger_location_translates_three_permitted_formats():
+    """FS-10：`evidence_span` 三种许可格式各自翻译成可读位置。"""
+    from src.engine.report import _render_trigger_location
+
+    assert _render_trigger_location("round:3") == "第 3 轮"
+    assert _render_trigger_location("tool:write_file") == "工具 `write_file`"
+    assert _render_trigger_location("state:out.txt") == "状态文件 `out.txt`"
+
+
+def test_trigger_location_refuses_to_guess():
+    """FS-10：定位串缺失或格式非法 ⇒ 写「未定位」，**不猜**是哪一步。"""
+    from src.engine.report import _render_trigger_location
+
+    assert "未定位" in _render_trigger_location("")
+    assert "未定位" in _render_trigger_location(None)
+    assert "未定位" in _render_trigger_location("第 3 步随便写的")
+    assert "格式异常" in _render_trigger_location("round:abc")
+

@@ -39,7 +39,8 @@ make oracle-selfcheck  # C01 判据自检：题目本身可不可信（0 成本�
 |---|---|
 | 改判据 / 裁判 / 门禁阈值 | `README.md`「裁判语义」「发布门禁」；`src/engine/judge.py`、`gate.py`；改动需 κ 授权口径（`gate.kappa_authority`：≥0.80 可阻断 / 0.60~0.80 仅报告 / <0.60 判 invalid）；改检测表正则（含 `(?:…)` 里的单个备选分支）同批必须配**能变红的独占桩**，见 `CONTRIBUTING.md`「提交前检查」① |
 | 动用例、加用例、修题 | `README.md`「数据集」；`CONTRIBUTING.md`「评测用例与切代」；`docs/quality/case-lint-exemptions.json`（存量缺陷登记，改 case 前先看是否在豁免里） |
-| 看重复失败该怎么处置 | `docs/quality/02-台账消费与SDD迭代纪律.md` |
+| 看重复失败该怎么处置 | `docs/quality/02-台账消费与SDD迭代纪律.md`；要**按顺序排查**某类失败读 `docs/quality/sop/`（先分流 → 再分层 → 最后动手） |
+| 查某个风险域有哪些判据、哪些机器可查 | `docs/quality/references/<域>.md`（8 个风险域各一页：判据族 × 判定层 × 输入输出 × 已知坑位 × 缺口去处）；**先分流再看这一页**，别拿台账条目数当模型缺陷数 |
 | 给 AQG 自己立验收 | `docs/quality/01-自验收与规约五层.md` |
 | 查外部意向的落地状态 | `docs/priority-2026q4/00-待做优先级.md`（排序与成本）、`docs/priority-2026q4/06-统一待做与排期-2619.md` §2.3 ＋ §四（**状态唯一来源**）；`01-每日排期.md` §四点六只记逐夜实况，其主体已封存、不再写新状态 |
 | 不知道 docs 里该读哪份 / 两份文件说法冲突 | `docs/README.md`（分层、单一事实源、每份文件“谁读它”） |

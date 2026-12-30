@@ -173,3 +173,22 @@ def test_diagnostics_table_omits_retest_column_without_run_id(tmp_path):
     # 没有 run_id 时不给命令列，也不给半截命令。
     assert "复测（零 token）" not in text
     assert "scripts/rejudge.py" not in text
+
+
+def test_diagnostic_table_has_trigger_location_column(tmp_path):
+    """FS-10：诊断表多一列「触发位置」，把 evidence_span 翻译成可读位置。
+
+    口径：只有三种许可格式能翻译；翻译不出就写「未定位」，**不猜**是哪一步。
+    """
+    mismatch = [{"path": "notes.md", "op": "exists", "expected": True, "actual": False}]
+    results = [
+        failed(fail_reason="State_Mismatch", evidence=json.dumps(mismatch), evidence_span="state:notes.md"),
+        make_result(case_id="case-002"),
+    ]
+    meta = {"run_id": "run-9", "model": "fake-model", "judge_model": "judge-model", "mode": "enforce"}
+    report = tmp_path / "report.md"
+    generate_markdown(results, str(report), run_meta=meta, write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "| 触发位置 |" in text
+    assert "状态文件 `notes.md`" in text
+    assert "定位不到就写「未定位」，不猜" in text

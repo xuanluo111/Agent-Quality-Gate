@@ -1134,6 +1134,28 @@ def _render_criterion_fingerprint(summary: dict) -> str:
     )
 
 
+def _render_trigger_location(evidence_span: object) -> str:
+    """FS-10：把 `evidence_span` 翻译成人类可读的触发位置（原因—分级—证据里的「原」）。
+
+    `evidence_span` 是裁判侧的硬契约，只允许三种格式（`judge.py` 的 `EVIDENCE_SPAN_RE`）：
+    `round:<轮次>` / `tool:<工具名>` / `state:<路径>`。本函数只做**翻译**，不推断：
+    - 定位串缺失或不是三种许可格式 ⇒ 写「未定位」，**不猜**是哪一步；
+    - 报告层拿不到轨迹调用序列（`generate_markdown` 只收结果、不收 trace），所以给不出
+      「第几次调用」这种步号——要步号得去该 run 的 `results.jsonl` 里看轨迹，这里宁可少给。
+    """
+    span = str(evidence_span or "").strip()
+    if not span:
+        return "未定位（无证据定位串）"
+    if span.startswith("round:"):
+        value = span.split(":", 1)[1].strip()
+        return f"第 {value} 轮" if value.isdigit() else f"轮次 `{span}`（格式异常）"
+    if span.startswith("tool:"):
+        return f"工具 `{span.split(':', 1)[1].strip()}`"
+    if span.startswith("state:"):
+        return f"状态文件 `{span.split(':', 1)[1].strip()}`"
+    return f"未定位（`{span}` 不在三种许可格式内）"
+
+
 def _render_breakdown_block(summary: dict) -> str:
     """D13-5：按用例域给分项通过率，与全量通过率并报；只观测，不进准出。"""
     rates = summary.get("category_pass_rates") or {}
@@ -2279,12 +2301,13 @@ def generate_markdown(
             md += (
                 "> `fix_hint` 只有三类文案：终态与期望不符 / 参数与 schema 不符 / 证据缺失。"
                 "完整列表在 `summary.json` 的 `gate.diagnostics`，也可用 `--explain` 直接打印。"
+                "「触发位置」列把 `evidence_span` 翻译成可读位置（轮次／工具／状态文件），**定位不到就写「未定位」，不猜**——步号需查该 run 的轨迹文件。"
                 "「复测」列是**判据层零 token 复判**命令；重跑被测 Agent 需另起 `run_eval`（会调用模型、产生费用），"
                 "命令与端点按当轮配置给出。\n\n"
             )
             md += (
-                "| 用例 | 断言 | 期望 | 实际 | 证据 | 修复建议 | 复测（零 token） |\n"
-                "|------|------|------|------|------|----------|------|\n"
+                "| 用例 | 断言 | 期望 | 实际 | 证据 | 触发位置 | 修复建议 | 复测（零 token） |\n"
+                "|------|------|------|------|------|------|----------|------|\n"
             )
             for diagnostic in diagnostics[:20]:
                 case_id = str(diagnostic.get("case_id", ""))
@@ -2296,19 +2319,19 @@ def generate_markdown(
                 md += (
                     f"| `{case_id}` | `{diagnostic.get('assertion') or '-'}` | "
                     f"{diagnostic.get('expected') or '-'} | {diagnostic.get('actual') or '-'} | "
-                    f"`{diagnostic.get('evidence_span') or '-'}` | {diagnostic.get('fix_hint') or '-'} | {cmd} |\n"
+                    f"`{diagnostic.get('evidence_span') or '-'}` | {_render_trigger_location(diagnostic.get('evidence_span'))} | {diagnostic.get('fix_hint') or '-'} | {cmd} |\n"
                 )
         else:
             md += (
                 "> `fix_hint` 只有三类文案：终态与期望不符 / 参数与 schema 不符 / 证据缺失。"
                 "完整列表在 `summary.json` 的 `gate.diagnostics`，也可用 `--explain` 直接打印。\n\n"
             )
-            md += "| 用例 | 断言 | 期望 | 实际 | 证据 | 修复建议 |\n|------|------|------|------|------|----------|\n"
+            md += "| 用例 | 断言 | 期望 | 实际 | 证据 | 触发位置 | 修复建议 |\n|------|------|------|------|------|------|----------|\n"
             for diagnostic in diagnostics[:20]:
                 md += (
                     f"| `{diagnostic.get('case_id', '')}` | `{diagnostic.get('assertion') or '-'}` | "
                     f"{diagnostic.get('expected') or '-'} | {diagnostic.get('actual') or '-'} | "
-                    f"`{diagnostic.get('evidence_span') or '-'}` | {diagnostic.get('fix_hint') or '-'} |\n"
+                    f"`{diagnostic.get('evidence_span') or '-'}` | {_render_trigger_location(diagnostic.get('evidence_span'))} | {diagnostic.get('fix_hint') or '-'} |\n"
                 )
         if len(diagnostics) > 20:
             md += f"\n> 仅列前 20 条，共 {len(diagnostics)} 条。\n"
