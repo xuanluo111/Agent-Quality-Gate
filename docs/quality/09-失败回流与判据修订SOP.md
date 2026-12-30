@@ -87,6 +87,10 @@ LayeredJudge 的执行序是固定的（代码锚点 `src/engine/judge.py`：`ev
 4. **回放→签字生效**：用户在 `ACCEPTOR_ALLOWLIST` 内签字，写 `criterion_experiments.jsonl`；
 5. **回滚**：单文件可 `git revert`，账本记 `rollback`；
 6. **签字→发布后复采**（12-25 补）：签字生效不等于修订闭环——§2.1 的 `metrics_after` 要在**发布后的第一批真实跑**里按同代同源采回，采回前该条目停在 `metrics_after_status: "pending"`。看板口径：`pending` 超一期未复采即点名（不设罚则，与 §3 开头一致）。**环境类故障剔分母的规则同 §1**，复采批里的 `precondition_failed`/`unknown` 不得写进 `metrics_after.pass_rate` 的分母。
+7. **失败样本进入下一批 dev set 的最长时延**（12-30 补，来源 15 号底稿 D13-14）：按失败类别分档——Critical 立即进入下一批 dev set（不隔夜）、High 随下一批、Medium 与低风险随代际切换；超时未进即在看板点名。**分档只决定排期**，不改变该失败在台账里的 `status`（不因「要回流」就先改成 `resolved`）。
+8. **回流超时登记为流程缺陷，而不是样本遗漏**（12-30 补）：超时未回流的失败样本记 `pending`／`process_defect`，**不写成「样本未观测」**——后者会把它从统计里抹掉，让「没回流」看起来像「没发生」。这条与 §3 第 6 条的 `metrics_after_status: "pending"` 同一口径：**缺采集就写缺采集，不留空、不用旧值凑。**
+
+> 第 7／8 两条只立**口径与时限**，不设罚则（沿用 §3 开头）；时限本身不引用任何外部材料的时间数字——本项目是个人项目，时限按本仓实际排期定，不照搬他人团队的节奏。
 
 ## 4. 与既有机制的接线（不新造）
 
