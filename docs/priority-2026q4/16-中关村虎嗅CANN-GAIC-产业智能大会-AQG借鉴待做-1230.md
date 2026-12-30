@@ -231,7 +231,7 @@
 | FS-23 | 异常恢复四类与「回执 ≠ 完成」进失败分类 | 郭雪 P1/P2 | 动判据链，须 `creg` |
 | FS-24 | 跨批次熔断（连续 k 批 blocked → 要求人工介入） | DevFest R2 | 门禁语义，待拍板 |
 | FS-25 | 变更感知回归（口径变更／κ 降档后哪些历史批次必须重跑） | Datastrato P0 | 待拍板 |
-| FS-26 | 批次级判定覆盖率指标 ＋「单轮总时长＋并发度」代价格 ＋「框架自身消耗单列」 | 吴晟 P0-5／GAI+C ⑤ | report-only |
+| FS-26 | 批次级判定覆盖率 ＋ 本轮代价（累计 token／平均延迟）；「单轮总墙钟与并发度」**未落盘故如实写未记录** | 吴晟 P0-5／GAI+C ⑤ | report-only，**已落码**（12-31 凌晨，`_render_coverage_cost_block()` ＋ 2 条单测） |
 | FS-27 | 判据接口说明页（`docs/api`：gate/judge 输入输出与判据字段表） | CANN E2 | 文档级 |
 | FS-28 | 报告扩列：触发原 `root_cause_step`、可复跑交接包四元组、判定维度表（`failure_class × evidence_type`） | 王鹏／霍丙乾／吴晟 | report-only |
 | FS-29 | 元留出集（裁判侧永久留出，不参与任何标定） | DevFest R3＋信通院 C9 | 待拍板，与窗口 C P0-1 相邻但不同 |

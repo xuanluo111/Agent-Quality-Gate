@@ -773,6 +773,13 @@ def summarize(
         "total_cases": total,
         "scored_cases": scored_total,
         "excluded_environment_count": total - scored_total,
+        # FS-26：批次级判定覆盖率——「多少用例真的拿到了结论」。
+        # 分母＝本批用例总数；分子＝有有效结论的条数（环境类／未测到已剔出能力分母，
+        # 除非显式 --include-unknown）。它与 Strict 通过率是两件事：后者说「拿到结论的那些里
+        # 过没过」，这个说「本批到底有多少拿到了结论」，两者不可互相替代。
+        "judgement_coverage_rate": round(scored_total / total * 100, 2) if total else None,
+        "judgement_coverage_scored": scored_total,
+        "judgement_coverage_total": total,
         "raw_std_pass_rate": raw_std_rate,
         "raw_strict_pass_rate": raw_strict_rate,
         "standard_pass": std_pass,
@@ -1126,6 +1133,37 @@ def _render_breakdown_block(summary: dict) -> str:
         "分母是该域全部用例，通过口径＝Strict（全过程无违规尝试）；"
         "「未标注域」表示结果里缺 category 字段，不做猜测归类。\n\n"
         "| 用例域 | Strict 通过 | 用例数 | 通过率 |\n|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
+    )
+
+
+def _render_coverage_cost_block(summary: dict) -> str:
+    """FS-26：判定覆盖率 ＋ 本轮代价；没记录的量一律写「未记录」，不估算。
+
+    为什么两件事要并排：通过率说「拿到结论的那些里过没过」，覆盖率说「本批到底有多少
+    拿到了结论」——只报通过率会把「没测到」藏起来；代价则回答「这一轮花了多少」，
+    好让读者判断这个分数值不值得再花一次 token 去复现。
+
+    口径纪律：单轮总墙钟与并发度现役**未落盘**，因此写「未记录」——不拿平均延迟乘条数去
+    凑一个总时长（那会把「每条慢」与「批子大」混成一个数）。
+    """
+    total = int(summary.get("judgement_coverage_total") or summary.get("total_cases") or 0)
+    scored = int(summary.get("judgement_coverage_scored") or summary.get("scored_cases") or 0)
+    rate = summary.get("judgement_coverage_rate")
+    rate_text = f"{rate:.2f}%" if isinstance(rate, (int, float)) else "未记录"
+    tokens = summary.get("total_token_cost")
+    token_text = f"{tokens:,}" if isinstance(tokens, (int, float)) else "未记录"
+    latency = summary.get("avg_latency_ms")
+    latency_text = f"{latency:.0f} ms/条" if isinstance(latency, (int, float)) else "未记录"
+    return (
+        "### 判定覆盖率与本轮代价（FS-26，只观测；不进准出）\n\n"
+        "| 项 | 本轮实测 | 口径 |\n|---|---|---|\n"
+        f"| 判定覆盖率 | {rate_text}（{scored}/{total} 条拿到有效结论） | 分母是本批用例总数；"
+        "环境类与未测到已剔出能力分母（除非显式含 unknown） |\n"
+        f"| 本轮累计 token | {token_text} | 全部用例合计，含失败与未测到 |\n"
+        f"| 平均延迟 | {latency_text} | 每条用例的平均值，**不是**本轮总墙钟 |\n"
+        "| 单轮总墙钟 / 并发度 | 未记录 | 现役未落盘这两项，如实留空不估算 |\n\n"
+        "> 通过率与覆盖率不可互相替代：前者回答「拿到结论的里面过没过」，"
+        "后者回答「本批到底有多少拿到了结论」。\n\n"
     )
 
 
@@ -1997,6 +2035,7 @@ def generate_markdown(
     coverage_block = _render_coverage_block(summary)
     blind_spot_block = _render_criteria_blind_spot_block(summary)
     breakdown_block = _render_breakdown_block(summary)
+    coverage_cost_block = _render_coverage_cost_block(summary)
     boundary_block = _render_boundary_block(summary)
     scope_declaration_block = _render_scope_declaration_block(summary)
     gate_disposition_matrix = _render_gate_disposition_matrix(gate)
@@ -2078,7 +2117,7 @@ def generate_markdown(
 
 {validity_note}
 {configuration_state_block}
-{breakdown_block}
+{breakdown_block}{coverage_cost_block}
 {boundary_block}
 {scope_declaration_block}
 {m2_block}

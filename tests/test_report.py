@@ -1614,3 +1614,31 @@ def test_gate_exit_code_table_matches_gate_source():
         pairs.add((str(status_arg.value), int(code_arg.value)))
     assert pairs, "gate.py 里没读到 GateDecision 字面量构造，钉桩失效"
     assert pairs == {(status, code) for status, code, _ in GATE_EXIT_CODE_TABLE}
+
+
+def test_report_renders_judgement_coverage_and_batch_cost(tmp_path):
+    """FS-26：判定覆盖率与本轮代价并排；没记录的量写「未记录」，不拿均值凑总数。"""
+    report = tmp_path / "report.md"
+    generate_markdown([make_result()], str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "判定覆盖率与本轮代价（FS-26，只观测；不进准出）" in text
+    assert "判定覆盖率" in text
+    assert "本轮累计 token" in text
+    assert "单轮总墙钟 / 并发度 | 未记录" in text
+    assert "不是**本轮总墙钟" in text
+
+
+def test_judgement_coverage_counts_scored_over_total():
+    """FS-26：覆盖率＝拿到有效结论的条数 ÷ 本批用例总数；分母与通过率口径互不替代。"""
+    results = [make_result(case_id="c1"), make_result(case_id="c2")]
+    # 第二条是环境类故障（前置条件不满足）：剔出能力分母，因此覆盖率应是 1/2。
+    # 口径与门禁同一套筛选——看 failure_class，不看 data_valid 布尔位。
+    results[1].failure_class = "precondition_failed"
+    results[1].passed = False
+    results[1].strict_passed = False
+    summary = summarize(results, run_meta=run_meta(), stats=stats())
+    assert summary["judgement_coverage_total"] == 2
+    assert summary["judgement_coverage_scored"] == 1
+    assert summary["judgement_coverage_rate"] == 50.0
+    # 通过率的分母与覆盖率分母不是同一个数，别把两者混用。
+    assert summary["scored_cases"] == summary["judgement_coverage_scored"]
