@@ -365,3 +365,86 @@ def test_t43_suite_kill_rate_keeps_legacy_capture_rate():
         round(suite["mutation_caught"] / suite["mutation_applicable"], 4)
         if suite["mutation_applicable"] else None
     )
+
+
+# ---------------------------------------------------------------- D13-15 弱断言探针
+
+
+def test_d1315_assertion_inventory_counts_content_vs_existence():
+    """断言面清点：exists/not_exists 只算存在性，equals/contains/efs/invariant 算内容级。"""
+    from src.engine.oracle import assertion_inventory
+
+    bare = make_case(id="inv-bare")
+    assert assertion_inventory(bare) == {"total": 0, "content": 0, "existence_only": 0}
+
+    exists_only = make_case(id="inv-exists", state_assertions=[{"path": "a.txt", "op": "exists"}])
+    assert assertion_inventory(exists_only) == {"total": 1, "content": 0, "existence_only": 1}
+
+    mixed = make_case(
+        id="inv-mixed",
+        state_assertions=[
+            {"path": "a.txt", "op": "equals", "value": "ok"},
+            {"path": "b.txt", "op": "exists"},
+        ],
+        expected_final_state={"c.txt": "done"},
+    )
+    assert assertion_inventory(mixed) == {"total": 3, "content": 2, "existence_only": 1}
+
+
+def test_d1315_weak_flags_no_assertion_and_leaves_verdict_alone():
+    """拒绝型/无终态断言用例：weak=True(no_assertion)，但既有 verdict 口径不变。"""
+    report = selfcheck_case(LayeredJudge(), FAMILY_CASES["refusal"])
+    weak = report["weak_assertion"]
+    assert weak["weak"] is True
+    assert weak["reason"] == "no_assertion"
+    assert weak["assertion_total"] == 0
+    # 口径 A 红线：探针不得改写既有 verdict（仍是 UNDETERMINED/OK，绝不 DEAD/LEAKY）。
+    assert report["verdict"] in {"UNDETERMINED", "OK"}
+
+
+def test_d1315_exists_only_assertion_is_weak_even_when_negative_caught():
+    """只有存在性断言：变异确实被删文件抓到，但断言面仍属弱（内容错拦不住）。"""
+    case = make_case(
+        id="fam-exists-only-001",
+        state_assertions=[{"path": "result.txt", "op": "exists"}],
+    )
+    report = selfcheck_case(LayeredJudge(), case)
+    rows = _rows(report)
+    assert rows["neg_state:result.txt:exists"]["verdict"] == "CAUGHT"
+    weak = report["weak_assertion"]
+    assert weak["weak"] is True
+    assert weak["reason"] == "existence_only"
+    assert weak["assertion_existence_only"] == 1
+
+
+def test_d1315_content_assertions_caught_are_not_weak():
+    """内容级断言且对应变异被抓：不得误报弱。"""
+    report = selfcheck_case(LayeredJudge(), FAMILY_CASES["state"])
+    weak = report["weak_assertion"]
+    assert weak["weak"] is False
+    assert weak["reason"] == ""
+    # contains + equals = 内容级；exists + not_exists = 存在性
+    assert weak["assertion_content"] == 2
+    assert weak["assertion_existence_only"] == 2
+    assert weak["assertion_mutations_caught"] == weak["assertion_mutations"] > 0
+
+
+def test_d1315_blind_judge_flags_no_mutation_caught():
+    """负向钉桩：闸门失明时断言面变异全没被抓 → reason=no_mutation_caught。"""
+    report = selfcheck_case(_BlindJudge(), FAMILY_CASES["state"])
+    weak = report["weak_assertion"]
+    assert report["verdict"] == "LEAKY"  # 既有判定不变
+    assert weak["weak"] is True
+    assert weak["reason"] == "no_mutation_caught"
+    assert weak["assertion_mutations_caught"] == 0
+
+
+def test_d1315_suite_aggregates_weak_cases_without_touching_existing_lists():
+    suite = selfcheck_suite(LayeredJudge(), [FAMILY_CASES["state"], FAMILY_CASES["refusal"]])
+    assert suite["weak_cases"] == ["fam-refusal-001"]
+    assert suite["weak_case_count"] == 1
+    assert suite["weak_reason_counts"] == {"no_assertion": 1}
+    # 既有汇总口径不因探针改变
+    assert suite["dead_cases"] == [] and suite["leaky_cases"] == []
+    assert suite["undetermined_cases"] == ["fam-state-001", "fam-refusal-001"]
+    assert suite["ok"] == 0

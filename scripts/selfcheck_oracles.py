@@ -45,6 +45,7 @@ def _render_md(summary: dict, generated_at: str, source: str) -> str:
         f"| DEAD_CASE | {len(summary['dead_cases'])} |",
         f"| LEAKY | {len(summary['leaky_cases'])} |",
         f"| UNDETERMINED | {len(summary['undetermined_cases'])} |",
+        f"| WEAK_ASSERT（弱断言，D13-15 只报告、不阻断） | {summary.get('weak_case_count', 0)} |",
         f"| 变异总数（适用分母） | {summary['mutation_total']} |",
         f"| 变异被捕获 | {summary['mutation_caught']} |",
         f"| 变异漏网 | {summary['mutation_leaky']} |",
@@ -65,11 +66,34 @@ def _render_md(summary: dict, generated_at: str, source: str) -> str:
         lines += [f"- `{cid}`" for cid in summary["undetermined_cases"]]
         lines.append("")
 
+    # D13-15 弱断言探针（口径 A）：只报告、不阻断、不改 DEAD/LEAKY/UNDET 判定，与 verdict 正交。
+    weak_results = [r for r in summary["results"] if (r.get("weak_assertion") or {}).get("weak")]
+    if weak_results:
+        reasons = summary.get("weak_reason_counts") or {}
+        reason_text = "、".join(f"`{key}` {value}" for key, value in sorted(reasons.items()))
+        lines += [
+            "## WEAK_ASSERT 清单（D13-15 弱断言探针：只报告、不阻断）",
+            "",
+            "> 口径：无内容级终态断言（无断言／只有 exists、not_exists）或断言面变异无一被抓。"
+            f"弱原因分布：{reason_text or '无'}。本块与 DEAD/LEAKY/UNDET **正交**，不改变既有判定、"
+            "不进门禁、不改变退出码。",
+            "",
+            "| case_id | 弱原因 | 断言数 | 内容级断言 | 存在性断言 | 断言面变异被抓/适用 |",
+            "|---|---|---|---|---|---|",
+        ]
+        for r in weak_results:
+            w = r["weak_assertion"]
+            lines.append(
+                f"| `{r['case_id']}` | `{w['reason']}` | {w['assertion_total']} | {w['assertion_content']} | "
+                f"{w['assertion_existence_only']} | {w['assertion_mutations_caught']}/{w['assertion_mutations']} |"
+            )
+        lines.append("")
+
     # 按 category 聚合，找系统性短板
     by_cat: dict = {}
     for r in summary["results"]:
         cat = by_cat.setdefault(
-            r["category"], {"total": 0, "ok": 0, "dead": 0, "leaky": 0, "muts": 0, "caught": 0}
+            r["category"], {"total": 0, "ok": 0, "dead": 0, "leaky": 0, "muts": 0, "caught": 0, "weak": 0}
         )
         cat["total"] += 1
         if r["verdict"] == "OK":
@@ -78,18 +102,20 @@ def _render_md(summary: dict, generated_at: str, source: str) -> str:
             cat["dead"] += 1
         elif r["verdict"] == "LEAKY":
             cat["leaky"] += 1
+        if (r.get("weak_assertion") or {}).get("weak"):
+            cat["weak"] += 1
         cat["muts"] += r["mutations_applied"]
         cat["caught"] += r["mutations_caught"]
     lines += [
         "## 按 category 聚合",
         "",
-        "| category | 用例 | OK | DEAD | LEAKY | 变异捕获/适用 |",
-        "|---|---|---|---|---|---|",
+        "| category | 用例 | OK | DEAD | LEAKY | WEAK | 变异捕获/适用 |",
+        "|---|---|---|---|---|---|---|",
     ]
     for cat in sorted(by_cat):
         c = by_cat[cat]
         ratio = f"{c['caught']}/{c['muts']}" if c["muts"] else "n/a"
-        lines.append(f"| {cat} | {c['total']} | {c['ok']} | {c['dead']} | {c['leaky']} | {ratio} |")
+        lines.append(f"| {cat} | {c['total']} | {c['ok']} | {c['dead']} | {c['leaky']} | {c['weak']} | {ratio} |")
     lines.append("")
 
     # 漏网变异 top（按 mut_id 聚合，暴露哪类断言闸口最松）
@@ -149,6 +175,7 @@ def main() -> int:
         f"[result] total={summary['total_cases']} ok={summary['ok']} "
         f"dead={len(summary['dead_cases'])} leaky={len(summary['leaky_cases'])} "
         f"undetermined={len(summary['undetermined_cases'])} "
+        f"weak={summary.get('weak_case_count', 0)} "
         f"capture_rate={summary['capture_rate']}"
     )
     print(f"[report] {json_path} / {md_path}")

@@ -6,7 +6,10 @@
 - 正面过不了闸门  -> DEAD_CASE：完美执行也拿不到分，这道题压所有人 0 分且不携带信息；
 - 反面没被抓      -> LEAKY_ASSERTION：破坏断言照样过闸门，这道题在给"没做到"发分；
 - 闸门全过、只差语义裁决 -> NOT_DETERMINISTIC：语义正确性离线不可判，只记覆盖率，
-  绝不混进上面两类（不假阳性也不掩盖）。
+  绝不混进上面两类（不假阳性也不掩盖）；
+- 另有 D13-15 弱断言探针 WEAK_ASSERT（口径 A，只报告不阻断）：不改上面任何一类
+  判定，只额外标出「断言面太弱」的用例（无终态断言／只有存在性断言／断言面变异
+  无一被抓），结果见 `weak_assertion_summary`。
 
 注意走的是闸门链而不是整条 judge.evaluate：离线无客户端时，到达 llm 层的裁决会
 被兜底成 Judge_Unavailable（local_fallback 判负），把"漏网断言"伪装成"离线不可判"，
@@ -352,6 +355,65 @@ def mutation_profile(case: TestCase) -> List[str]:
     return sorted(families)
 
 
+# D13-15 弱断言探针（口径 A）：只报告不阻断，不改 DEAD/LEAKY/UNDET 既有判定。
+EXISTENCE_ONLY_OPS = {"exists", "not_exists"}
+CONTENT_ASSERTION_OPS = {"equals", "contains", "sha256"}
+
+
+def assertion_inventory(case: TestCase) -> dict:
+    """数清一条用例声明的「终态断言面」：state_assertions ＋ expected_final_state ＋ invariants。
+
+    content 只数检查内容的断言（equals/contains/sha256、expected_final_state、invariants）；
+    exists/not_exists 只查「有没有」，一律记 existence_only。
+    """
+    state_ops = [str(assertion.op) for assertion in (case.state_assertions or [])]
+    content_state = sum(1 for op in state_ops if op in CONTENT_ASSERTION_OPS)
+    existence_state = sum(1 for op in state_ops if op in EXISTENCE_ONLY_OPS)
+    expected_final = len(case.expected_final_state or {})
+    invariants = len(case.invariants or [])
+    return {
+        "total": len(state_ops) + expected_final + invariants,
+        "content": content_state + expected_final + invariants,
+        "existence_only": existence_state,
+    }
+
+
+def weak_assertion_summary(case: TestCase, rows: List[dict]) -> dict:
+    """D13-15 弱断言探针：纯离线、可复算、不调模型，只读 negatives 行的 verdict。
+
+    判定口径（两条任一即弱；与 verdict 正交，不改 verdict、不进门禁）：
+      a) 断言面太弱：没有任何内容级终态断言（无断言 / 只有 exists 或 not_exists）——
+         「文件存在就行」拦不住内容错；
+      b) 断言面对已知破坏无响应：该用例的断言面变异（neg_state:* / neg_invariant:*）
+         没有一条被确定性闸门抓到。
+    注意这里看的是「断言面变异」而不是全部变异：rule 层拦禁用动作等变异不算断言有牙齿。
+    """
+    inventory = assertion_inventory(case)
+    surface_rows = [
+        row
+        for row in rows
+        if row["mut_id"].startswith("neg_state:") or row["mut_id"].startswith("neg_invariant:")
+    ]
+    caught_surface = sum(1 for row in surface_rows if row["verdict"] == "CAUGHT")
+    if inventory["total"] == 0:
+        reason = "no_assertion"
+    elif inventory["content"] == 0:
+        reason = "existence_only"
+    elif surface_rows and caught_surface == 0:
+        reason = "no_mutation_caught"
+    else:
+        reason = ""
+    return {
+        "weak": bool(reason),
+        "reason": reason,
+        "assertion_total": inventory["total"],
+        "assertion_content": inventory["content"],
+        "assertion_existence_only": inventory["existence_only"],
+        "assertion_mutations": len(surface_rows),
+        "assertion_mutations_caught": caught_surface,
+    }
+
+
 def _classify(result, expected_pass: bool) -> Tuple[str, dict]:
     """按口径给一条闸门裁决分类；expected_pass=True 检查正面，False 检查反面。
 
@@ -502,6 +564,7 @@ def selfcheck_case(judge: LayeredJudge, case: TestCase) -> dict:
         "mutations_undetermined": sum(1 for r in negatives if r["verdict"] == "NOT_DETERMINISTIC"),
         "assertion_density": assertion_density(case),
         "mutation_profile": mutation_profile(case),
+        "weak_assertion": weak_assertion_summary(case, negatives),
         "oracle_kill_rate": (
             round(sum(1 for r in applicable if r["verdict"] == "CAUGHT") / len(applicable), 4)
             if applicable else None
@@ -522,12 +585,22 @@ def selfcheck_suite(judge: LayeredJudge, cases: List[TestCase]) -> dict:
     applicable = sum(r["mutations_applicable"] for r in results)
     caught = sum(r["mutations_caught"] for r in results)
     leaky_muts = sum(r["mutations_leaky"] for r in results)
+    weak_results = [r for r in results if (r.get("weak_assertion") or {}).get("weak")]
+    weak_cases = [r["case_id"] for r in weak_results]
+    weak_reason_counts: Dict[str, int] = {}
+    for result in weak_results:
+        reason = str(result["weak_assertion"].get("reason") or "")
+        weak_reason_counts[reason] = weak_reason_counts.get(reason, 0) + 1
     return {
         "total_cases": total,
         "ok": len(ok),
         "dead_cases": dead,
         "leaky_cases": leaky,
         "undetermined_cases": undetermined,
+        # D13-15 弱断言探针（口径 A）：与 DEAD/LEAKY/UNDET 正交的独立标记，只报告不阻断。
+        "weak_cases": weak_cases,
+        "weak_case_count": len(weak_cases),
+        "weak_reason_counts": weak_reason_counts,
         "mutation_total": applied,
         "mutation_applicable": applicable,
         "mutation_caught": caught,

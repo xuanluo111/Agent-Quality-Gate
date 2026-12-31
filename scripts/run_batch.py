@@ -269,6 +269,58 @@ def abort_signal_present(abort_file: str) -> bool:
     return bool(str(abort_file or "").strip()) and Path(str(abort_file).strip()).exists()
 
 
+# 跨批次熔断（FS-24）：最近连续 k 批门禁 blocked 时要求人工显式确认，默认 2
+# （惯例「连续 2 轮 fail 自动停」）。只在批量编排层提示，不进门禁判定、不改退出码语义。
+CONTINUOUS_BLOCKED_K = 2
+
+
+def batch_gate_verdict(summary: dict) -> str:
+    """从批次 summary.json 判该批整体门禁结论：全部评估行都 blocked 才记 blocked。
+
+    口径故意从紧：只要有一行 passed/warn/shadow，或整批没有带 gate 的评估行（全是
+    error/invalid/skipped），都不算 blocked——漏报只是少提醒一次，误报会拦掉正常批次。
+    """
+    gate_statuses = [
+        str((row.get("metrics") or {}).get("gate", {}).get("status") or "")
+        for row in (summary.get("rows") or [])
+        if (row.get("metrics") or {}).get("gate")
+    ]
+    gate_statuses = [status for status in gate_statuses if status]
+    if not gate_statuses:
+        return "unknown"
+    if all(status == "blocked" for status in gate_statuses):
+        return "blocked"
+    return "mixed"
+
+
+def continuous_blocked_streak(batch_root: Path, exclude_batch_id: str = "") -> list[dict]:
+    """从最近的历史批次往前数，返回连续 blocked 批次的列表（新 → 旧）。
+
+    批次目录布局与 main() 同源：`{output_root.parent}/batch-*/summary.json`。
+    排序按 summary.json 的 mtime（`--batch-name` 可以是任意后缀，不能靠目录名猜时间序），
+    同 mtime 用目录名兜底。坏 JSON / 读不到 / 非 blocked 一律中断计数，不猜。
+    """
+    entries: list[tuple[float, str, str, str]] = []
+    if batch_root.is_dir():
+        for path in batch_root.glob("batch-*/summary.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                mtime = path.stat().st_mtime
+            except (OSError, ValueError):
+                continue
+            batch_id = str(data.get("batch_id") or path.parent.name.removeprefix("batch-"))
+            if exclude_batch_id and batch_id == exclude_batch_id:
+                continue
+            entries.append((mtime, path.parent.name, batch_id, batch_gate_verdict(data)))
+    entries.sort()
+    streak: list[dict] = []
+    for _mtime, name, batch_id, verdict in reversed(entries):
+        if verdict != "blocked":
+            break
+        streak.append({"batch_id": batch_id, "dir": name})
+    return streak
+
+
 def run_one(command: list[str], env: dict[str, str], log_path: Path) -> tuple[int, float]:
     started = time.time()
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -646,6 +698,18 @@ def main() -> int:
         help="外部急停信号文件（如 scripts/quota_guard.py 判额度不足时落的盘）：每个模型开跑前检查，"
              "已存在则不再启动后续模型；同时透传给 run_eval，让单个模型在用例边界停下",
     )
+    parser.add_argument(
+        "--continuous-blocked-k",
+        type=int,
+        default=CONTINUOUS_BLOCKED_K,
+        help="跨批次熔断阈值（FS-24）：最近连续 k 批门禁 blocked 时只在批量层拦一下，"
+             "需显式加 --confirm-continuous-blocked 才开跑（默认 2；不改门禁判定与单批退出码）",
+    )
+    parser.add_argument(
+        "--confirm-continuous-blocked",
+        action="store_true",
+        help="已知最近连续 k 批 blocked，仍确认启动本批（不加此开关则打提示并以退出码 3 结束，不启动任何模型）",
+    )
     args = parser.parse_args()
 
     defaults, raw_specs = load_specs(args.matrix)
@@ -670,6 +734,30 @@ def main() -> int:
     if not output_root.is_absolute():
         output_root = ROOT / output_root
     batch_id = args.batch_name or time.strftime("%Y%m%d-%H%M%S")
+    # 跨批次熔断（FS-24 口径 A）：只读历史批次 summary.json 的 gate 结论做提示，
+    # 不碰门禁判定、不改本批退出码语义（单批仍只有 0/1）；未确认时不建目录、不启动任何模型。
+    streak = continuous_blocked_streak(output_root.parent, exclude_batch_id=batch_id)
+    threshold = max(1, int(args.continuous_blocked_k))
+    if len(streak) >= threshold and not args.confirm_continuous_blocked:
+        print("=" * 72)
+        print(
+            f"⛔ 跨批次熔断：最近已连续 {len(streak)} 批门禁 blocked（"
+            + " → ".join(item["batch_id"] for item in streak)
+            + "）"
+        )
+        print("   连续多批 blocked 通常意味着模型/配置持续不达标，或门禁口径本身需要人工复核。")
+        print(
+            "   确认已知情且仍要继续，请加 --confirm-continuous-blocked 重试本命令"
+            "（本批尚未启动，零费用，未创建批次目录）。"
+        )
+        print("=" * 72)
+        return 3
+    if streak and len(streak) >= threshold:
+        print(
+            f"⚠️  历史连续 blocked {len(streak)} 批（"
+            + " → ".join(item["batch_id"] for item in streak)
+            + "），已用 --confirm-continuous-blocked 确认继续"
+        )
     batch_dir = output_root.parent / f"batch-{batch_id}"
     batch_dir.mkdir(parents=True, exist_ok=True)
 

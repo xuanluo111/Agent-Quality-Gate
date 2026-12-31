@@ -1,5 +1,6 @@
 import json
 import random
+import shutil
 import time
 import uuid
 from collections import Counter
@@ -166,6 +167,21 @@ def workspace_for(workspace_root: Path, run_id: str, case_id: str, attempt: int)
     if attempt:
         workspace = workspace.with_name(f"{workspace.name}-a{attempt}")
     return workspace
+
+
+def reset_case_workspace(workspace: Path) -> None:
+    """建沙箱前清空该 case 自己的目录（FS-8 ①：防跨轮串味）。
+
+    同一 run_id 内重跑同一 case 同一 attempt（断点续跑/同 run-id 重跑）时目录会复用，
+    上一轮留下的文件不清理就会被新拍的 state_before 拍到，存在性类断言可能假阳性
+    （文件这轮根本没写，却因上轮残留而“存在”）。只清 workspace_for 派生的专属
+    命名目录，不做任何向上推断；符号链接/普通文件直接 unlink，绝不跟链。
+    """
+    target = Path(workspace)
+    if target.is_symlink() or target.is_file():
+        target.unlink()
+    elif target.is_dir():
+        shutil.rmtree(target)
 
 
 def journal_path_for(workspace_root: Path, run_id: str, journal_path: Optional[str] = None) -> Path:
@@ -644,6 +660,7 @@ class AgentRunner:
             )
 
         try:
+            reset_case_workspace(workspace)
             sandbox = Sandbox(workspace, case.fixtures, egress_allowlist=case.egress_allowlist)
         except Exception as exc:
             return precondition_failure_trace(

@@ -44,6 +44,7 @@ from src.engine.runner import (
     journal_path_for,
     policy_block_trace,
     precondition_failure_trace,
+    reset_case_workspace,
     workspace_for,
 )
 from src.engine.state import snapshot_workspace
@@ -286,6 +287,7 @@ class TraceReplayAdapter:
             )
 
         try:
+            reset_case_workspace(workspace)
             sandbox = Sandbox(workspace, case.fixtures, egress_allowlist=case.egress_allowlist)
         except Exception as exc:
             return precondition_failure_trace(

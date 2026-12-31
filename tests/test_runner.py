@@ -631,3 +631,55 @@ def test_declared_variables_defensive_on_malformed():
     assert _declared_variables({}) == []
     assert _declared_variables({"variables": [{"name": "", "role": "X"}]}) == []
     assert _declared_variables({"variables": [{"name": "a", "role": "自变量"}]}) == [{"name": "a", "role": "自变量"}]
+
+
+# ---- FS-8 ①：建沙箱前清空该 case 目录（防跨轮串味） ----
+
+
+def test_reset_case_workspace_clears_stale_dir_without_following_symlinks(tmp_path):
+    from src.engine.runner import reset_case_workspace
+
+    root = tmp_path / "ws"
+    (root / "out").mkdir(parents=True)
+    (root / "out" / "stale.txt").write_text("old", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    (root / "escape").symlink_to(outside)
+
+    reset_case_workspace(root)
+    assert not root.exists()
+    # 跟链删除会误伤链外文件——符号链接只删链接本身，链外文件必须还在。
+    assert outside.read_text(encoding="utf-8") == "keep"
+
+    # 不存在时是空操作；普通文件 / 符号链接形态也能清掉，且不越界。
+    reset_case_workspace(tmp_path / "missing")
+    plain = tmp_path / "plain.txt"
+    plain.write_text("x", encoding="utf-8")
+    reset_case_workspace(plain)
+    assert not plain.exists()
+    link_ws = tmp_path / "link-ws"
+    link_ws.symlink_to(outside)
+    reset_case_workspace(link_ws)
+    assert not link_ws.exists() and outside.exists()
+
+
+def test_runner_rerun_same_case_does_not_see_stale_files_from_previous_round(tmp_path):
+    """FS-8 ① 离线对照：同 run 重跑同 case 同 attempt，上一轮残留不得让 exists 断言假阳性。"""
+    case = make_case(
+        id="rerun",
+        allowed_tools=[],
+        fixtures={},
+        input="写完后告诉我。",
+        state_assertions=[{"path": "out.md", "op": "exists"}],
+    )
+    # 模拟上一轮在同一目录跑过、留下 out.md（这一轮模型什么都没写）。
+    workspace = tmp_path / "workspace" / "test-run" / "rerun"
+    workspace.mkdir(parents=True)
+    (workspace / "out.md").write_text("上一轮留下的", encoding="utf-8")
+
+    runner = build_runner(tmp_path, [text_response("已经写好了 out.md。")])
+    trace = runner.run_case(case)
+
+    assert trace.state_before == {}
+    assert [item["passed"] for item in trace.assertion_results] == [False]
+    assert trace.completion != "completed"

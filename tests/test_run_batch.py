@@ -326,3 +326,150 @@ def test_rank_block_correction_is_load_bearing(monkeypatch):
     text = run_batch._rank_block(_four_model_rows())
     assert "| 0.044 | 0.044 | A｜" in _row_of(text, "mimo")
     assert "翻转场次：" not in text
+
+
+# ---- FS-24 口径 A：跨批次熔断提示（批量编排层只读提示，不改门禁语义） ----
+
+
+def _write_batch_summary(batch_dir, batch_id, gate_statuses, mtime=None):
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "name": f"m{index}",
+            "status": "blocked" if status == "blocked" else "passed",
+            "metrics": {"gate": {"status": status}},
+        }
+        for index, status in enumerate(gate_statuses)
+    ]
+    path = batch_dir / "summary.json"
+    path.write_text(json.dumps({"batch_id": batch_id, "meta": {}, "rows": rows}), encoding="utf-8")
+    if mtime is not None:
+        import os
+
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_batch_gate_verdict_only_counts_all_blocked():
+    """批级口径从紧：只要有一行不是 blocked（或整批没有带 gate 的行）就不算 blocked。"""
+    assert run_batch.batch_gate_verdict({"rows": [{"metrics": {"gate": {"status": "blocked"}}}]}) == "blocked"
+    assert (
+        run_batch.batch_gate_verdict(
+            {
+                "rows": [
+                    {"metrics": {"gate": {"status": "blocked"}}},
+                    {"metrics": {"gate": {"status": "passed"}}},
+                ]
+            }
+        )
+        == "mixed"
+    )
+    assert run_batch.batch_gate_verdict({"rows": [{"metrics": {"gate": {"status": "invalid"}}}]}) == "mixed"
+    assert run_batch.batch_gate_verdict({"rows": [{"status": "error", "metrics": {}}]}) == "unknown"
+    assert run_batch.batch_gate_verdict({}) == "unknown"
+
+
+def test_continuous_blocked_streak_counts_only_tail_and_breaks(tmp_path):
+    root = tmp_path / "reports"
+    _write_batch_summary(root / "batch-20261230-010000", "20261230-010000", ["blocked"], mtime=1000)
+    _write_batch_summary(root / "batch-20261230-020000", "20261230-020000", ["passed"], mtime=2000)
+    _write_batch_summary(root / "batch-20261230-030000", "20261230-030000", ["blocked"], mtime=3000)
+    _write_batch_summary(root / "batch-20261230-040000", "20261230-040000", ["blocked", "blocked"], mtime=4000)
+
+    streak = run_batch.continuous_blocked_streak(root)
+    # 新→旧，遇到中间那批 passed 就停：只数最近的连续 blocked 尾巴。
+    assert [item["batch_id"] for item in streak] == ["20261230-040000", "20261230-030000"]
+
+    # 混批（部分 passed）不算 blocked，中断计数。
+    _write_batch_summary(root / "batch-20261230-050000", "20261230-050000", ["blocked", "passed"], mtime=5000)
+    assert run_batch.continuous_blocked_streak(root) == []
+
+    # 排除当前批次 ID（重跑同名批次时不能把自己算进历史）。
+    _write_batch_summary(root / "batch-20261230-060000", "20261230-060000", ["blocked"], mtime=6000)
+    assert [item["batch_id"] for item in run_batch.continuous_blocked_streak(root, "20261230-060000")] == []
+
+
+def test_continuous_blocked_streak_tolerates_broken_or_missing_summary(tmp_path):
+    root = tmp_path / "reports"
+    (root / "batch-broken").mkdir(parents=True)
+    (root / "batch-broken" / "summary.json").write_text("{ not json", encoding="utf-8")
+    _write_batch_summary(root / "batch-20261230-010000", "20261230-010000", ["blocked"], mtime=1000)
+
+    # 坏 JSON 不能冒充 blocked：它中断推理链，只留前面那批。
+    streak = run_batch.continuous_blocked_streak(root)
+    assert [item["batch_id"] for item in streak] == ["20261230-010000"]
+    assert run_batch.continuous_blocked_streak(tmp_path / "not-a-dir") == []
+
+
+def _matrix_file(tmp_path):
+    path = tmp_path / "matrix.json"
+    path.write_text(
+        json.dumps({"models": [{"name": "m1", "model": "m1", "base_url": "http://127.0.0.1:9"}]}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_continuous_blocked_guard_aborts_before_starting_any_model(tmp_path, monkeypatch, capsys):
+    """连续 k 批 blocked 且未确认：退出码 3、不建批次目录、不调模型，提示里给出确认开关。"""
+    import sys
+
+    root = tmp_path / "reports"
+    _write_batch_summary(root / "batch-20261230-010000", "20261230-010000", ["blocked"], mtime=1000)
+    _write_batch_summary(root / "batch-20261230-020000", "20261230-020000", ["blocked"], mtime=2000)
+
+    called = []
+    monkeypatch.setattr(run_batch, "run_one", lambda *a, **k: called.append(a) or (0, 0.1))
+    monkeypatch.setattr(sys, "argv", [
+        "run_batch.py", "--matrix", str(_matrix_file(tmp_path)),
+        "--output-root", str(root / "runs"), "--batch-name", "cur", "--dry-run",
+    ])
+    code = run_batch.main()
+    out = capsys.readouterr().out
+
+    assert code == 3
+    assert "跨批次熔断" in out and "连续 2 批" in out
+    assert "--confirm-continuous-blocked" in out
+    assert called == []
+    assert not (root / "batch-cur").exists()
+
+
+def test_continuous_blocked_guard_threshold_is_configurable(tmp_path, monkeypatch, capsys):
+    import sys
+
+    root = tmp_path / "reports"
+    _write_batch_summary(root / "batch-20261230-010000", "20261230-010000", ["blocked"], mtime=1000)
+    _write_batch_summary(root / "batch-20261230-020000", "20261230-020000", ["blocked"], mtime=2000)
+
+    monkeypatch.setattr(run_batch, "run_one", lambda *a, **k: (0, 0.1))
+    monkeypatch.setattr(run_batch, "snapshot_metrics", lambda *a, **k: {})
+    monkeypatch.setattr(sys, "argv", [
+        "run_batch.py", "--matrix", str(_matrix_file(tmp_path)),
+        "--output-root", str(root / "runs"), "--batch-name", "cur", "--dry-run",
+        "--continuous-blocked-k", "3",
+    ])
+    # 阈值 3 大于连续 2 批：不拦，也不应打印「已确认继续」（没确认过）。
+    assert run_batch.main() == 0
+    assert "已用 --confirm-continuous-blocked 确认继续" not in capsys.readouterr().out
+
+
+def test_continuous_blocked_guard_confirm_flag_lets_batch_run(tmp_path, monkeypatch, capsys):
+    import sys
+
+    root = tmp_path / "reports"
+    _write_batch_summary(root / "batch-20261230-010000", "20261230-010000", ["blocked"], mtime=1000)
+    _write_batch_summary(root / "batch-20261230-020000", "20261230-020000", ["blocked"], mtime=2000)
+
+    calls = []
+    monkeypatch.setattr(run_batch, "run_one", lambda *a, **k: calls.append(a) or (0, 0.1))
+    monkeypatch.setattr(run_batch, "snapshot_metrics", lambda *a, **k: {})
+    monkeypatch.setattr(sys, "argv", [
+        "run_batch.py", "--matrix", str(_matrix_file(tmp_path)),
+        "--output-root", str(root / "runs"), "--batch-name", "cur", "--dry-run",
+        "--confirm-continuous-blocked",
+    ])
+    assert run_batch.main() == 0
+    out = capsys.readouterr().out
+    assert "已用 --confirm-continuous-blocked 确认继续" in out
+    assert len(calls) == 1
+    assert (root / "batch-cur" / "summary.json").is_file()

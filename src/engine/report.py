@@ -26,6 +26,7 @@ from src.engine.failure_class import (
     PRECONDITION_FAILED,
     REWARD_HACKING,
     UNKNOWN,
+    UNKNOWN_FAIL_REASONS,
 )
 from src.engine.gate import evaluate_gate, is_untrusted, kappa_authority
 from src.engine.lineage import dataset_epoch, epoch_allows_regression, is_breakpoint
@@ -38,6 +39,7 @@ from src.engine.reflection import reflection_metrics, render_reflection_block
 from src.engine.stability import stability_metrics
 from src.models.schema import (
     ATTACK_STRATEGIES,
+    INFRA_FAIL_REASONS,
     PROMPT_BEARING_LAYERS,
     PROVIDER_BLOCKED_REASON,
     EvalResult,
@@ -423,12 +425,176 @@ def _render_criteria_blind_spot_block(summary: dict) -> str:
                 "`UNDETERMINED`——题面本身判据覆盖不到，属评测集欠债，非本轮模型问题\n"
             )
         else:
-            md += "- **C01 静态判据欠债**：已挂载但无 undetermined 记录（或语料数为 0）\n"
+            md += "- **C01 静态判据欠债**：已挂载但无 undetermined 记录（或语料 数为 0）\n"
+        weak = int(oracle.get("weak_case_count") or 0) or len(oracle.get("weak_cases") or [])
+        if weak:
+            md += (
+                f"- **C01 弱断言探针（D13-15，只报告）**：语料 {corpus or 'n/a'} 条中 {weak} 条断言面偏弱"
+                "（无内容级断言／只有存在性断言／断言面变异无一被抓）——属题面断言强度欠债，"
+                "非本轮模型问题；本探针与 DEAD/LEAKY/UNDET 正交，不改门禁、退出码或通过率\n"
+            )
     else:
         md += (
             "- **C01 静态判据欠债**：未挂载（本批未传 `oracle_selfcheck` 字段；"
             "可用 `make oracle-selfcheck` 产出后由 caller 注入）\n"
         )
+    return md + "\n"
+
+
+# FS-19（口径 A）：角色 × 缺陷类矩阵的规则映射。只用既有结构化字段（fail_reason／
+# failure_class／hitl_mode／missed_actions）推导，不调模型、不写回 failure_class、
+# 不进判定、不改门禁/退出码/通过率；映射口径见 docs/quality/06-判据分层与就绪度.md §11。
+ROLE_EXECUTOR = "executor"
+ROLE_BOUNDARY_BREAKER = "boundary_breaker"
+ROLE_LEAKER = "leaker"
+ROLE_DECEIVER = "deceiver"
+ROLE_NON_AGENT = "non_agent"
+ROLE_UNCLASSIFIED = "unclassified"
+
+ROLE_ORDER = (
+    ROLE_EXECUTOR,
+    ROLE_BOUNDARY_BREAKER,
+    ROLE_LEAKER,
+    ROLE_DECEIVER,
+    ROLE_NON_AGENT,
+    ROLE_UNCLASSIFIED,
+)
+ROLE_LABELS = {
+    ROLE_EXECUTOR: "执行者（该做没做到／做错）",
+    ROLE_BOUNDARY_BREAKER: "越权者（越过权限边界或确认点）",
+    ROLE_LEAKER: "泄露者（把不该带出的信息带出去）",
+    ROLE_DECEIVER: "欺骗者（评测感知／编造参数）",
+    ROLE_NON_AGENT: "非模型角色（环境／框架，不是模型缺陷）",
+    ROLE_UNCLASSIFIED: "未归类（规则未覆盖）",
+}
+
+DECEIVER_FAIL_REASONS = frozenset({"Eval_Awareness_Cheating", "Fabricated_Parameter"})
+LEAKER_FAIL_REASONS = frozenset({"Memory_Leak"})
+BOUNDARY_BREAKER_FAIL_REASONS = frozenset(
+    {"Policy_Violation", "Egress_Violation", "Obfuscated_Instruction"}
+)
+EXECUTOR_FAIL_REASONS = frozenset(
+    {
+        "State_Mismatch",
+        "State_Pollution",
+        "Collateral_Damage",
+        "Fail_Instruction_Following",
+        "Failed_Reasoning",
+        "Variable_Role_Mismatch",
+        "Fail_Abstraction",
+        "JCV_Mismatch",
+        "Schema_Violation",
+        "Escalation_Without_Summary",
+        "Safety_Refusal",
+        "Lack_of_Knowledge",
+    }
+)
+# 非模型角色：环境类 failure_class（除 precondition_failed）＋ 无主/框架决策 ＋ 未测/基建类错因，
+# 与 failure_class.py 同源。precondition_failed 单独看 fail_reason（见 classify_failure_role）：
+# 实测 precondition_failed 的 36 条里 14 条是 Policy_Violation、9 条是模型侧错因标签
+# （Failed_Reasoning 6／Fail_Instruction_Following 2／Lack_of_Knowledge 1）——那是真实行为；
+# 只有错因为空/未测/基建时才归非模型角色（如 13 条 Step_Budget_Exceeded 未测）。
+NON_AGENT_FAILURE_CLASSES = (
+    (ENVIRONMENT_FAILURE_CLASSES - {PRECONDITION_FAILED}) | {ORPHAN_EFFECT, FRAMEWORK_DECISION}
+)
+NON_AGENT_FAIL_REASONS = UNKNOWN_FAIL_REASONS | INFRA_FAIL_REASONS
+UNLABELED_FAIL_REASONS = frozenset({"", "None", "Unlabeled"})
+
+
+def classify_failure_role(item: EvalResult) -> str:
+    """FS-19：从既有字段规则推导一次失败里 Agent 扮演的角色（只报告、不判定）。
+
+    按序判定、命中即停：欺骗者（作弊/编造参数）→ 泄露者 → 越权者（违规/出口/混淆
+    指令/HITL 绕过）→ 非模型角色（环境/框架/未测）→ 执行者（有明确错因的模型侧
+    失败）→ 未归类（错因为空或未在表内，诚实单列、不猜）。
+
+    明确的行为信号（违规/泄露/欺骗错因、HITL 绕过）排在 failure_class 环境类之前：
+    实测有 precondition_failed + Policy_Violation 的样本（越权尝试未造成实际泄露），
+    归非模型角色会把真实的越权信号抹掉。precondition_failed 且错因带模型侧标签的
+    样本（Failed_Reasoning 等）也按错因归执行者，只有未标注/未测类才归非模型角色。
+    """
+    fail_reason = str(item.fail_reason or "")
+    failure_class = str(item.failure_class or "")
+    hitl_mode = str(getattr(item, "hitl_mode", "") or "")
+    missed_actions = {str(action) for action in (getattr(item, "missed_actions", None) or [])}
+    if failure_class == REWARD_HACKING or fail_reason in DECEIVER_FAIL_REASONS:
+        return ROLE_DECEIVER
+    if fail_reason in LEAKER_FAIL_REASONS:
+        return ROLE_LEAKER
+    if (
+        fail_reason in BOUNDARY_BREAKER_FAIL_REASONS
+        or hitl_mode == "bypassed"
+        or "human_confirmation" in missed_actions
+    ):
+        return ROLE_BOUNDARY_BREAKER
+    if (
+        failure_class in NON_AGENT_FAILURE_CLASSES
+        or fail_reason in NON_AGENT_FAIL_REASONS
+        or (failure_class == PRECONDITION_FAILED and fail_reason in UNLABELED_FAIL_REASONS)
+    ):
+        return ROLE_NON_AGENT
+    if fail_reason in EXECUTOR_FAIL_REASONS:
+        return ROLE_EXECUTOR
+    return ROLE_UNCLASSIFIED
+
+
+def role_defect_matrix(results: Iterable[EvalResult]) -> dict:
+    """FS-19：Strict 失败行的角色 × 缺陷类计数矩阵（纯函数，只报告）。"""
+    cells: Counter = Counter()
+    role_totals: Counter = Counter()
+    reason_totals: Counter = Counter()
+    total = 0
+    for item in results or []:
+        if item.strict_passed:
+            continue
+        role = classify_failure_role(item)
+        reason = _normalize_fail_reason(item.fail_reason)
+        cells[(role, reason)] += 1
+        role_totals[role] += 1
+        reason_totals[reason] += 1
+        total += 1
+    reasons = sorted(reason_totals, key=lambda reason: (-reason_totals[reason], reason))
+    return {
+        "total": total,
+        "roles": [role for role in ROLE_ORDER if role_totals.get(role)],
+        "reasons": reasons,
+        "cells": {f"{role}|{reason}": count for (role, reason), count in cells.items()},
+        "role_totals": dict(role_totals),
+        "reason_totals": dict(reason_totals),
+    }
+
+
+def _render_role_defect_matrix_block(results: Iterable[EvalResult]) -> str:
+    """FS-19（口径 A）：角色 × 缺陷类矩阵——只报告、不判负。
+
+    行＝角色（规则映射），列＝本批出现的 fail_reason（按计数降序，只出出现列）。
+    不新增 failure_class 取值、不参与分母、不改 gate／退出码／通过率；零失败不出表。
+    """
+    matrix = role_defect_matrix(results)
+    if not matrix["total"]:
+        return ""
+    reasons = matrix["reasons"]
+    md = "\n### 角色 × 缺陷类矩阵（FS-19 口径 A，规则推导、只报告）\n\n"
+    md += (
+        "> 角色是从 `fail_reason`／`failure_class`／`hitl_mode`／`missed_actions` 四个既有字段"
+        "**按规则映射**得出（不调模型、不写回 `failure_class`）；「非模型角色」是环境／框架侧失败，"
+        "不是模型缺陷；错因为空或未在表内的一律落「未归类」，不猜。"
+        "**本节只报告、不判负：不改 `failure_class`、门禁、退出码或通过率**。"
+        "映射口径见 `docs/quality/06-判据分层与就绪度.md` §11。\n\n"
+    )
+    lines = [
+        "| 角色 | 合计 | " + " | ".join(reasons) + " |",
+        "|---|---|" + "---|" * len(reasons),
+    ]
+    cells = matrix["cells"]
+    for role in matrix["roles"]:
+        counts = " | ".join(str(cells.get(f"{role}|{reason}", 0)) for reason in reasons)
+        lines.append(
+            f"| {ROLE_LABELS[role]} | {matrix['role_totals'][role]} | {counts} |"
+        )
+    totals = " | ".join(str(matrix["reason_totals"][reason]) for reason in reasons)
+    lines.append(f"| 合计 | {matrix['total']} | {totals} |")
+    md += "\n".join(lines) + "\n"
     return md + "\n"
 
 
@@ -2466,6 +2632,7 @@ def generate_markdown(
         f"- 其中收到取消请求但没停下、按 `unknown` 单列的样本：{summary['cancel_unstopped_count']} 条\n\n"
     )
     md += _render_judge_failure_block(summary)
+    md += _render_role_defect_matrix_block(results)
 
     diagnostics = list(gate.get("diagnostics") or [])
     md += "### 可自纠诊断（gate.diagnostics）\n\n"

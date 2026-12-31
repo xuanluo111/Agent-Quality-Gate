@@ -1771,7 +1771,7 @@ def step_oracle_selfcheck() -> Step:
     leaky = summary["leaky_cases"]
     detail = (
         f"{summary['total_cases']} 条 | OK {summary['ok']} | DEAD {len(dead)} | LEAKY {len(leaky)} | "
-        f"UNDET {len(summary['undetermined_cases'])} | 变异捕获 "
+        f"UNDET {len(summary['undetermined_cases'])} | WEAK {summary.get('weak_case_count', 0)} | 变异捕获 "
         f"{summary['mutation_caught']}/{summary['mutation_total']}(rate={summary['capture_rate']})"
     )
     if dead or leaky:

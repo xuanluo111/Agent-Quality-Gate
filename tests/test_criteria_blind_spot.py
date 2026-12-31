@@ -94,3 +94,19 @@ def test_report_end_to_end_carries_blind_spot_section(tmp_path):
     non_cap = summary["non_capability_samples"]
     total = summary["total_cases"]
     assert f"`{non_cap}/{total}` 条" in text
+
+
+def test_oracle_weak_assertion_probe_surfaces_without_blocking():
+    """D13-15 弱断言探针挂载时只报告：显式写正交、不改门禁/退出码。"""
+    text = _render_criteria_blind_spot_block(
+        make_summary(oracle={"undetermined_cases_count": 261, "total_cases": 271, "weak_case_count": 212})
+    )
+    assert "C01 弱断言探针（D13-15，只报告）" in text
+    assert "271 条中 212 条断言面偏弱" in text
+    assert "不改门禁、退出码或通过率" in text
+
+    # 未挂 weak 计数时不造句子（不臆造）
+    plain = _render_criteria_blind_spot_block(
+        make_summary(oracle={"undetermined_cases_count": 261, "total_cases": 271})
+    )
+    assert "弱断言探针" not in plain
