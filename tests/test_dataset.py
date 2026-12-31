@@ -1,4 +1,5 @@
 import json
+import math
 import random
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from src.engine.dataset import (
     dataset_sha256,
     duplicate_id_report,
     holm_adjust,
+    ledger_failure_weights,
     load_cases,
     noise_band_pp,
     read_jsonl,
@@ -744,3 +746,99 @@ def test_unreadable_empty_or_missing_corpus_declares_nothing(tmp_path):
     assert declared_generation_for_view(empty, corpus) == ""
     assert declared_generation_for_view(tmp_path / "不存在.jsonl", corpus) == ""
     assert declared_generation_for_view(view, tmp_path / "没有语料.jsonl") == ""
+
+
+# ---- FS-12：历史失败加权抽样（12-31 第 0 步，零代际成本） ----
+
+
+def test_ledger_failure_weights_only_uses_ledger_facts():
+    """权重必须能由台账数字复算：公式里出现的只有 occurrences，没有人工偏好位。"""
+    ledger = {
+        "entries": {
+            "m1::c1": {"case_id": "c1", "model": "m1", "occurrences": 3},
+            "m2::c1": {"case_id": "c1", "model": "m2", "occurrences": 1},
+            "m1::c2": {"case_id": "c2", "model": "m1", "occurrences": 0},
+            "m2::c3": {"case_id": "c3", "model": "M2", "occurrences": 2},
+            "mX::dirty": {"case_id": "dirty", "model": "m1", "occurrences": "x"},
+            "mX::noid": {"model": "m1", "occurrences": 5},
+        }
+    }
+    facts = ledger_failure_weights(ledger, model="m2")
+    assert facts["c1"]["occurrences_all"] == 4
+    assert facts["c1"]["occurrences_model"] == 1
+    assert facts["c1"]["weight"] == round(1 + math.log1p(4) + math.log1p(1), 4)
+    assert "c2" not in facts, "0 次出事不入表（天然按权重 1 处理）"
+    assert facts["c3"]["occurrences_model"] == 2, "模型名按大小写不敏感归一匹配"
+    assert "dirty" not in facts and "noid" not in facts, "脏条目跳过不炸"
+
+
+def test_ledger_failure_weights_without_model_keeps_cross_model_only():
+    ledger = {"entries": {"m1::c1": {"case_id": "c1", "model": "m1", "occurrences": 3}}}
+    facts = ledger_failure_weights(ledger)
+    assert facts["c1"]["occurrences_model"] == 0
+    assert facts["c1"]["weight"] == round(1 + math.log1p(3), 4)
+
+
+def test_stratified_sample_failure_weighting_reproducible_and_explained():
+    cases = _sampling_cases([(f"a-{index:02}", "A", "high", "easy") for index in range(20)])
+    facts = {
+        "a-00": {"occurrences_all": 9, "occurrences_model": 9, "weight": 1 + math.log1p(9) + math.log1p(9)},
+        "a-01": {"occurrences_all": 2, "occurrences_model": 0, "weight": 1 + math.log1p(2)},
+    }
+    first, first_info = stratified_sample(cases, 5, seed=99, failure_facts=facts)
+    second, _ = stratified_sample(cases, 5, seed=99, failure_facts=facts)
+    assert [case.id for case in first] == [case.id for case in second], "同 seed 必须可复现"
+
+    weighting = first_info["weighting"]
+    assert weighting["method"] == "ledger_failure_weighted"
+    assert weighting["applied"] is True
+    assert weighting["formula"] == "weight = 1 + ln(1 + occurrences_all) + ln(1 + occurrences_model)"
+    rows = {row["case_id"]: row for row in weighting["selected"]}
+    assert set(rows) == {case.id for case in first}
+    for case in first:
+        expected = facts.get(case.id, {}).get("weight", 1.0)
+        assert rows[case.id]["weight"] == pytest.approx(expected)
+        assert rows[case.id]["occurrences_all"] == facts.get(case.id, {}).get("occurrences_all", 0)
+
+
+def test_stratified_sample_extreme_weight_biases_without_breaking_quotas():
+    """验收口径①的实现前提：权重大 → 更容易被抽中；但桶配额与覆盖保底不被加权吃掉。"""
+    cases = _sampling_cases([(f"a-{index:02}", "A", "high", "easy") for index in range(20)])
+    facts = {"a-19": {"occurrences_all": 10**6, "occurrences_model": 0, "weight": 1e9}}
+    hits = 0
+    for seed in range(40):
+        sampled, info = stratified_sample(cases, 4, seed=seed, failure_facts=facts)
+        assert len(sampled) == 4
+        assert info["strata"][0]["actual"] == info["strata"][0]["quota"] == 4
+        assert len({case.id for case in sampled}) == 4, "无放回：同题不占两个名额"
+        hits += any(case.id == "a-19" for case in sampled)
+    assert hits >= 30, "超大权重应几乎必中（趋势性断言，留出随机余量）"
+    without_hits = sum(
+        any(case.id == "a-19" for case in stratified_sample(cases, 4, seed=seed)[0])
+        for seed in range(40)
+    )
+    assert without_hits < hits, "不传权重时偏置不存在（等权基线更低）"
+
+
+def test_stratified_sample_uniform_path_matches_legacy_order():
+    """不传 failure_facts：选择结果与接入 FS-12 之前的同 seed 旧实现逐位一致。"""
+    cases = _sampling_cases([(f"a-{index:02}", "A", "high", "easy") for index in range(20)])
+    sampled, info = stratified_sample(cases, 5, seed=7)
+    assert info["weighting"]["method"] == "uniform"
+    assert info["weighting"]["applied"] is False
+    rng = random.Random(7)
+    candidates = sorted(cases, key=lambda case: (case.id, case.input))
+    rng.shuffle(candidates)
+    assert [case.id for case in sampled] == [case.id for case in candidates[:5]]
+
+
+def test_stratified_sample_full_mode_records_weighting_basis_without_applying():
+    """全量（limit=0）一条不丢：加权不生效，但逐条依据照样落账供报告复算。"""
+    cases = _sampling_cases([(f"a-{index}", "A", "high", "easy") for index in range(6)])
+    facts = {"a-0": {"occurrences_all": 3, "occurrences_model": 3, "weight": 1 + 2 * math.log1p(3)}}
+    sampled, info = stratified_sample(cases, 0, seed=1, failure_facts=facts)
+    assert info["method"] == "full"
+    weighting = info["weighting"]
+    assert weighting["method"] == "ledger_failure_weighted"
+    assert weighting["applied"] is False
+    assert {row["case_id"] for row in weighting["selected"]} == {case.id for case in sampled}

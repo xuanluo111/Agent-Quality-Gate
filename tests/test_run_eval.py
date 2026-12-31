@@ -420,3 +420,27 @@ def test_cost_threshold_validation_rejects_non_positive_and_non_finite(tmp_path)
     for bad in (0, -1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="max_tokens_per_success"):
             RunConfig(dataset=str(dataset), max_tokens_per_success=bad, dry_run=True).validate()
+
+
+# ---- FS-12：台账加权取数（观测增强，不是运行前置） ----
+
+
+def test_load_failure_facts_degrades_to_uniform_on_missing_or_dirty(tmp_path):
+    from run_eval import _load_failure_facts
+
+    assert _load_failure_facts("m1", str(tmp_path / "不存在.json")) is None, "缺台账退回等权"
+    broken = tmp_path / "bad.json"
+    broken.write_text("{不是 JSON", encoding="utf-8")
+    assert _load_failure_facts("m1", str(broken)) is None, "脏台账退回等权"
+    empty = tmp_path / "empty.json"
+    empty.write_text(json.dumps({"entries": {}}), encoding="utf-8")
+    assert _load_failure_facts("m1", str(empty)) is None, "无命中不入加权路径"
+
+    ledger = tmp_path / "risk_ledger.json"
+    ledger.write_text(
+        json.dumps({"entries": {"m1::c": {"case_id": "c", "model": "m1", "occurrences": 2}}}),
+        encoding="utf-8",
+    )
+    facts = _load_failure_facts("m1", str(ledger))
+    assert facts["c"]["occurrences_all"] == 2
+    assert facts["c"]["occurrences_model"] == 2

@@ -17,10 +17,16 @@ from dotenv import load_dotenv
 from src.config import add_run_args, config_as_dict, config_from_args
 from src.engine.adapter import AgentAdapter, TraceReplayAdapter
 from src.engine.config_audit import audit_run_config, build_audit_report
-from src.engine.dataset import audit_cases, case_ids, load_cases, stratified_sample
+from src.engine.dataset import (
+    audit_cases,
+    case_ids,
+    ledger_failure_weights,
+    load_cases,
+    stratified_sample,
+)
 from src.engine.failure_class import ENVIRONMENT_FAILURE_CLASSES, OOM, UNKNOWN, classify_case, unknown_source
 from src.engine.journal import JOURNAL_FILENAME, recover as recover_journal
-from src.engine.judge import LayeredJudge
+from src.engine.judge import LayeredJudge, looks_like_refusal
 from src.engine.recovery import trace_recovery
 from src.engine.report import generate_markdown
 from src.engine.runner import AgentRunner
@@ -36,6 +42,23 @@ from src.models.schema import AgentTrace, EvalResult, TestCase
 load_dotenv()
 
 REGRESSION_FILE = "cases/regression.jsonl"
+RISK_LEDGER_FILE = "reports/risk_ledger.json"
+
+
+def _load_failure_facts(model: str, path: str = RISK_LEDGER_FILE):
+    """FS-12：从风险台账取历史失败事实供抽样加权。
+
+    抽样权重是观测增强、不是运行前置：缺文件／脏 JSON／无命中都静默退回等权抽样，
+    不把一次抽样增强变成一轮失败关闭（那是纪律 3 的反面）。
+    """
+    try:
+        ledger = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ledger, dict):
+        return None
+    facts = ledger_failure_weights(ledger, model=model)
+    return facts or None
 
 
 def _harness_failure(case: TestCase, error: Exception | str, run_id: str, model: str) -> tuple[AgentTrace, EvalResult]:
@@ -247,6 +270,10 @@ def _print_dry_run(cases, load_report, sampled, sampling, audit) -> int:
     for item in (load_report.get("warnings") or [])[:5]:
         print(f"数据告警 {item['id']}: {item['warning']}")
     print(f"采样: {sampling['sample']} / {sampling['population']}，方法 {sampling['method']}，seed={sampling['seed']}")
+    weighting = sampling.get("weighting") or {}
+    if weighting.get("method") == "ledger_failure_weighted":
+        hit = sum(1 for row in weighting.get("selected", []) if row.get("weight", 1.0) > 1.0)
+        print(f"FS-12 困难优先加权: applied={weighting.get('applied')}，抽中题里 {hit} 条带历史失败权重（逐条依据见 sampling.weighting）")
     print(f"类别分布: {audit['by_category']}")
     print(f"敏感度分布: {audit['by_sensitivity']}")
     print(f"环境类型分布: {audit['by_env_type']}")
@@ -424,7 +451,18 @@ def main() -> int:
         cases = [case for case in cases if case.id in case_ids_filter]
         if args.limit:
             print(f"NOTE: --case-ids 指定 {len(cases)} 条，--limit 被忽略（定向复测跑全部指定用例）")
-    sampled, sampling = stratified_sample(cases, 0 if case_ids_filter is not None else config.limit, config.seed)
+    # FS-12：定向复测（limit 被忽略）与全量模式不丢弃题目，加权无从生效，不读台账。
+    failure_facts = None
+    if config.limit > 0 and case_ids_filter is None:
+        failure_facts = _load_failure_facts(config.model)
+    sampled, sampling = stratified_sample(
+        cases, 0 if case_ids_filter is not None else config.limit, config.seed, failure_facts=failure_facts
+    )
+    if sampling.get("weighting", {}).get("applied"):
+        print(
+            f"FS-12 困难优先抽样：台账历史出事题 {len(failure_facts)} 条参与加权"
+            f"（公式与逐条依据见 dataset_audit.json 的 sampling.weighting）"
+        )
     audit = audit_cases(sampled, load_report)
 
     # T33：默认 repeat=1 也不能静默截断「失败 → 回溯 → 变更 → 再验证」链。
@@ -603,6 +641,21 @@ def main() -> int:
         if success_traces
         else 0.0
     )
+    # FS-1：过度拒答的原始观测在跑测侧采（报告侧没有应答文本），只记布尔不存原文，
+    # 避免把模型回复再落一份进 summary.json（脱敏与膨胀双重考虑）。口径与分母在
+    # report.summarize 里算；重判/旧批次缺键时报告侧披露为「未采集」，不当 0。
+    last_trace_by_case: dict = {}
+    for trace in traces:
+        prev = last_trace_by_case.get(trace.case_id)
+        # 取 attempt 最大的那次（时间序的最终尝试）：合并后「最差的一次」被挪到末尾，
+        # 不能按到达序取最后一条。
+        if prev is None or (getattr(trace, "attempt", 0) or 0) >= (getattr(prev, "attempt", 0) or 0):
+            last_trace_by_case[trace.case_id] = trace
+    refusal_detected = {
+        case_id: looks_like_refusal(trace.agent_response)
+        for case_id, trace in last_trace_by_case.items()
+        if trace.agent_response
+    }
     stats = {
         "dataset_hash": load_report["dataset_sha256"],
         "skipped_data": (
@@ -619,6 +672,7 @@ def main() -> int:
         "population": len(cases),
         "sample_size": len(sampled),
         "sampling": sampling,
+        "refusal_detected": refusal_detected,
         "by_env_type": audit["by_env_type"],
         "total_token_cost": total_tokens,
         "avg_latency_ms": round(avg_latency, 2),

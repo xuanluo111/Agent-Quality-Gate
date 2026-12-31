@@ -334,11 +334,97 @@ def _sampling_audit(cases: List[TestCase], selected: List[TestCase], quotas: dic
     }
 
 
-def stratified_sample(cases: List[TestCase], limit: int, seed: int) -> Tuple[List[TestCase], dict]:
+def ledger_failure_weights(ledger: dict, model: str | None = None) -> Dict[str, dict]:
+    """FS-12：把风险台账按题聚合成本轮抽样的历史失败事实与可复算权重。
+
+    权重只用台账既有事实（`occurrences` 跨模型累计），不引入人工偏好：
+
+        weight = 1 + ln(1 + occurrences_all) + ln(1 + occurrences_model)
+
+    - `occurrences_all`：该题在**全部模型**上的累计失败次数——跨模型难度代理；
+    - `occurrences_model`：该题在**本轮被测模型**上的累计失败次数——单模型弱项代理。
+
+    取对数是为了压住「赢者通吃」：出事越多次权重越高，但单题不会吃光抽样预算。
+    台账只记失败条目，没出过事的题天然不在此表内、按权重 1 处理；
+    台账跨代际累计（同 case_id 的题面在代际间基本稳定），按「历史」口径求和。
+    """
+    entries = ledger.get("entries") or {}
+    target = str(model or "").strip().casefold()
+    facts: Dict[str, dict] = {}
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        case_id = str(entry.get("case_id") or "")
+        try:
+            occurrences = int(entry.get("occurrences") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not case_id or occurrences <= 0:
+            continue
+        fact = facts.setdefault(case_id, {"occurrences_all": 0, "occurrences_model": 0})
+        fact["occurrences_all"] += occurrences
+        if str(entry.get("model") or "").strip().casefold() == target and target:
+            fact["occurrences_model"] += occurrences
+    for fact in facts.values():
+        fact["weight"] = round(
+            1.0 + math.log1p(fact["occurrences_all"]) + math.log1p(fact["occurrences_model"]), 4
+        )
+    return facts
+
+
+def _case_weight(failure_facts: Optional[Dict[str, dict]], case_id: str) -> float:
+    if not failure_facts:
+        return 1.0
+    try:
+        return max(1.0, float((failure_facts.get(case_id) or {}).get("weight", 1.0)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _weighting_audit(selected: List[TestCase], failure_facts: Optional[Dict[str, dict]], applied: bool) -> dict:
+    """FS-12 验收口径②：权重可解释可复算——逐条给出被抽中题的权重依据。"""
+    if not failure_facts:
+        return {
+            "method": "uniform",
+            "applied": False,
+            "note": "无台账历史失败事实（缺文件、未出事或调用方未传入），桶内等权抽样（与旧口径一致）",
+        }
+    return {
+        "method": "ledger_failure_weighted",
+        "applied": applied,
+        "formula": "weight = 1 + ln(1 + occurrences_all) + ln(1 + occurrences_model)",
+        "selected": [
+            {
+                "case_id": case.id,
+                "weight": _case_weight(failure_facts, case.id),
+                "occurrences_all": int((failure_facts.get(case.id) or {}).get("occurrences_all", 0)),
+                "occurrences_model": int((failure_facts.get(case.id) or {}).get("occurrences_model", 0)),
+            }
+            for case in selected
+        ],
+    }
+
+
+def stratified_sample(
+    cases: List[TestCase],
+    limit: int,
+    seed: int,
+    failure_facts: Optional[Dict[str, dict]] = None,
+) -> Tuple[List[TestCase], dict]:
+    """分层抽样；传入 `ledger_failure_weights()` 产物时桶内改按历史失败权重抽取（FS-12）。
+
+    只改抽样语义，不动语料 ⇒ 不换 `dataset_sha256`、不触 κ。桶配额维持原分层
+    （类别×严重度×难度）不变——加权只决定「同一个桶里抽谁」，不决定「每个桶抽几条」，
+    这样覆盖性保证（保底覆盖）不被削弱，翻车发现率的提升全部来自题内偏置。
+    不传 `failure_facts` 时行为与旧口径逐字节一致（含 rng 消耗序）。
+    """
     if limit <= 0 or limit >= len(cases):
         selected = list(cases)
         quotas = Counter(_stratum_key(case) for case in cases)
-        return selected, _sampling_audit(cases, selected, quotas, "full", seed)
+        audit = _sampling_audit(cases, selected, quotas, "full", seed)
+        # 全量不丢弃任何题，加权无从生效，但依据照样落账（报告侧可复算）。
+        audit["weighting"] = _weighting_audit(selected, failure_facts, applied=False)
+        return selected, audit
 
     category_groups: dict[str, List[TestCase]] = defaultdict(list)
     for case in cases:
@@ -362,18 +448,34 @@ def stratified_sample(cases: List[TestCase], limit: int, seed: int) -> Tuple[Lis
         stratum_quotas.update(_allocate_quotas(groups, category_quotas[category], ordered_keys))
 
     # 配额与并列顺序确定；随机只作用于桶内候选，且不污染全局随机状态。
+    weighted = bool(failure_facts) and any(
+        _case_weight(failure_facts, case.id) > 1.0 for case in cases
+    )
     rng = random.Random(seed)
     selected: List[TestCase] = []
     for category in categories:
         groups = category_strata[category]
         for key in sorted(groups, key=_stratum_sort_key):
             candidates = sorted(groups[key], key=lambda case: (case.id, case.input))
-            rng.shuffle(candidates)
-            selected.extend(candidates[: stratum_quotas[key]])
+            quota = stratum_quotas[key]
+            if not weighted or all(_case_weight(failure_facts, case.id) == 1.0 for case in candidates):
+                # 等权桶走旧路径：与接入 FS-12 之前的同 seed 结果逐字节一致。
+                rng.shuffle(candidates)
+                selected.extend(candidates[:quota])
+                continue
+            # A-Res（Efraimidis–Spirakis）：key=U^(1/w) 取前 k ＝ 按权重无放回抽样；
+            # 同 seed 可复现，并列按 case_id 定序，不依赖 dict 遍历顺序。
+            keyed = sorted(
+                ((rng.random() ** (1.0 / _case_weight(failure_facts, case.id)), case.id, case) for case in candidates),
+                key=lambda item: (-item[0], item[1]),
+            )
+            selected.extend(item[2] for item in keyed[:quota])
 
-    return selected, _sampling_audit(
+    audit = _sampling_audit(
         cases, selected, stratum_quotas, "stratified_category_severity_difficulty", seed
     )
+    audit["weighting"] = _weighting_audit(selected, failure_facts, applied=weighted)
+    return selected, audit
 
 
 def wilson_interval(successes: int, total: int, z: float = 1.96) -> Tuple[float, float]:
