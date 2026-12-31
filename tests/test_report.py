@@ -1973,3 +1973,22 @@ def test_fs19_markdown_omits_matrix_when_no_strict_failures(tmp_path):
     text = report_path.read_text(encoding="utf-8")
     assert "角色 × 缺陷类矩阵" not in text
     assert "本轮没有 Strict 失败。" in text
+
+def test_report_renders_conflict_disclosure_when_strict_fails_but_standard_passes(tmp_path):
+    """FS-28a：Strict 失败但 Standard 通过 ⇒ 判层冲突，报告显式披露。"""
+    results = [make_result(case_id="c1")]
+    results[0].strict_passed = False
+    results[0].passed = True
+    report = tmp_path / "report.md"
+    generate_markdown(results, str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "判层冲突披露（FS-28a" in text
+    assert "`c1`" in text
+
+
+def test_report_omits_conflict_disclosure_when_both_pass(tmp_path):
+    """FS-28a：全过 ⇒ 无冲突，不出该节。"""
+    report = tmp_path / "report.md"
+    generate_markdown([make_result()], str(report), run_meta=run_meta(), stats=stats(), write_ledger=False)
+    text = report.read_text(encoding="utf-8")
+    assert "判层冲突披露" not in text

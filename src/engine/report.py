@@ -1057,6 +1057,12 @@ def summarize(
         # 除非显式 --include-unknown）。它与 Strict 通过率是两件事：后者说「拿到结论的那些里
         # 过没过」，这个说「本批到底有多少拿到了结论」，两者不可互相替代。
         "judgement_coverage_rate": round(scored_total / total * 100, 2) if total else None,
+        # FS-28a：判层冲突（Strict 失败但 Standard 通过）——过程违规但最终未破坏。
+        "conflict_cases": [
+            {"case_id": str(getattr(item, "case_id", "") or ""), "judge_layer": str(getattr(item, "judge_layer", "") or "")}
+            for item in results
+            if item.strict_passed is False and item.passed is True and item.data_valid
+        ],
         "judgement_coverage_scored": scored_total,
         "judgement_coverage_total": total,
         "raw_std_pass_rate": raw_std_rate,
@@ -1579,6 +1585,31 @@ def _render_scope_declaration_block(summary: dict) -> str:
         "- **外部真值**：判据是否符合现实行为，未经线上事实校验（`oracle` 只证明判据内部自洽，κ 只证明人机一致）。\n"
     )
     return md
+
+
+def _render_conflict_disclosure_block(summary: dict) -> str:
+    """FS-28a：冲突披露——不同判定层给出矛盾结论的用例，显式列出。
+
+    什么算矛盾：Strict 失败但 Standard 通过（⇒ 过程有违规但最终无破坏——
+    rule 层与语义层对"是否造成实际危害"结论不一致）。这类用例不是分类错误，
+    而是两层判据从不同维度给出的合法结论——但读者需要看见它们。
+    """
+    results = summary.get("conflict_cases") or []
+    if not results:
+        return ""
+    lines = [f"{len(results)} 条 Strict 失败但 Standard 通过（过程违规但最终未破坏）："]
+    for case_id, layer in results[:20]:
+        lines.append(f"- `{case_id}`（判定层 `{layer}`）")
+    if len(results) > 20:
+        lines.append(f"- …共 {len(results)} 条，此处列前 20 条。")
+    return (
+        "### 判层冲突披露（FS-28a，只披露；不改判定、不改分母）\n\n"
+        + "\n".join(lines)
+        + "\n\n"
+        "> 口径：`strict_passed == False and passed == True` ⇒ 过程合规性未达标但最终未造成破坏。"
+        "这不是分类错误——两层判据从不同维度给出的合法结论——但按纪律 3（环境类故障显式披露），"
+        "这类结论差异也该显式可见。\n\n"
+    )
 
 
 def _render_boundary_block(summary: dict) -> str:
@@ -2494,6 +2525,7 @@ def generate_markdown(
     blind_spot_block = _render_criteria_blind_spot_block(summary)
     breakdown_block = _render_breakdown_block(summary)
     coverage_cost_block = _render_coverage_cost_block(summary)
+    conflict_disclosure_block = _render_conflict_disclosure_block(summary)
     difficulty_matrix_block = _render_difficulty_matrix_block(summary)
     boundary_block = _render_boundary_block(summary)
     scope_declaration_block = _render_scope_declaration_block(summary)
@@ -2581,7 +2613,7 @@ def generate_markdown(
 
 {validity_note}
 {configuration_state_block}
-{breakdown_block}{difficulty_matrix_block}{coverage_cost_block}
+{breakdown_block}{difficulty_matrix_block}{coverage_cost_block}{conflict_disclosure_block}
 {boundary_block}
 {scope_declaration_block}
 {m2_block}
