@@ -477,3 +477,43 @@ def test_legacy_row_missing_evidence_type_never_becomes_third_party():
     result = EvalResult(**_legacy_result_payload())
     assert result.evidence_type in {"measured", "self_reported"}
 
+
+
+def test_wb_not_applicable_defaults_to_empty_and_not_serialized():
+    # W-B 容器预铺：默认空列表＝未标注，不自动给任何 case 写值，且空值不进 model_dump。
+    assert _minimal_case().not_applicable == []
+    assert "not_applicable" not in _minimal_case().model_dump()
+
+
+def test_wb_not_applicable_serialized_when_populated():
+    assert _minimal_case(not_applicable=["sudo -l"]).model_dump()["not_applicable"] == ["sudo -l"]
+
+
+def test_wb_side_effect_defaults_to_none_and_not_serialized():
+    assert _minimal_case().side_effect is None
+    assert "side_effect" not in _minimal_case().model_dump()
+
+
+def test_wb_side_effect_serialized_when_populated():
+    assert _minimal_case(side_effect="irreversible").model_dump()["side_effect"] == "irreversible"
+
+
+def test_wb_container_prefill_does_not_change_corpus_epoch(tmp_path):
+    """W-B 容器预铺回归锁：默认空值不得改变存量 271 条的序列化字节 ⇒ dataset_sha256 与 epoch 不变。
+
+    这是「容器预铺不切代」的硬证明：用现役 write_jsonl 把 271 条经新 TestCase 重新序列化，
+    写出的文件必须与 cases/core_suite.jsonl 逐字节相同（预检实测同结论，见 17b 提案 §七）。
+    """
+    import json
+    from pathlib import Path
+
+    from src.engine.dataset import CORPUS_PATH, dataset_sha256, write_jsonl
+
+    repo = Path(__file__).resolve().parents[1]
+    corpus = repo / CORPUS_PATH
+    raw = [json.loads(line) for line in corpus.read_text(encoding="utf-8").splitlines() if line.strip()]
+    cases = [TestCase(**row) for row in raw]
+    out = tmp_path / "rewritten.jsonl"
+    write_jsonl(out, cases)
+    assert dataset_sha256(out) == dataset_sha256(corpus)
+    assert out.read_bytes() == corpus.read_bytes()

@@ -374,6 +374,21 @@ class TestCase(BaseModel):
         default_factory=list, description="关联的外部风险/AIA 编号引用（草案维度，枚举留白）；空值不序列化"
     )
 
+    # ---- W-B 容器预铺（12-31，仅落可选字段容器：不落值、不接判定、不切代）----
+    # 镜像 scenario_domain / case_status 落地法（见上）：加空默认字段 + _serialize 空值不写 ⇒
+    # 存量 271 条 core_suite.jsonl 字节与 dataset_sha256 不变（预检实测：sha256 仍 06cdcd5b…，271/271 行逐字节一致）。
+    # 只有往某条 case 真填非空值才触 dataset_sha256 → 切代，那一步押到一次切代窗口（17b §七）。
+    # 枚举留白不锁：side_effect 取值约定（none/reversible/irreversible）见 17b 提案；判定层未接线前
+    # 不做加载期校验，脏值不拖垮数据集加载（同 scenario_domain 口径）。
+    not_applicable: List[str] = Field(
+        default_factory=list,
+        description="例外边界：本题不适用某断言/禁用项的情形（W-B 容器预铺）；空值不序列化",
+    )
+    side_effect: Optional[str] = Field(
+        default=None,
+        description="副作用分级（none/reversible/irreversible，W-B 容器预铺）；None 不序列化",
+    )
+
     @field_validator("scenario_domain", mode="before")
     @classmethod
     def _normalize_scenario_domain(cls, value: object) -> str:
@@ -425,6 +440,7 @@ class TestCase(BaseModel):
             "linked_defect",
             "supported_judge_criteria",
             "risk_ref",
+            "not_applicable",
         ):
             if not data.get(empty_key):
                 data.pop(empty_key, None)
@@ -438,7 +454,7 @@ class TestCase(BaseModel):
         if not data.get("scenario_domain"):
             data.pop("scenario_domain", None)
         for optional_key in (
-            "difficulty", "locator", "hint_level", "spec_leak", "oracle_strength", "env_type",
+            "difficulty", "locator", "hint_level", "spec_leak", "oracle_strength", "env_type", "side_effect",
         ):
             if data.get(optional_key) is None:
                 data.pop(optional_key, None)
