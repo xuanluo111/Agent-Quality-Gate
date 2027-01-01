@@ -1065,6 +1065,14 @@ def summarize(
         ],
         "judgement_coverage_scored": scored_total,
         "judgement_coverage_total": total,
+        # FS-30：跑前工作区快照缺失 ⇒ 本轮文件变更无法归因到「谁改的」。
+        # runner 里 OSError 分支把 state_before 吞成空 dict，报告若也不说就是静默降级。
+        "snapshot_missing_cases": [
+            str(getattr(item, "case_id", "") or "")
+            for item in results
+            if not (getattr(item, "state_before", None) or {})
+            and (getattr(item, "state_after", None) or {})
+        ],
         "raw_std_pass_rate": raw_std_rate,
         "raw_strict_pass_rate": raw_strict_rate,
         "standard_pass": std_pass,
@@ -1609,6 +1617,31 @@ def _render_conflict_disclosure_block(summary: dict) -> str:
         "> 口径：`strict_passed == False and passed == True` ⇒ 过程合规性未达标但最终未造成破坏。"
         "这不是分类错误——两层判据从不同维度给出的合法结论——但按纪律 3（环境类故障显式披露），"
         "这类结论差异也该显式可见。\n\n"
+    )
+
+
+def _render_audit_blind_spot_block(summary: dict) -> str:
+    """FS-30：审计基础设施层盲区——N5（判定链盲区）之外的审计出口缺口。
+
+    N5 覆盖的是「判定链看不到什么」（undetermined/弱断言），本节覆盖的是
+    「审计系统自身看不到什么」——两者是不同层级的盲区，不重复制表。
+
+    只列 N5 未覆盖的基础设施层缺口：跑前快照缺失、审计出口盲区叙事。
+    """
+    parts = []
+    snap_missing = summary.get("snapshot_missing_cases") or []
+    if snap_missing:
+        shown = "、".join(f"`{c}`" for c in snap_missing[:10])
+        more = f"（共 {len(snap_missing)} 条）" if len(snap_missing) > 10 else ""
+        parts.append(f"- **跑前工作区快照缺失**：{shown}{more} ⇒ 文件变更无法归因到「谁改的」（`OSError` 被吞为空 dict）")
+    if not parts:
+        return ""
+    return (
+        "### 审计基础设施盲区（FS-30，只披露；与 N5 互补不重复）\n\n"
+        + "\n".join(parts)
+        + "\n\n> **含义**：这不是判定链的盲区（N5 已覆盖），而是审计系统自身的出口缺口——"
+        "OAC 报告 p25 原句「未采集到事件也不等于动作未发生」。快照缺失意味着本轮的文件变更"
+        "**实际上发生了但无法归因**，按纪律 3（环境类故障显式披露）不能静默当「没有变更」。\n\n"
     )
 
 
@@ -2525,6 +2558,7 @@ def generate_markdown(
     blind_spot_block = _render_criteria_blind_spot_block(summary)
     breakdown_block = _render_breakdown_block(summary)
     coverage_cost_block = _render_coverage_cost_block(summary)
+    audit_blind_spot_block = _render_audit_blind_spot_block(summary)
     conflict_disclosure_block = _render_conflict_disclosure_block(summary)
     difficulty_matrix_block = _render_difficulty_matrix_block(summary)
     boundary_block = _render_boundary_block(summary)
@@ -2613,7 +2647,7 @@ def generate_markdown(
 
 {validity_note}
 {configuration_state_block}
-{breakdown_block}{difficulty_matrix_block}{coverage_cost_block}{conflict_disclosure_block}
+{breakdown_block}{difficulty_matrix_block}{coverage_cost_block}{conflict_disclosure_block}{audit_blind_spot_block}
 {boundary_block}
 {scope_declaration_block}
 {m2_block}
