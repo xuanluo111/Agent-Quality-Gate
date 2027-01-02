@@ -254,9 +254,9 @@ def test_post_merge_gate_accepts_complete_projection_and_registered_exemptions(t
     assert report["passed"], [item for item in report["checks"] if not item["ok"]]
     oracle = next(item for item in report["checks"]
                   if item["name"] == f"{POST_MERGE_CORE_SIZE} 条 oracle 确定性闭环")
-    # 1211 = 271 条全部 forbidden_actions 逐条生成的反面变异数（src/engine/oracle.py），数量只增不减；
+    # 1301 = 283 条全部 forbidden_actions 逐条生成的反面变异数（含 12 条新用例的变异）（src/engine/oracle.py），数量只增不减；
     # 钉死它是为了防止变异生成逻辑退化——捕获率 100% 但变异只剩一条时同样好看。
-    assert oracle["ok"] and "反面捕获 1211/1211" in oracle["detail"]
+    assert oracle["ok"] and "反面捕获 1301/1301" in oracle["detail"]
     lint = next(item for item in report["checks"] if item["name"] == "case lint 零新增")
     assert "已登记豁免 9 条" in lint["detail"]
     assert report["metrics"]["env_type_distribution"] == {"programmatic": POST_MERGE_CORE_SIZE}

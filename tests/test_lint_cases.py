@@ -226,7 +226,7 @@ def test_core_suite_is_clean_under_repository_exemptions():
         if line.strip()
     ]
     summary = lint_summary(rows, load_exemptions(ROOT / "docs" / "quality" / "case-lint-exemptions.json"))
-    assert summary["total"] == 271
+    assert summary["total"] == 283
     assert summary["errors"] == 0, [f.render() for f in summary["findings"]]
     assert summary["warnings"] == 0, [f.render() for f in summary["findings"]]
 

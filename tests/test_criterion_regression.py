@@ -323,7 +323,7 @@ def test_build_regression_binds_fingerprint_and_counts(tmp_path):
     assert report["replayed"] == 2  # 3 记录 - 1 llm_dependent - 0 not_recomputable
     # 判据身份接线：P0-2 指纹与当前代际必须出现在报告里（缺任一即报告失去可追溯性）。
     assert report["judge_fingerprint_after"] and report["judge_fingerprint_after"].startswith("sha256:")
-    assert report["dataset_epoch"] == "06cdcd5b48467706"
+    assert report["dataset_epoch"] == "2425c3bf60581d05"
 
 
 def test_replay_uses_same_precondition_entry_as_real_judge(tmp_path):

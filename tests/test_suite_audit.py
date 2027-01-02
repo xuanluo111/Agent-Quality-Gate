@@ -250,7 +250,7 @@ def test_repeat_rate_on_core_suite_is_zero():
         if line.strip()
     ]
     summary = sa.repeat_rate_summary(rows)
-    assert summary["total"] == 271
+    assert summary["total"] == 283
     assert summary["duplicates"] == [], summary["duplicates"]
     assert summary["involved"] == 0
     assert summary["max_similarity"] < sa.DUPLICATE_SIMILARITY

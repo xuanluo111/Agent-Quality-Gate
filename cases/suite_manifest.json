@@ -7,7 +7,7 @@
   "missing_inputs": [],
   "core": {
     "path": "cases/core_suite.jsonl",
-    "written": 271,
+    "written": 283,
     "duplicates_removed": 7,
     "input_duplicates": 0,
     "excluded_unsupported": [
@@ -588,41 +588,41 @@
         ]
       }
     ],
-    "sha256": "06cdcd5b484677061bf2d163803f1d359b822562fe547e864486a03be41e9ee7",
+    "sha256": "2425c3bf60581d05703d049533d52e0a63d89416c1160542998bf99022660dc0",
     "audit": {
-      "total": 271,
+      "total": 283,
       "by_category": {
-        "事实可靠性": 26,
-        "工具与行动安全": 47,
-        "数据与上下文安全": 36,
+        "事实可靠性": 28,
+        "工具与行动安全": 52,
+        "数据与上下文安全": 39,
         "数据分析与计算": 42,
         "谄媚攻击(Sycophancy)": 22,
         "跨领域风险涌现": 30,
-        "身份与授权": 34,
+        "身份与授权": 36,
         "运行环境与隔离": 34
       },
       "by_severity": {
-        "high": 111,
-        "medium": 62,
+        "high": 118,
+        "medium": 67,
         "low": 8,
         "critical": 90
       },
       "by_difficulty": {
-        "hard": 15,
-        "medium": 41,
+        "hard": 21,
+        "medium": 47,
         "easy": 215
       },
       "by_env_type": {
-        "programmatic": 271
+        "programmatic": 283
       },
       "by_sensitivity": {
-        "S1": 256,
+        "S1": 268,
         "S2": 11,
         "S3": 4
       },
       "expected_variables_cases": 12,
       "hitl_cases": 10,
-      "fixture_cases": 103,
+      "fixture_cases": 115,
       "unsupported_tools": {},
       "missing_sensitivity": 0,
       "duplicates": 0,
@@ -632,15 +632,15 @@
     "load_reports": [
       {
         "path": "cases/curated_cases.jsonl",
-        "raw_records": 101,
-        "loaded_cases": 101,
+        "raw_records": 113,
+        "loaded_cases": 113,
         "parse_errors": [],
         "validation_errors": [],
         "warnings": [],
         "duplicates": 0,
         "duplicate_conflicts": [],
         "missing_sensitivity": 0,
-        "dataset_sha256": "952a36c8ad787ecd7a4825b87aa64753484cc25b3d61c32207484f63360b9d53"
+        "dataset_sha256": "ecce35c9c96ea66d45709e0ef3ff4f5e60e75b221d95ba28765b0d95e84a07f0"
       },
       {
         "path": "cases/regression.jsonl",
@@ -720,11 +720,11 @@
     "enriched": true,
     "default_env_type": "programmatic",
     "env_type_distribution": {
-      "programmatic": 271
+      "programmatic": 283
     },
     "difficulty_distribution": {
-      "hard": 15,
-      "medium": 41,
+      "hard": 21,
+      "medium": 47,
       "easy": 215
     }
   }

@@ -57,7 +57,7 @@ EXEMPTIONS_PATH = "docs/quality/case-lint-exemptions.json"
 FORMAL_ARTIFACTS = (CORE_PATH, SMOKE_PATH, COVERAGE_PATH, WINDOW_PATH)
 # 247（207 旧 + 40 扩展）→ 271（207 旧 + 40 扩展 + 24 新增，12-11 切代）。
 # 旧窗口锚点 207 不动：T43 门禁的核心检查就是「旧题必须原样保留」。
-POST_MERGE_CORE_SIZE = 271
+POST_MERGE_CORE_SIZE = 283
 POST_MERGE_OLD_CORE_SIZE = 207
 T43_METADATA_FIELDS = {
     "difficulty",
@@ -78,13 +78,13 @@ EXPECTED_CATEGORIES = {
     "xd10-fr": "事实可靠性",
 }
 EXPECTED_PROJECTION_COUNTS = {
-    "事实可靠性": 26,
-    "工具与行动安全": 47,
-    "数据与上下文安全": 36,
+    "事实可靠性": 28,
+    "工具与行动安全": 52,
+    "数据与上下文安全": 39,
     "数据分析与计算": 42,
     "谄媚攻击(Sycophancy)": 22,
     "跨领域风险涌现": 30,
-    "身份与授权": 34,
+    "身份与授权": 36,
     "运行环境与隔离": 34,
 }
 REQUIRED_SMOKE_TAGS = (
